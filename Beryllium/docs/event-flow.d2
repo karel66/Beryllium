@@ -1,0 +1,95 @@
+# Beryllium: how an eDirectory event becomes a reported change.
+# Render: d2 --layout elk docs/event-flow.d2 docs/event-flow.svg
+
+direction: down
+
+classes: {
+  step: {style: {border-radius: 6}}
+  decision: {shape: diamond}
+  store: {shape: cylinder}
+  ldap: {style: {stroke-dash: 4}}
+  failure: {style: {stroke: "#c0392b"; font-color: "#c0392b"; stroke-dash: 3}}
+}
+
+title: |md
+  # Beryllium event flow
+  One event stream, one worker thread and handler class per filter. Every event is reported on its own; nothing is grouped. Queued events are kept on disk until handled, so they survive a restart.
+| {near: top-center}
+
+# ------------------------------------------------------------------ eDirectory side
+
+edir: "eDirectory (xiam.local, LDAPS)\nevent connection" {class: store}
+
+stream: "EdirEventStream" {
+  direction: right
+  subscribe: "Subscribe\nextended op ...27.100.79\nconfigured event types" {class: step}
+  pump: "Pump thread\nreads intermediate responses\n...27.100.81" {class: step}
+  decode: "DecodeNotification\nentry / value / general event\n-> EdirEvent" {class: step}
+  keepalive: "Keep-alive\nroot DSE read every 60 s\non the same connection" {class: step}
+
+  subscribe -> pump -> decode
+}
+
+channel: "Channel<EdirEvent>\nin arrival order" {shape: queue}
+
+edir -> stream.subscribe: "bind + subscribe"
+edir -> stream.pump: "event notifications"
+stream.decode -> channel
+
+# ------------------------------------------------------------------ reader
+
+monitor: "EventMonitor (event reader)" {
+  direction: down
+
+  classify: "EventClassifier (once per event)\nCreate -> Add, Delete -> Delete\nRename / MoveSource -> ModDn\nAdd/DeleteValue, DeleteAttribute -> Modify\nChangePassword -> PasswordChange" {class: step}
+  dropped: "Not reported\nMoveDestEntry, values of\npassword / ignored attributes" {class: failure}
+  route: "For each filter:\nBaseDn + Scope (old or new DN),\nattribute and ChangeTypes match?" {class: decision}
+
+  classify -> dropped: "null"
+  classify -> route: "change"
+}
+
+channel -> monitor.classify
+
+# ------------------------------------------------------------------ workers
+
+users: "Worker thread 'Filter users'" {
+  direction: down
+  queue: "queue" {shape: queue}
+  check: "LDAP Filter matches?\n(objectClass=Person)\nbase search, no attributes" {class: decision}
+  handler: "UsersHandler" {class: step}
+  queue -> check
+  check -> handler: "yes, or entry gone /\nunreadable / delete"
+}
+
+groups: "Worker thread 'Filter groups'" {
+  direction: down
+  queue: "queue" {shape: queue}
+  check: "LDAP Filter matches?\n(objectClass=groupOfNames)" {class: decision}
+  handler: "GroupsHandler" {class: step}
+  queue -> check
+  check -> handler: "yes, or entry gone /\nunreadable / delete"
+}
+
+monitor.route -> users.queue: "users"
+monitor.route -> groups.queue: "groups"
+
+readers: "eDirectory\none reader connection\nper worker" {class: store}
+users.check -> readers: "base search" {class: ldap}
+groups.check -> readers: "base search" {class: ldap}
+
+spool: "Pending events on disk\nPendingEvents/<filter>/\none JSON file per event" {class: store}
+monitor.route -> spool: "saved before queuing"
+spool -> users.queue: "replayed first\nafter a restart" {style.stroke-dash: 3}
+users.handler -> spool: "deleted when handled" {style.stroke-dash: 3}
+
+log: "LoggingFilterHandler (base)\nlog: console / Event Log" {class: step}
+users.handler -> log
+groups.handler -> log
+
+# ------------------------------------------------------------------ recovery
+
+failure: "Stream ended, keep-alive failed or a worker\nlost its connection: stop workers, wait\n(back-off 5 s -> 5 min) and resubscribe.\nChanges in the gap are NOT reported;\nthe gap is logged as a warning." {class: failure}
+
+channel -> failure: "completed with error" {class: failure}
+failure -> stream.subscribe: "reconnect" {class: failure}
