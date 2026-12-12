@@ -183,6 +183,21 @@ public sealed class EventSpoolTests : IDisposable
     }
 
     [Fact]
+    public void An_unfinished_write_that_cannot_be_deleted_does_not_stop_the_spool()
+    {
+        Directory.CreateDirectory(_dir);
+        string tmp = Path.Combine(_dir, "0000000000000000003.json.tmp");
+        File.WriteAllText(tmp, "{");
+
+        using (new FileStream(tmp, FileMode.Open, FileAccess.Read, FileShare.None)) // held by "antivirus"
+        {
+            var spool = Spool();
+            Assert.Empty(spool.Load());
+            Assert.Equal(4, spool.Add(Pending("a@x")).Sequence); // its number is not reused
+        }
+    }
+
+    [Fact]
     public void A_file_that_cannot_be_opened_is_skipped_this_session_only()
     {
         using (var spool = Spool())
@@ -209,10 +224,10 @@ public sealed class EventSpoolTests : IDisposable
     [Fact]
     public void A_relative_folder_is_taken_from_the_program_folder()
     {
-        var options = new EDirectoryOptions { PendingEventsDirectory = "pending" };
+        var options = new BerylliumOptions { PendingEventsDirectory = "pending" };
         Assert.Equal(Path.Combine(AppContext.BaseDirectory, "pending"), options.EffectivePendingEventsDirectory);
-        Assert.True(new EDirectoryOptions().PersistPendingEvents);
-        Assert.EndsWith(Path.Combine("Beryllium", "PendingEvents"), new EDirectoryOptions().EffectivePendingEventsDirectory);
+        Assert.True(new BerylliumOptions().PersistPendingEvents);
+        Assert.EndsWith(Path.Combine("Beryllium", "PendingEvents"), new BerylliumOptions().EffectivePendingEventsDirectory);
     }
 
     private sealed class RecordingHandler : IDirectoryChangeHandler

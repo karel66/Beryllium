@@ -91,25 +91,24 @@ public sealed class FileLoggingTests : IDisposable
     [Fact]
     public void Logging_goes_to_the_file_only()
     {
-        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { ContentRootPath = Path.GetTempPath() });
-        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["FileLogging:Directory"] = _root });
-
-        using (var logger = builder.AddBerylliumLogging(_root))
-        using (var host = builder.Build())
+        Startup? startup = null;
+        using (var host = Program.CreateHostBuilder(["--FileLogging:Directory=" + _root], _root, s => startup = s).Build())
+        using (startup!.Logger)
+        {
+            // Serilog replaces the logger factory; the default providers (console, debug, Event Log) are all gone.
+            Assert.IsType<Serilog.Extensions.Logging.SerilogLoggerFactory>(host.Services.GetRequiredService<ILoggerFactory>());
+            Assert.Empty(host.Services.GetServices<ILoggerProvider>());
             host.Services.GetRequiredService<ILogger<FileLoggingTests>>().LogWarning("through the host");
+        }
 
         Assert.Contains("[WRN] through the host", File.ReadAllText(Assert.Single(Directory.GetFiles(_root))));
-        Assert.DoesNotContain(builder.Services, d => d.ImplementationType?.Name == "EventLogLoggerProvider");
     }
 
     [Fact]
     public void A_logging_value_that_cannot_be_read_names_the_section()
     {
-        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { ContentRootPath = Path.GetTempPath() });
-        builder.Configuration.AddInMemoryCollection(
-            new Dictionary<string, string?> { ["FileLogging:MinimumLevel"] = "Info", ["FileLogging:Directory"] = _root });
-
-        var ex = Assert.Throws<InvalidOperationException>(() => builder.AddBerylliumLogging(_root));
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            Program.CreateHostBuilder(["--FileLogging:MinimumLevel=Info", "--FileLogging:Directory=" + _root], _root).Build());
 
         Assert.StartsWith("The FileLogging settings are invalid, so no log file could be started:", ex.Message);
         Assert.Contains("MinimumLevel", ex.Message);

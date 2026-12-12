@@ -9,7 +9,7 @@ namespace Beryllium.Tests.Integration;
 
 /// <summary>
 /// Maintenance, not a test: deletes temporary ou=beryllium-test-* containers (and their contents) that a crashed
-/// or failed live test left directly under IntegrationTest:TempParentDn (default o=Xiam). Nothing else is touched.
+/// or failed live test left directly under IntegrationTest:TempParentDn (default o=org). Nothing else is touched.
 /// Runs only when IntegrationTest:CleanupLeftovers is true.
 /// </summary>
 [Collection(LiveDirectory.Collection)]
@@ -21,6 +21,7 @@ public sealed class LeftoverCleanupTests
         var config = new ConfigurationBuilder()
             .SetBasePath(AppContext.BaseDirectory)
             .AddJsonFile("appsettings.json", optional: true)
+            .AddJsonFile("appsettings.Development.json", optional: true)
             .AddUserSecrets<LeftoverCleanupTests>(optional: true)
             .AddEnvironmentVariables()
             .Build();
@@ -31,10 +32,10 @@ public sealed class LeftoverCleanupTests
 
         var ct = TestContext.Current.CancellationToken;
         var output = TestContext.Current.TestOutputHelper;
-        string parent = test["TempParentDn"] ?? "o=Xiam";
+        string parent = test["TempParentDn"] ?? "o=org";
 
-        var options = new EDirectoryOptions();
-        config.GetSection(EDirectoryOptions.SectionName).Bind(options);
+        var options = new BerylliumOptions();
+        config.GetSection(BerylliumOptions.SectionName).Bind(options);
         var factory = new LdapConnectionFactory(MsOptions.Create(options), NullLogger<LdapConnectionFactory>.Instance);
         using var connection = await factory.CreateBoundConnectionAsync(ct);
 

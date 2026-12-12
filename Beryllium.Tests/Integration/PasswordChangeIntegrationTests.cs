@@ -13,7 +13,7 @@ namespace Beryllium.Tests.Integration;
 
 /// <summary>
 /// End-to-end test of password changes against a live eDirectory. It CREATES a throwaway user in a temporary
-/// container ou=beryllium-test-&lt;id&gt; under IntegrationTest:TempParentDn (default o=Xiam), sets a random
+/// container ou=beryllium-test-&lt;id&gt; under IntegrationTest:TempParentDn (default o=org), sets a random
 /// password on it twice as the bind account, and deletes everything afterwards. No existing account is touched.
 /// It checks that each change is reported as PasswordChange and that no password value appears in any reported change.
 ///
@@ -31,6 +31,7 @@ public sealed class PasswordChangeIntegrationTests
         var config = new ConfigurationBuilder()
             .SetBasePath(AppContext.BaseDirectory)
             .AddJsonFile("appsettings.json", optional: true)
+            .AddJsonFile("appsettings.Development.json", optional: true)
             .AddUserSecrets<PasswordChangeIntegrationTests>(optional: true)
             .AddEnvironmentVariables()
             .Build();
@@ -43,13 +44,13 @@ public sealed class PasswordChangeIntegrationTests
         var output = TestContext.Current.TestOutputHelper;
 
         string id = Guid.NewGuid().ToString("N")[..8];
-        string parent = test["TempParentDn"] ?? "o=Xiam";
+        string parent = test["TempParentDn"] ?? "o=org";
         string root = $"ou=beryllium-test-{id},{parent}";
         string user = $"cn=pwtest-{id},{root}";
         string firstPassword = NewPassword(), secondPassword = NewPassword();
 
-        var options = new EDirectoryOptions();
-        config.GetSection(EDirectoryOptions.SectionName).Bind(options);
+        var options = new BerylliumOptions();
+        config.GetSection(BerylliumOptions.SectionName).Bind(options);
         options.PersistPendingEvents = false; // a test run must not leave or replay events in the service's folder
         options.Filters =
         [
@@ -92,7 +93,7 @@ public sealed class PasswordChangeIntegrationTests
             await SetPasswordAsync(writer, user, firstPassword, ct);
             var first = await handler.WaitForAsync(e => e.ChangeType == DirectoryChangeType.PasswordChange && Same(e.Dn, user), EventTimeout, ct);
             Report(output, "set password", first);
-            Assert.Equal(options.BindDn, first.Perpetrator, ignoreCase: true);
+            Assert.Equal(options.Credentials?.Dn, first.Perpetrator, ignoreCase: true);
             await Task.Delay(TimeSpan.FromSeconds(1.5), ct);
 
             // 2. Replace it.
@@ -130,7 +131,7 @@ public sealed class PasswordChangeIntegrationTests
     private static string NewPassword() =>
         "Tst!" + Convert.ToHexString(RandomNumberGenerator.GetBytes(10)).ToLowerInvariant() + "Q7";
 
-    private static bool IsPasswordAttribute(EDirectoryOptions options, string? attribute) =>
+    private static bool IsPasswordAttribute(BerylliumOptions options, string? attribute) =>
         attribute is not null && options.EffectivePasswordAttributes.Contains(attribute, StringComparer.OrdinalIgnoreCase);
 
     private static bool Same(string a, string b) => DN.Comparer.Equals(a, b);

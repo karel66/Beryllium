@@ -16,7 +16,7 @@ namespace Beryllium.Monitoring;
 /// (&lt;Name&gt;Handler), so filters are processed in parallel and a slow one does not hold up the others.
 /// Within a filter, changes are handled one at a time in event order; across filters there is no ordering.
 ///
-/// With <see cref="EDirectoryOptions.PersistPendingEvents"/>, every event a filter takes is saved to disk
+/// With <see cref="BerylliumOptions.PersistPendingEvents"/>, every event a filter takes is saved to disk
 /// (<see cref="EventSpool"/>) until its handler has run, so events that were queued when the service stopped or the
 /// session ended are handled by the next worker, before new ones. eDirectory cannot replay events, though: changes
 /// made while no stream is open (service stopped, connection lost) are not reported. Each reconnect logs the gap.
@@ -26,7 +26,7 @@ public sealed class EventMonitor
     private static readonly TimeSpan WorkerStopTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan WorkerCancelTimeout = TimeSpan.FromSeconds(10);
 
-    private readonly EDirectoryOptions _options;
+    private readonly BerylliumOptions _options;
     private readonly LdapConnectionFactory _connectionFactory;
     private readonly IFilterHandlerFactory _handlerFactory;
     private readonly ILogger _logger;
@@ -44,7 +44,7 @@ public sealed class EventMonitor
     public Task Ready => _ready.Task;
 
     public EventMonitor(
-        EDirectoryOptions options,
+        BerylliumOptions options,
         LdapConnectionFactory connectionFactory,
         IFilterHandlerFactory handlerFactory,
         ILogger<EventMonitor> logger)

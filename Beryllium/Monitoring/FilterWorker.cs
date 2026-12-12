@@ -32,7 +32,8 @@ internal sealed class FilterWorker : IDisposable
 
     /// <summary>
     /// Sessions an event may end (by failing its filter check) before it is dropped, so one event cannot block its
-    /// filter. Connection errors and timeouts do not count: they say nothing about the event.
+    /// filter. Server-wide errors (connection lost, timeouts, server busy or unavailable, failing to reconnect) do not
+    /// count: they say nothing about the event.
     /// </summary>
     internal const int MaxAttempts = 3;
 
@@ -52,6 +53,7 @@ internal sealed class FilterWorker : IDisposable
     private volatile LdapConnection? _reader;
     private volatile bool _started;
     private bool _spoolFailing;
+    private bool _reconnectFailed;
 
     /// <param name="reader">Connection for the filter check (null: every change is taken as matching, for tests).</param>
     /// <param name="connect">Opens a new reader connection when the current one has dropped (idle timeout, firewall).</param>
@@ -105,7 +107,6 @@ internal sealed class FilterWorker : IDisposable
         && _filter.ChangeTypes.HasFlag(ToFlag(change.ChangeType))
         && (change.Attribute is null || _monitored is null || _monitored.Contains(change.Attribute.Attribute));
 
-    /// <summary>Queues an event, saving it to the spool first. Runs on the event reader.</summary>
     /// <summary>
     /// True when the change was made by this filter's service account (loopback prevention). The reader skips such
     /// events for this filter before they are queued or saved.
@@ -113,6 +114,7 @@ internal sealed class FilterWorker : IDisposable
     public bool IsOwnChange(string? perpetrator) =>
         _serviceAccount is not null && !string.IsNullOrEmpty(perpetrator) && DN.Normalize(perpetrator) == _serviceAccount;
 
+    /// <summary>Queues an event, saving it to the spool first. Runs on the event reader.</summary>
     public void Post(EdirEvent e, ClassifiedEvent change)
     {
         var pending = PendingEvent.From(e, change, DateTimeOffset.UtcNow);
@@ -195,7 +197,9 @@ internal sealed class FilterWorker : IDisposable
         {
             Fault = ex;
             _logger.LogError(ex, "[{Filter}] Worker failed; ending the session", _filter.Name);
-            if (current is not null && _spool is not null && CountsAgainstEvent(ex) && _spool.RecordFailure(current) >= MaxAttempts)
+            // Only events on disk are counted (and can be dropped); a failed reconnect says nothing about the event.
+            if (current is { Sequence: > 0 } && _spool is not null && !_reconnectFailed && CountsAgainstEvent(ex)
+                && _spool.RecordFailure(current) >= MaxAttempts)
             {
                 _logger.LogError("[{Filter}] Dropping {EventType} on {Dn} ({EventId}): it failed {Attempts} times",
                     _filter.Name, current.TypeName, current.Change.Dn, current.Timestamp, MaxAttempts);
@@ -243,9 +247,31 @@ internal sealed class FilterWorker : IDisposable
         }
     }
 
-    /// <summary>False for connection errors and timeouts, which would fail on any event.</summary>
-    internal static bool CountsAgainstEvent(Exception ex) =>
-        ex is not LdapException ldap || !ConnectionErrors.Contains(ldap.ResultCode);
+    /// <summary>False for errors that would fail on any event: see <see cref="ServerErrors"/>, and I/O errors.</summary>
+    internal static bool CountsAgainstEvent(Exception ex) => ex switch
+    {
+        LdapException ldap => !ServerErrors.Contains(ldap.ResultCode),
+        IOException or System.Net.Sockets.SocketException or ObjectDisposedException => false,
+        _ => true,
+    };
+
+    /// <summary>
+    /// LDAP result codes about the server or the connection, not the entry checked: they would fail on any event, so
+    /// they never count toward dropping one.
+    /// </summary>
+    internal static readonly HashSet<int> ServerErrors =
+    [
+        LdapException.ServerDown,
+        LdapException.ConnectError,
+        LdapException.LdapTimeout,
+        LdapException.Busy,
+        LdapException.Unavailable,
+        LdapException.Other,
+        LdapException.OperationsError,
+        LdapException.InvalidCredentials,
+        LdapException.AdminLimitExceeded,
+        LdapException.TimeLimitExceeded,
+    ];
 
     /// <summary>
     /// Whether a change is reported after the filter check. Entries that cannot be read are reported on scope alone.
@@ -317,7 +343,16 @@ internal sealed class FilterWorker : IDisposable
         _logger.LogInformation("[{Filter}] Reader connection lost ({Reason}); reconnecting", _filter.Name, reason);
         try { _reader?.Dispose(); } catch { /* already broken */ }
         _reader = null;
-        var reader = await _connect!(ct);
+        LdapConnection reader;
+        try
+        {
+            reader = await _connect!(ct);
+        }
+        catch
+        {
+            _reconnectFailed = true; // the server or the bind account is the problem, not the event
+            throw;
+        }
         _reader = reader;
         if (ct.IsCancellationRequested)
         {

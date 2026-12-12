@@ -34,7 +34,7 @@ public sealed class TelephoneNumberIntegrationTests
 
         Assert.Equal(DirectoryChangeType.Modify, added.ChangeType);
         Assert.Equal(AttributeChangeKind.Added, Assert.Single(added.AttributeChanges).Kind);
-        Assert.Equal(live.Options.BindDn, added.Perpetrator, ignoreCase: true);
+        Assert.Equal(live.Options.Credentials?.Dn, added.Perpetrator, ignoreCase: true);
         Assert.NotNull(added.EventTime);
         Assert.InRange(added.EventTime!.Value, DateTimeOffset.UtcNow.AddMinutes(-2), DateTimeOffset.UtcNow.AddMinutes(1));
 
@@ -96,6 +96,7 @@ public sealed class TelephoneNumberIntegrationTests
         var config = new ConfigurationBuilder()
             .SetBasePath(AppContext.BaseDirectory)
             .AddJsonFile("appsettings.json", optional: true)
+            .AddJsonFile("appsettings.Development.json", optional: true)
             .AddUserSecrets<TelephoneNumberIntegrationTests>(optional: true)
             .AddEnvironmentVariables()
             .Build();
@@ -104,20 +105,20 @@ public sealed class TelephoneNumberIntegrationTests
         Assert.SkipUnless(test.GetValue<bool>("Enabled"),
             "Writes to a live eDirectory. Set IntegrationTest__Enabled=true to run it.");
 
-        string entryDn = test["EntryDn"] ?? "cn=hruser,ou=Users,o=Xiam";
+        string entryDn = test["EntryDn"] ?? "cn=hruser,ou=Users,o=org";
         string attribute = test["Attribute"] ?? "telephoneNumber";
         string value = test["Value"] ?? "+372 0000 0000";
         string otherValue = test["OtherValue"] ?? "+372 0000 0001";
         var ct = TestContext.Current.CancellationToken;
 
-        var options = new EDirectoryOptions();
-        config.GetSection(EDirectoryOptions.SectionName).Bind(options);
+        var options = new BerylliumOptions();
+        config.GetSection(BerylliumOptions.SectionName).Bind(options);
         options.PersistPendingEvents = false; // a test run must not leave or replay events in the service's folder
 
         Assert.True(
             options.Filters.Any(f => DN.IsInScope(entryDn, f.BaseDn, f.Scope)
                                      && (f.Attributes.Count == 0 || f.Attributes.Contains(attribute, StringComparer.OrdinalIgnoreCase))),
-            $"No entry in EDirectory:Filters covers {entryDn} and monitors {attribute}.");
+            $"No entry in Beryllium:Filters covers {entryDn} and monitors {attribute}.");
 
         var factory = new LdapConnectionFactory(MsOptions.Create(options), NullLogger<LdapConnectionFactory>.Instance);
         var handler = new CapturingHandler();
@@ -152,11 +153,11 @@ public sealed class TelephoneNumberIntegrationTests
     }
 
     private sealed class LiveContext(
-        LdapConnection writer, CapturingHandler handler, EDirectoryOptions options,
+        LdapConnection writer, CapturingHandler handler, BerylliumOptions options,
         string entryDn, string attribute, string value, string otherValue, CancellationToken ct)
     {
         public CapturingHandler Handler { get; } = handler;
-        public EDirectoryOptions Options { get; } = options;
+        public BerylliumOptions Options { get; } = options;
         public string EntryDn { get; } = entryDn;
         public string Attribute { get; } = attribute;
         public string Value { get; } = value;

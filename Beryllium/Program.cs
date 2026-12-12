@@ -1,58 +1,246 @@
-using Beryllium;
-using Beryllium.Handlers;
-using Beryllium.Ldap;
-using Beryllium.Logging;
-using Beryllium.Monitoring;
-using Beryllium.Options;
+using Microsoft.Extensions.Configuration.Json;
 using Microsoft.Extensions.Options;
 
-var builder = Host.CreateApplicationBuilder(args);
+namespace Beryllium;
 
-// Runs as a Windows service when started by the SCM, as a console app otherwise.
-// Also sets the content root to the exe folder.
-builder.Services.AddWindowsService(o => o.ServiceName = "Beryllium");
-
-// Rolling log files instead of the Event Log. A bad or unwritable log folder throws here, so the service fails to start.
-var logger = builder.AddBerylliumLogging(AppContext.BaseDirectory);
-
-try
+/// <summary>
+/// Entry point. Runs as a Windows service when started by the SCM, as a console app otherwise.
+/// The services are registered by <see cref="Startup"/>.
+/// </summary>
+public static class Program
 {
-    builder.Services.AddOptions<EDirectoryOptions>()
-        .Bind(builder.Configuration.GetSection(EDirectoryOptions.SectionName))
-        .Validate(o => !string.IsNullOrWhiteSpace(o.Host), "EDirectory:Host is required.")
-        .Validate(o => o.Filters.Count > 0, "At least one entry in EDirectory:Filters is required.")
-        .Validate(o => o.Filters.All(s => !string.IsNullOrWhiteSpace(s.Name) && !string.IsNullOrWhiteSpace(s.BaseDn)),
-            "Every entry in EDirectory:Filters needs a Name and BaseDn.")
-        .Validate(o => o.Filters.Select(s => s.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() == o.Filters.Count,
-            "Names in EDirectory:Filters must be unique.")
-        .Validate(o => o.Filters.All(s => s.Name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0),
-            "Names in EDirectory:Filters must not contain characters a file name cannot hold (\\ / : * ? \" < > |); they name the pending-events folders.")
-        .ValidateOnStart();
+    public const string ServiceName = "Beryllium";
 
-    builder.Services.AddSingleton<LdapConnectionFactory>();
-    builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<EDirectoryOptions>>().Value);
-    builder.Services.AddSingleton<EventMonitor>();
-    builder.Services.AddSingleton<IFilterHandlerFactory, FilterHandlerFactory>(); // users -> UsersHandler, groups -> GroupsHandler
-    builder.Services.AddSingleton<IValidateOptions<EDirectoryOptions>, FilterHandlerValidator>(); // fails startup if a class is missing
-    builder.Services.AddSingleton<IValidateOptions<EDirectoryOptions>, FilterServiceAccountValidator>(); // DN and password together
+    /// <summary>The command that encrypts a password for Credentials:Password.</summary>
+    public const string ProtectCommand = "--protect";
 
-    builder.Services.AddHostedService<Worker>();
+    public static void Main(string[] args)
+    {
+        if (args is [ProtectCommand, .. var protectArgs])
+        {
+            System.Environment.ExitCode = RunProtect(protectArgs, Console.In, Console.Out, Console.Error, interactive: !Console.IsInputRedirected);
+            return;
+        }
 
-    builder.Build().Run();
-}
-catch (OptionsValidationException ex)
-{
-    // The host has already logged this exception with its stack trace; here just list what to fix.
-    logger.Fatal("Beryllium did not start because the configuration is invalid:{Errors}",
-        string.Concat(ex.Failures.Select(f => Environment.NewLine + "  - " + f)));
-    throw;
-}
-catch (Exception ex)
-{
-    logger.Fatal(ex, "Beryllium stopped because of an error.");
-    throw;
-}
-finally
-{
-    logger.Dispose(); // flushes the last lines to the file
+        Startup? startup = null;
+        IHost host;
+        try
+        {
+            // Reads the settings, starts the log file and registers the services (Startup.ConfigureServices).
+            host = CreateHostBuilder(args, startupCreated: s => startup = s).Build();
+        }
+        catch (Exception ex) when (startup?.Logger is not null)
+        {
+            // Without a logger (bad log settings, log folder not writable) the exception itself is the report.
+            using (var startedLogger = startup!.Logger!)
+                startedLogger.Fatal(ex, "Beryllium did not start because of an error.");
+            throw;
+        }
+
+        // A successful Build ran Startup.ConfigureServices, which created the logger.
+        using var logger = startup!.Logger!; // disposing flushes the last lines to the file
+        using (host)
+        {
+            LogConfigurationNotes(host, logger);
+
+            try
+            {
+                host.Run();
+            }
+            catch (OptionsValidationException ex)
+            {
+                // The host has already logged this exception with its stack trace; here just list what to fix.
+                logger.Fatal("Beryllium did not start because the configuration is invalid:{Errors}",
+                    string.Concat(ex.Failures.Select(f => System.Environment.NewLine + "  - " + f)));
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger.Fatal(ex, "Beryllium stopped because of an error.");
+                throw;
+            }
+        }
+    }
+
+    /// <summary>The option of <c>--protect</c> that names a certificate (a thumbprint or a certificate file).</summary>
+    public const string CertificateOption = "--certificate";
+
+    /// <summary>
+    /// <c>Beryllium.exe --protect [--certificate &lt;thumbprint or .cer file&gt;]...</c>: without <c>--certificate</c>,
+    /// encrypts for the certificates in Beryllium:Encryption:Certificates (appsettings.json and the server settings file).
+    /// Returns the exit code.
+    /// </summary>
+    public static int RunProtect(string[] args, TextReader input, TextWriter output, TextWriter error, bool interactive,
+        IConfiguration? configuration = null)
+    {
+        var names = new List<string>();
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i] == CertificateOption && i + 1 < args.Length)
+            {
+                names.Add(args[++i]);
+                continue;
+            }
+            error.WriteLine($"Unknown argument \"{args[i]}\". Usage: Beryllium.exe {ProtectCommand} [{CertificateOption} <thumbprint or .cer file>]...");
+            return 2;
+        }
+
+        if (names.Count == 0)
+        {
+            configuration ??= ProtectConfiguration();
+            var encryption = new Options.EncryptionOptions();
+            configuration.GetSection($"{Options.BerylliumOptions.SectionName}:Encryption").Bind(encryption);
+            names.AddRange(encryption.Certificates.Where(c => !string.IsNullOrWhiteSpace(c)));
+        }
+        if (names.Count == 0)
+        {
+            error.WriteLine($"No certificate to encrypt for. Set Beryllium:Encryption:Certificates (thumbprints or .cer files) " +
+                            $"in the settings, or pass {CertificateOption} <thumbprint or .cer file>.");
+            return 2;
+        }
+
+        var certificates = new List<System.Security.Cryptography.X509Certificates.X509Certificate2>();
+        try
+        {
+            foreach (var name in names)
+                certificates.Add(Options.ProtectedPassword.LoadCertificate(name));
+            return Protect(input, output, error, interactive, certificates);
+        }
+        catch (InvalidOperationException ex)
+        {
+            error.WriteLine(ex.Message);
+            return 2;
+        }
+        finally
+        {
+            certificates.ForEach(c => c.Dispose());
+        }
+    }
+
+    /// <summary>The settings as the service would read them (with this exe's folder as content root), without starting it.</summary>
+    private static IConfiguration ProtectConfiguration()
+    {
+        using var host = Host.CreateDefaultBuilder()
+            .UseContentRoot(AppContext.BaseDirectory)
+            .ConfigureAppConfiguration((context, config) =>
+                AddServerSettings(config, ServerSettingsPath(context.HostingEnvironment.ContentRootPath)))
+            .Build();
+        var configuration = host.Services.GetRequiredService<IConfiguration>();
+        return new ConfigurationBuilder().AddInMemoryCollection(configuration.AsEnumerable()).Build(); // outlives the host
+    }
+
+    /// <summary>
+    /// Reads a password (typed twice without echo, or one line from redirected input) and writes the value for
+    /// Credentials:Password, encrypted for <paramref name="certificates"/>. Returns the exit code.
+    /// </summary>
+    public static int Protect(TextReader input, TextWriter output, TextWriter error, bool interactive,
+        IReadOnlyCollection<System.Security.Cryptography.X509Certificates.X509Certificate2> certificates)
+    {
+        string? password;
+        if (interactive)
+        {
+            error.Write("Password: ");
+            password = ReadHidden();
+            error.Write("Again: ");
+            if (ReadHidden() != password)
+            {
+                error.WriteLine("The passwords differ; nothing was written.");
+                return 1;
+            }
+        }
+        else
+        {
+            // Windows PowerShell starts piped text with a byte-order mark; it is never part of the password.
+            password = input.ReadLine()?.TrimStart('\uFEFF');
+        }
+
+        if (string.IsNullOrEmpty(password))
+        {
+            error.WriteLine("No password given; nothing was written.");
+            return 1;
+        }
+        output.WriteLine(Options.ProtectedPassword.Protect(password, certificates));
+        if (interactive)
+            error.WriteLine("Put this value in Credentials:Password. Only accounts that can use the private key of " +
+                            string.Join(" or ", certificates.Select(Options.ProtectedPassword.Describe)) + " can decrypt it.");
+        return 0;
+    }
+
+    private static string ReadHidden()
+    {
+        var text = new System.Text.StringBuilder();
+        while (true)
+        {
+            var key = Console.ReadKey(intercept: true);
+            if (key.Key == ConsoleKey.Enter)
+                break;
+            if (key.Key == ConsoleKey.Backspace)
+            {
+                if (text.Length > 0) text.Length--;
+            }
+            else if (!char.IsControl(key.KeyChar))
+            {
+                text.Append(key.KeyChar);
+            }
+        }
+        Console.Error.WriteLine();
+        return text.ToString();
+    }
+
+    /// <summary>Logs where the settings came from.</summary>
+    public static void LogConfigurationNotes(IHost host, Serilog.ILogger logger)
+    {
+        var serverSettings = ServerSettingsPath(host.Services.GetRequiredService<IHostEnvironment>().ContentRootPath);
+        if (File.Exists(serverSettings))
+            logger.Information("Server settings read from {Path}", serverSettings);
+        else
+            logger.Information("No server settings file at {Path}; using appsettings.json only", serverSettings);
+    }
+
+    /// <summary>
+    /// The server's own settings file, outside the published folder so a new release doesn't overwrite it:
+    /// <c>..\config\appsettings.json</c> from the content root (the folder of Beryllium.exe when run as a service).
+    /// </summary>
+    public static string ServerSettingsPath(string contentRoot) =>
+        Path.GetFullPath(Path.Combine(contentRoot, "..", "config", "appsettings.json"));
+
+    /// <summary>
+    /// Creates the host: default configuration (appsettings.json, the optional server settings file, user secrets in
+    /// Development, environment variables, command line), Windows service support (which also sets the content root
+    /// to the exe folder), and the services from <see cref="Startup"/>.
+    /// </summary>
+    /// <param name="args">Command-line arguments; they override every settings file.</param>
+    /// <param name="baseDirectory">Folder a relative log directory is resolved against; defaults to the exe's folder.</param>
+    /// <param name="startupCreated">Receives the Startup before it runs, so its logger is reachable if Build fails.</param>
+    public static IHostBuilder CreateHostBuilder(string[] args, string? baseDirectory = null, Action<Startup>? startupCreated = null) =>
+        Host.CreateDefaultBuilder(args)
+            .UseWindowsService(options => options.ServiceName = ServiceName)
+            .ConfigureAppConfiguration((context, config) =>
+                AddServerSettings(config, ServerSettingsPath(context.HostingEnvironment.ContentRootPath)))
+            .ConfigureServices((context, services) =>
+            {
+                var startup = new Startup(context.Configuration, context.HostingEnvironment, baseDirectory ?? AppContext.BaseDirectory);
+                startupCreated?.Invoke(startup);
+                startup.ConfigureServices(services);
+            });
+
+    /// <summary>
+    /// Adds the optional server settings file right after the shipped appsettings(.Environment).json, so it overrides
+    /// them while user secrets, environment variables and the command line still override it.
+    /// </summary>
+    private static void AddServerSettings(IConfigurationBuilder config, string path)
+    {
+        var source = new JsonConfigurationSource { Path = path, Optional = true, ReloadOnChange = false };
+        source.ResolveFileProvider(); // an absolute path needs its own file provider
+        int index = config.Sources.Count;
+        for (int i = config.Sources.Count - 1; i >= 0; i--)
+        {
+            if (config.Sources[i] is JsonConfigurationSource { Path: { } p } && p.StartsWith("appsettings", StringComparison.OrdinalIgnoreCase))
+            {
+                index = i + 1;
+                break;
+            }
+        }
+        config.Sources.Insert(index, source);
+    }
 }

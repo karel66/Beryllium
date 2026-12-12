@@ -76,27 +76,44 @@ internal sealed class EventSpool : IDisposable
         }
         catch (UnauthorizedAccessException ex)
         {
-            throw new InvalidOperationException(
-                $"Pending-events folder '{directory}' can't be written by this account. Give it modify rights, e.g. " +
-                $"icacls.exe \"{System.IO.Path.GetDirectoryName(directory)}\" /grant \"NT SERVICE\\Beryllium:(OI)(CI)M\", " +
-                $"or set EDirectory:PendingEventsDirectory. {ex.Message}", ex);
+            throw NotWritable(directory, System.IO.Path.GetDirectoryName(directory)!, ex);
         }
         catch (IOException ex)
         {
             throw new InvalidOperationException(
                 $"Pending-events folder '{directory}' is in use by another Beryllium process (or can't be written). " +
-                $"Stop the other one, or give this one its own EDirectory:PendingEventsDirectory. {ex.Message}", ex);
+                $"Stop the other one, or give this one its own Beryllium:PendingEventsDirectory. {ex.Message}", ex);
         }
 
-        // A .tmp file is a write that never completed: its event was never queued.
-        foreach (var tmp in Directory.EnumerateFiles(directory, "*" + TempExtension))
-            File.Delete(tmp);
+        try
+        {
+            // A .tmp file is a write that never completed: its event was never queued.
+            foreach (var tmp in Directory.EnumerateFiles(directory, "*" + TempExtension))
+            {
+                try { File.Delete(tmp); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Held open (antivirus, backup): harmless, it is never read. Its number is skipped below.
+                    _logger.LogWarning(ex, "Cannot delete unfinished write {File}; it is ignored", tmp);
+                }
+            }
 
-        // Count set-aside .bad files too, so a new event never reuses (and later overwrites) their number.
-        _last = Directory.EnumerateFiles(directory)
-            .Select(f => long.TryParse(System.IO.Path.GetFileName(f).Split('.')[0], out long n) ? n : 0)
-            .DefaultIfEmpty(0).Max();
+            // Count set-aside .bad and .tmp files too, so a new event never reuses (and later overwrites) their number.
+            _last = Directory.EnumerateFiles(directory)
+                .Select(f => long.TryParse(System.IO.Path.GetFileName(f).Split('.')[0], out long n) ? n : 0)
+                .DefaultIfEmpty(0).Max();
+        }
+        catch
+        {
+            _lock.Dispose(); // releases the folder for the next attempt
+            throw;
+        }
     }
+
+    private static InvalidOperationException NotWritable(string directory, string grantOn, Exception ex) => new(
+        $"Pending-events folder '{directory}' can't be written by this account. Give it modify rights, e.g. " +
+        $"icacls.exe \"{grantOn}\" /grant \"NT SERVICE\\Beryllium:(OI)(CI)M\", " +
+        $"or set Beryllium:PendingEventsDirectory. {ex.Message}", ex);
 
     public void Dispose() => _lock.Dispose();
 
@@ -132,7 +149,7 @@ internal sealed class EventSpool : IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogError(ex, "Cannot delete handled event {File}; it will be handled again after a restart", FileOf(e.Sequence));
+            _logger.LogError(ex, "Cannot delete handled event {File}; it will be handled again when the filter's next session starts", FileOf(e.Sequence));
         }
     }
 
@@ -202,8 +219,16 @@ internal sealed class EventSpool : IDisposable
             security.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl, inherit,
                 PropagationFlags.None, AccessControlType.Allow));
         }
-        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(System.IO.Path.TrimEndingDirectorySeparator(root))!);
-        new DirectoryInfo(root).Create(security);
+        string parent = System.IO.Path.GetDirectoryName(System.IO.Path.TrimEndingDirectorySeparator(root))!;
+        try
+        {
+            Directory.CreateDirectory(parent);
+            new DirectoryInfo(root).Create(security);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            throw NotWritable(root, parent, ex);
+        }
     }
 
     /// <summary>

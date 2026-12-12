@@ -1,12 +1,11 @@
 using Beryllium.Options;
-using Microsoft.Extensions.Hosting.WindowsServices;
 using Serilog;
 using Serilog.Core;
 using Serilog.Events;
 
 namespace Beryllium.Logging;
 
-/// <summary>Writes the service's log to rolling text files instead of the Windows Event Log.</summary>
+/// <summary>Writes the service's log to rolling text files instead of the Windows Event Log (wired up by <see cref="Startup.ConfigureLogging"/>).</summary>
 public static class FileLogging
 {
     public const string FileNamePrefix = "beryllium-";
@@ -21,30 +20,6 @@ public static class FileLogging
 
     public static string ResolveDirectory(FileLoggingOptions options, string baseDirectory) =>
         Path.GetFullPath(Environment.ExpandEnvironmentVariables(options.Directory.Trim()), baseDirectory);
-
-    /// <summary>
-    /// Replaces all logging providers (including the Event Log one that AddWindowsService adds) with the rolling
-    /// file logger; in a console run, lines also go to the console. Throws if the log settings are invalid or the
-    /// folder can't be written. The caller owns the returned logger and disposes it at exit, which flushes the last lines.
-    /// </summary>
-    public static Logger AddBerylliumLogging(this HostApplicationBuilder builder, string baseDirectory)
-    {
-        FileLoggingOptions options;
-        try
-        {
-            options = builder.Configuration.GetSection(FileLoggingOptions.SectionPath).Get<FileLoggingOptions>() ?? new();
-        }
-        catch (InvalidOperationException ex)
-        {
-            // There is no log file yet, so say exactly which section is wrong.
-            throw new InvalidOperationException(
-                $"The {FileLoggingOptions.SectionPath} settings are invalid, so no log file could be started: {ex.Message} {ex.InnerException?.Message}".TrimEnd(), ex);
-        }
-        var logger = CreateLogger(options, baseDirectory, writeToConsole: !WindowsServiceHelpers.IsWindowsService());
-        builder.Logging.ClearProviders();
-        builder.Services.AddSerilog(logger, dispose: false);
-        return logger;
-    }
 
     /// <summary>
     /// Creates the file logger. Throws if the settings are invalid or the folder can't be written, so the service

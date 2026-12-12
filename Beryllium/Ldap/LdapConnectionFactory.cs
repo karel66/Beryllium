@@ -7,9 +7,9 @@ using Novell.Directory.Ldap;
 namespace Beryllium.Ldap;
 
 /// <summary>Creates connected and bound LDAP v3 connections (Novell.Directory.Ldap.NETStandard).</summary>
-public sealed class LdapConnectionFactory(IOptions<EDirectoryOptions> options, ILogger<LdapConnectionFactory> logger)
+public sealed class LdapConnectionFactory(IOptions<BerylliumOptions> options, ILogger<LdapConnectionFactory> logger)
 {
-    private readonly EDirectoryOptions _options = options.Value;
+    private readonly BerylliumOptions _options = options.Value;
     private bool _warnedAboutCertificates;
 
     /// <summary>
@@ -24,18 +24,19 @@ public sealed class LdapConnectionFactory(IOptions<EDirectoryOptions> options, I
         ReferralFollowing = false,
     };
 
-    /// <summary>A connection bound as the monitor's account (EDirectory:BindDn).</summary>
+    /// <summary>A connection bound as the monitor's account (Beryllium:Credentials; anonymous when not set).</summary>
     public Task<LdapConnection> CreateBoundConnectionAsync(CancellationToken ct) =>
-        CreateBoundConnectionAsync(_options.BindDn, _options.BindPassword, ct);
+        CreateBoundConnectionAsync(_options.Credentials, ct);
 
-    /// <summary>
-    /// A connection bound as a filter's service account, for its handler to write with. Changes made over it are
-    /// not reported to that filter (see <see cref="MonitoredSearch.ServiceAccountDn"/>).
-    /// </summary>
-    public Task<LdapConnection> CreateServiceAccountConnectionAsync(MonitoredSearch filter, CancellationToken ct) =>
-        filter.HasServiceAccount
-            ? CreateBoundConnectionAsync(filter.ServiceAccountDn, filter.ServiceAccountPassword, ct)
-            : throw new InvalidOperationException($"Filter \"{filter.Name}\" has no ServiceAccountDn.");
+    /// <summary>A connection bound with configured credentials, decrypting the password (no user: anonymous).</summary>
+    public Task<LdapConnection> CreateBoundConnectionAsync(Credentials? credentials, CancellationToken ct)
+    {
+        if (credentials?.Dn is not { } dn)
+            return CreateBoundConnectionAsync(null, null, ct);
+        if (string.IsNullOrWhiteSpace(credentials.Password))
+            throw new InvalidOperationException($"No password configured for {dn}; refusing to bind without one.");
+        return CreateBoundConnectionAsync(dn, ProtectedPassword.Unprotect(credentials.Password), ct);
+    }
 
     /// <summary>A connection bound with the given credentials (null or empty DN: anonymous).</summary>
     public async Task<LdapConnection> CreateBoundConnectionAsync(string? bindDn, string? bindPassword, CancellationToken ct)
@@ -68,7 +69,7 @@ public sealed class LdapConnectionFactory(IOptions<EDirectoryOptions> options, I
             if (!anonymous)
                 await connection.BindAsync(LdapConnection.LdapV3, bindDn, bindPassword ?? "", ct);
 
-            logger.LogDebug("Bound to {Host}:{Port} as {BindDn}", o.Host, o.Port, anonymous ? "(anonymous)" : bindDn);
+            logger.LogDebug("Bound to {Host}:{Port} as {User}", o.Host, o.Port, anonymous ? "(anonymous)" : bindDn);
             return connection;
         }
         catch

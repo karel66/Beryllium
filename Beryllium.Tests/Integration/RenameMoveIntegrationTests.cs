@@ -11,7 +11,7 @@ namespace Beryllium.Tests.Integration;
 
 /// <summary>
 /// End-to-end test of rename and move against a live eDirectory. It CREATES objects: a temporary container
-/// ou=beryllium-test-&lt;id&gt; under IntegrationTest:TempParentDn (default o=Xiam) with two OUs and one
+/// ou=beryllium-test-&lt;id&gt; under IntegrationTest:TempParentDn (default o=org) with two OUs and one
 /// organizationalRole, which it creates, renames, moves and deletes, then removes the container again.
 /// Nothing outside that container is touched, and the monitor only watches that container.
 ///
@@ -29,6 +29,7 @@ public sealed class RenameMoveIntegrationTests
         var config = new ConfigurationBuilder()
             .SetBasePath(AppContext.BaseDirectory)
             .AddJsonFile("appsettings.json", optional: true)
+            .AddJsonFile("appsettings.Development.json", optional: true)
             .AddUserSecrets<RenameMoveIntegrationTests>(optional: true)
             .AddEnvironmentVariables()
             .Build();
@@ -40,15 +41,15 @@ public sealed class RenameMoveIntegrationTests
         var ct = TestContext.Current.CancellationToken;
         var output = TestContext.Current.TestOutputHelper;
 
-        string parent = test["TempParentDn"] ?? "o=Xiam";
+        string parent = test["TempParentDn"] ?? "o=org";
         string root = $"ou=beryllium-test-{Guid.NewGuid().ToString("N")[..8]},{parent}";
         string ouA = $"ou=a,{root}", ouB = $"ou=b,{root}";
         string created = $"cn=item,{ouA}";
         string renamed = $"cn=item-renamed,{ouA}";
         string moved = $"cn=item-renamed,{ouB}";
 
-        var options = new EDirectoryOptions();
-        config.GetSection(EDirectoryOptions.SectionName).Bind(options);
+        var options = new BerylliumOptions();
+        config.GetSection(BerylliumOptions.SectionName).Bind(options);
         options.PersistPendingEvents = false; // a test run must not leave or replay events in the service's folder
         options.Filters =
         [

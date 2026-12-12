@@ -5,7 +5,7 @@ using Microsoft.Extensions.Options;
 namespace Beryllium;
 
 /// <summary>Hosts the eDirectory event monitor. One event stream serves all configured filters.</summary>
-public sealed class Worker(EventMonitor monitor, IOptions<EDirectoryOptions> options, ILogger<Worker> logger) : BackgroundService
+public sealed class Worker(EventMonitor monitor, IOptions<BerylliumOptions> options, ILogger<Worker> logger) : BackgroundService
 {
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {

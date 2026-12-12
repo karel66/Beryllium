@@ -2,9 +2,9 @@ using Beryllium.Ldap;
 
 namespace Beryllium.Options;
 
-public sealed class EDirectoryOptions
+public sealed class BerylliumOptions
 {
-    public const string SectionName = "EDirectory";
+    public const string SectionName = "Beryllium";
 
     /// <summary>eDirectory LDAP server host name (must match the server certificate when using TLS).</summary>
     public string Host { get; set; } = "";
@@ -20,10 +20,17 @@ public sealed class EDirectoryOptions
     /// <summary>Allow a simple bind over an unencrypted connection. Never enable in production.</summary>
     public bool AllowCleartextBind { get; set; }
 
-    /// <summary>Full DN of the bind account. Event monitoring needs an administrative account.</summary>
-    public string? BindDn { get; set; }
+    /// <summary>
+    /// The account the monitor binds with: <c>User</c> is its full LDAP DN, <c>Password</c> its password encrypted with
+    /// <c>Beryllium.exe --protect</c>. Event monitoring needs an administrative account. Not set = anonymous bind.
+    /// </summary>
+    public Credentials? Credentials { get; set; }
 
-    public string? BindPassword { get; set; }
+    /// <summary>Which certificates <c>Beryllium.exe --protect</c> encrypts passwords for. The service itself does not use it.</summary>
+    public EncryptionOptions Encryption { get; set; } = new();
+
+    /// <summary>Settings for filters that send their changes to a URL (section <c>Beryllium:Rest</c>).</summary>
+    public RestOptions Rest { get; set; } = new();
 
     /// <summary>Optional SHA-1 thumbprint to pin the server certificate (replaces normal chain validation).</summary>
     public string? TrustedCertificateThumbprint { get; set; }
@@ -96,7 +103,7 @@ public sealed class EDirectoryOptions
         ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Beryllium", "PendingEvents")
         : Path.GetFullPath(PendingEventsDirectory, AppContext.BaseDirectory);
 
-    /// <summary>The parts of the tree to report on (config key EDirectory:Filters).</summary>
+    /// <summary>The parts of the tree to report on (config key Beryllium:Filters).</summary>
     public List<MonitoredSearch> Filters { get; set; } = [];
 }
 
@@ -137,7 +144,10 @@ public enum ChangeTypes
 /// </summary>
 public sealed class MonitoredSearch
 {
-    /// <summary>Unique name, used in logs and as the key of its entries in the cache.</summary>
+    /// <summary>
+    /// Unique name, used in logs and sent with each change. It also names the filter's pending-events folder, so events
+    /// still queued under an old name are not handled after a rename.
+    /// </summary>
     public string Name { get; set; } = "";
 
     public string BaseDn { get; set; } = "";
@@ -156,45 +166,84 @@ public sealed class MonitoredSearch
     public ChangeTypes ChangeTypes { get; set; } = ChangeTypes.All;
 
     /// <summary>
-    /// The account this filter's handler writes to eDirectory with (full LDAP DN). Changes made by it are not
-    /// reported to this filter, so the handler never reacts to its own writes (loopback prevention). Other
-    /// filters still see them. Empty = no account, nothing skipped.
+    /// The full LDAP DN of the account that acts on this filter's changes (for example the account a REST receiver
+    /// writes back to eDirectory with). Changes made by this account are not reported to this filter, so the filter
+    /// never reacts to its own writes (loopback prevention); other filters still see them. It is also sent to the
+    /// <see cref="Url"/> with each event. Not set = no account, nothing skipped.
     /// </summary>
-    public string? ServiceAccountDn { get; set; }
+    public string? Account { get; set; }
 
     /// <summary>
-    /// Password of <see cref="ServiceAccountDn"/>, for the handler to bind with. Don't store it in appsettings.json:
-    /// set it as an environment variable (EDirectory__Filters__&lt;index&gt;__ServiceAccountPassword) or a user secret.
+    /// Where the filter's changes are sent, as JSON with an HTTP POST (see <see cref="Handlers.RestHandler"/>). Required.
+    /// Must be https, or http to this computer (localhost).
     /// </summary>
-    public string? ServiceAccountPassword { get; set; }
+    public string? Url { get; set; }
 
-    public bool HasServiceAccount => !string.IsNullOrWhiteSpace(ServiceAccountDn);
+    /// <summary>The DN of the filter's account (<see cref="Account"/>), or null.</summary>
+    public string? ServiceAccountDn => string.IsNullOrWhiteSpace(Account) ? null : Account.Trim();
 
-    /// <summary>Configuration errors in the service account of the filter at <paramref name="index"/>.</summary>
-    public IEnumerable<string> ServiceAccountProblems(int index)
+    public bool HasServiceAccount => ServiceAccountDn is not null;
+
+    /// <summary>Configuration errors in the account and URL of the filter at <paramref name="index"/>.</summary>
+    public IEnumerable<string> Problems(int index)
     {
-        string at = $"EDirectory:Filters:{index} (\"{Name}\")";
-        bool dn = HasServiceAccount, password = !string.IsNullOrEmpty(ServiceAccountPassword);
-        if (dn && !password)
-            yield return $"{at} has a ServiceAccountDn but no ServiceAccountPassword. Set EDirectory__Filters__{index}__ServiceAccountPassword.";
-        if (password && !dn)
-            yield return $"{at} has a ServiceAccountPassword but no ServiceAccountDn.";
-        if (dn && !Monitoring.DN.LooksLikeLdapDn(ServiceAccountDn!))
-            yield return $"{at}: ServiceAccountDn \"{ServiceAccountDn}\" is not an LDAP DN (cn=name,ou=unit,o=org).";
+        string at = $"{BerylliumOptions.SectionName}:Filters:{index}";
+        if (HasServiceAccount && !Monitoring.DN.LooksLikeLdapDn(ServiceAccountDn!))
+            yield return $"{at}:Account (filter \"{Name}\"): \"{ServiceAccountDn}\" is not an LDAP DN (cn=name,ou=unit,o=org).";
+        if (UrlProblem(Url) is { } why)
+            yield return $"{at}:Url (filter \"{Name}\"): {why}";
     }
 
-    /// <summary>Never shows the password.</summary>
-    public override string ToString() => HasServiceAccount ? $"{Name} (service account {ServiceAccountDn})" : Name;
+    /// <summary>Why <paramref name="url"/> cannot be posted to, or null when it can.</summary>
+    public static string? UrlProblem(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return "no Url is set; it is required (the URL the filter's changes are posted to).";
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+            return $"\"{url}\" is not an absolute http or https URL.";
+        if (uri.Scheme == Uri.UriSchemeHttp && !uri.IsLoopback)
+            return $"\"{url}\" must use https (plain http is allowed only to localhost).";
+        return null;
+    }
+
+    public override string ToString() =>
+        Name + (HasServiceAccount ? $" (account {ServiceAccountDn})" : "") + $" → {Url}";
 }
 
-/// <summary>Fails startup when a filter's service account is half configured or its DN is not an LDAP DN.</summary>
-public sealed class FilterServiceAccountValidator : Microsoft.Extensions.Options.IValidateOptions<EDirectoryOptions>
+/// <summary>
+/// Fails startup when the monitor's credentials are half configured, its user is not an LDAP DN or its password does
+/// not decrypt on this computer, or when a filter's Account is not an LDAP DN or its Url is missing or cannot be posted to.
+/// </summary>
+public sealed class SettingsValidator : Microsoft.Extensions.Options.IValidateOptions<BerylliumOptions>
 {
-    public Microsoft.Extensions.Options.ValidateOptionsResult Validate(string? name, EDirectoryOptions options)
+    public Microsoft.Extensions.Options.ValidateOptionsResult Validate(string? name, BerylliumOptions options)
     {
-        var problems = options.Filters.SelectMany((f, i) => f.ServiceAccountProblems(i)).ToList();
+        var problems = (options.Credentials?.Problems($"{BerylliumOptions.SectionName}:Credentials", "monitor account") ?? [])
+            .Concat(options.Filters.SelectMany((f, i) => f.Problems(i)))
+            .ToList();
         return problems.Count == 0
             ? Microsoft.Extensions.Options.ValidateOptionsResult.Success
             : Microsoft.Extensions.Options.ValidateOptionsResult.Fail(problems);
     }
+}
+
+/// <summary>Settings for <c>Beryllium.exe --protect</c> (section <c>Beryllium:Encryption</c>).</summary>
+public sealed class EncryptionOptions
+{
+    /// <summary>
+    /// Certificates to encrypt passwords for, each a thumbprint (in LocalMachine\My or CurrentUser\My) or the path of a
+    /// certificate file such as a .cer. A value decrypts with any of them, so listing the old and the new certificate
+    /// while replacing one keeps every value readable.
+    /// </summary>
+    public List<string> Certificates { get; set; } = [];
+}
+
+/// <summary>Settings for filters with a <see cref="MonitoredSearch.Url"/> (section <c>Beryllium:Rest</c>).</summary>
+public sealed class RestOptions
+{
+    /// <summary>How long one POST may take before it counts as failed and is tried again.</summary>
+    public int TimeoutSeconds { get; set; } = 30;
+
+    /// <summary>Longest wait between two attempts to send the same event; the wait doubles from 1 second up to this.</summary>
+    public int MaxRetryDelaySeconds { get; set; } = 300;
 }

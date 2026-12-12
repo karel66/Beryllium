@@ -1,0 +1,250 @@
+using System.Net;
+using System.Text.Json;
+using Beryllium.Handlers;
+using Beryllium.Monitoring;
+using Beryllium.Options;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Beryllium.Tests;
+
+public class RestHandlerTests
+{
+    private const string Url = "https://idm.example/beryllium/users";
+    private const string Account = "cn=a1,ou=accounts,ou=administration,o=sys";
+
+    private static readonly DirectoryChangeEvent Change = new(
+        "users", DirectoryChangeType.Modify, "cn=jane,ou=users,o=org", null,
+        new DateTimeOffset(2026, 12, 12, 8, 0, 1, TimeSpan.Zero),
+        [new AttributeChange("mail", AttributeChangeKind.Added, ["jane@xiam.local"], [])])
+    {
+        EventType = "AddValue",
+        EventId = "1765526400.1.3",
+        EventTime = new DateTimeOffset(2026, 12, 12, 8, 0, 0, TimeSpan.Zero),
+        ChangeTime = new DateTimeOffset(2026, 12, 12, 8, 0, 0, TimeSpan.Zero),
+        Perpetrator = "cn=admin,ou=users,ou=administration,o=sys",
+        ObjectClass = "inetOrgPerson",
+        Syntax = "2.16.840.1.113719.1.1.5.1.3",
+    };
+
+    private static (RestHandler Handler, FakeHttp Http, List<TimeSpan> Waits) Create(
+        string? account = Account, int maxRetryDelaySeconds = 300, params Func<HttpRequestMessage, HttpResponseMessage>[] answers)
+    {
+        var http = new FakeHttp(answers);
+        var options = new BerylliumOptions { Rest = { MaxRetryDelaySeconds = maxRetryDelaySeconds } };
+        var filter = new MonitoredSearch { Name = "users", BaseDn = "ou=users,o=org", Account = account, Url = Url };
+        var waits = new List<TimeSpan>();
+        var handler = new RestHandler(filter, http, options, NullLogger<RestHandler>.Instance)
+        {
+            Delay = (wait, ct) => { waits.Add(wait); return Task.CompletedTask; },
+        };
+        return (handler, http, waits);
+    }
+
+    private static Func<HttpRequestMessage, HttpResponseMessage> Answer(HttpStatusCode status, string body = "") =>
+        _ => new HttpResponseMessage(status) { Content = new StringContent(body) };
+
+    [Fact]
+    public async Task Posts_the_change_as_json_with_the_filter_and_its_account()
+    {
+        var (handler, http, _) = Create(answers: Answer(HttpStatusCode.OK));
+
+        await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+        var request = Assert.Single(http.Requests);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal(Url, request.Uri);
+        Assert.Equal("application/json", request.ContentType);
+        Assert.Equal("1765526400.1.3", request.EventId);
+
+        var json = JsonDocument.Parse(request.Body).RootElement;
+        Assert.Equal("users", json.GetProperty("filter").GetString());
+        Assert.Equal(Account, json.GetProperty("account").GetString());
+        Assert.Equal("Modify", json.GetProperty("changeType").GetString());
+        Assert.Equal("AddValue", json.GetProperty("eventType").GetString());
+        Assert.Equal("cn=jane,ou=users,o=org", json.GetProperty("dn").GetString());
+        Assert.Equal(JsonValueKind.Null, json.GetProperty("previousDn").ValueKind);
+        var attribute = Assert.Single(json.GetProperty("attributeChanges").EnumerateArray());
+        Assert.Equal("mail", attribute.GetProperty("attribute").GetString());
+        Assert.Equal("Added", attribute.GetProperty("kind").GetString());
+        Assert.Equal("jane@xiam.local", Assert.Single(attribute.GetProperty("addedValues").EnumerateArray()).GetString());
+        Assert.Empty(attribute.GetProperty("removedValues").EnumerateArray());
+        Assert.Equal("cn=admin,ou=users,ou=administration,o=sys", json.GetProperty("perpetrator").GetString());
+        Assert.Equal("inetOrgPerson", json.GetProperty("objectClass").GetString());
+        Assert.Equal("1765526400.1.3", json.GetProperty("eventId").GetString());
+        Assert.Equal(Change.ChangeTime, json.GetProperty("changeTime").GetDateTimeOffset());
+        Assert.Equal(Change.DetectedAt, json.GetProperty("detectedAt").GetDateTimeOffset());
+        Assert.False(json.GetProperty("replayed").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Without_an_account_the_account_is_null()
+    {
+        var (handler, http, _) = Create(account: null, answers: Answer(HttpStatusCode.NoContent));
+
+        await handler.HandleAsync(Change with { EventId = null }, TestContext.Current.CancellationToken);
+
+        var request = Assert.Single(http.Requests);
+        Assert.Equal(JsonValueKind.Null, JsonDocument.Parse(request.Body).RootElement.GetProperty("account").ValueKind);
+        Assert.Null(request.EventId);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.RequestTimeout)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    public async Task A_busy_or_failing_receiver_gets_the_event_again(HttpStatusCode status)
+    {
+        var (handler, http, waits) = Create(answers: [Answer(status), Answer(HttpStatusCode.OK)]);
+
+        await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, http.Requests.Count);
+        Assert.Equal(http.Requests[0].Body, http.Requests[1].Body);
+        Assert.Equal([TimeSpan.FromSeconds(1)], waits);
+    }
+
+    [Fact]
+    public async Task No_connection_is_tried_again()
+    {
+        var (handler, http, waits) = Create(answers: [_ => throw new HttpRequestException("No such host is known."), Answer(HttpStatusCode.OK)]);
+
+        await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, http.Requests.Count);
+        Assert.Single(waits);
+    }
+
+    [Fact]
+    public async Task The_wait_doubles_up_to_the_maximum()
+    {
+        var fail = Answer(HttpStatusCode.BadGateway);
+        var (handler, http, waits) = Create(maxRetryDelaySeconds: 3, answers: [fail, fail, fail, fail, Answer(HttpStatusCode.OK)]);
+
+        await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+        Assert.Equal(5, http.Requests.Count);
+        Assert.Equal([1, 2, 3, 3], waits.Select(w => w.TotalSeconds));
+    }
+
+    [Fact]
+    public async Task Retry_after_is_followed()
+    {
+        var (handler, _, waits) = Create(answers:
+        [
+            _ => new HttpResponseMessage(HttpStatusCode.TooManyRequests) { Headers = { RetryAfter = new(TimeSpan.FromSeconds(7)) } },
+            Answer(HttpStatusCode.OK),
+        ]);
+
+        await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+        Assert.Equal([TimeSpan.FromSeconds(7)], waits);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest)]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.UnprocessableEntity)]
+    public async Task An_event_the_receiver_refuses_is_dropped(HttpStatusCode status)
+    {
+        var (handler, http, waits) = Create(answers: Answer(status, "bad event"));
+
+        await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+        Assert.Single(http.Requests);
+        Assert.Empty(waits);
+    }
+
+    [Fact]
+    public async Task Stopping_ends_the_wait_and_keeps_the_event()
+    {
+        using var stop = new CancellationTokenSource();
+        var (handler, http, _) = Create(answers: Answer(HttpStatusCode.ServiceUnavailable));
+        handler.Delay = async (wait, ct) =>
+        {
+            await stop.CancelAsync();
+            await Task.Delay(wait, ct);
+        };
+
+        // The worker leaves the event in the pending-events folder when the handler is cancelled.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handler.HandleAsync(Change, stop.Token));
+        Assert.Single(http.Requests);
+    }
+
+    [Fact]
+    public async Task A_slow_receiver_counts_as_failed_and_is_tried_again()
+    {
+        var http = new FakeHttp([]);
+        int calls = 0;
+        http.Respond = async (request, ct) =>
+        {
+            if (++calls == 1)
+                await Task.Delay(Timeout.Infinite, ct); // never answers; the handler's timeout cancels it
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        };
+        var options = new BerylliumOptions { Rest = { TimeoutSeconds = 1 } };
+        var filter = new MonitoredSearch { Name = "users", BaseDn = "o=org", Url = Url };
+        var handler = new RestHandler(filter, http, options, NullLogger<RestHandler>.Instance) { Delay = (_, _) => Task.CompletedTask };
+
+        await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public void Every_filter_gets_the_rest_handler()
+    {
+        var filter = new MonitoredSearch { Name = "1st-floor", BaseDn = "o=org", Account = Account, Url = Url };
+        var services = new ServiceCollection().AddLogging().AddSingleton(new BerylliumOptions());
+        services.AddHttpClient(RestHandler.HttpClientName);
+        using var provider = services.BuildServiceProvider();
+
+        Assert.IsType<RestHandler>(new FilterHandlerFactory(provider).Create(filter));
+
+        filter.Url = null;
+        var ex = Assert.Throws<InvalidOperationException>(() => new FilterHandlerFactory(provider).Create(filter));
+        Assert.Contains("no Url is set", ex.Message);
+    }
+
+    [Fact]
+    public void The_service_registers_the_rest_client()
+    {
+        var services = new ServiceCollection();
+        var configuration = new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build();
+        new Startup(configuration, new Microsoft.Extensions.Hosting.Internal.HostingEnvironment(), AppContext.BaseDirectory)
+            .ConfigureBeryllium(services);
+        services.AddLogging();
+        using var provider = services.BuildServiceProvider();
+
+        var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient(RestHandler.HttpClientName);
+        Assert.Equal(Timeout.InfiniteTimeSpan, client.Timeout);
+    }
+
+    private sealed record Sent(HttpMethod Method, string Uri, string? ContentType, string? EventId, string Body);
+
+    /// <summary>An IHttpClientFactory whose clients answer from a list instead of the network, and record what was sent.</summary>
+    private sealed class FakeHttp(Func<HttpRequestMessage, HttpResponseMessage>[] answers) : HttpMessageHandler, IHttpClientFactory
+    {
+        public List<Sent> Requests { get; } = [];
+
+        public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? Respond { get; set; }
+
+        public HttpClient CreateClient(string name)
+        {
+            Assert.Equal(RestHandler.HttpClientName, name);
+            return new HttpClient(this, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            string body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(ct);
+            Requests.Add(new Sent(request.Method, request.RequestUri!.ToString(), request.Content?.Headers.ContentType?.MediaType,
+                request.Headers.TryGetValues(RestHandler.EventIdHeader, out var ids) ? ids.Single() : null, body));
+            if (Respond is not null)
+                return await Respond(request, ct);
+            return answers[Math.Min(Requests.Count, answers.Length) - 1](request);
+        }
+    }
+}

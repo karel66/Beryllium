@@ -6,11 +6,11 @@ namespace Beryllium.Tests;
 
 public class OptionsBindingTests
 {
-    private static EDirectoryOptions Bind(Dictionary<string, string?> values)
+    private static BerylliumOptions Bind(Dictionary<string, string?> values)
     {
-        var options = new EDirectoryOptions();
+        var options = new BerylliumOptions();
         new ConfigurationBuilder().AddInMemoryCollection(values).Build()
-            .GetSection(EDirectoryOptions.SectionName).Bind(options);
+            .GetSection(BerylliumOptions.SectionName).Bind(options);
         return options;
     }
 
@@ -19,8 +19,8 @@ public class OptionsBindingTests
     {
         var options = Bind([]);
 
-        Assert.Equal(EDirectoryOptions.DefaultEventTypes, options.EffectiveEventTypes);
-        Assert.Equal(EDirectoryOptions.DefaultPasswordAttributes, options.EffectivePasswordAttributes);
+        Assert.Equal(BerylliumOptions.DefaultEventTypes, options.EffectiveEventTypes);
+        Assert.Equal(BerylliumOptions.DefaultPasswordAttributes, options.EffectivePasswordAttributes);
     }
 
     [Fact]
@@ -28,8 +28,8 @@ public class OptionsBindingTests
     {
         var options = Bind(new()
         {
-            ["EDirectory:EventTypes:0"] = "AddValue",
-            ["EDirectory:EventTypes:1"] = "214",
+            ["Beryllium:EventTypes:0"] = "AddValue",
+            ["Beryllium:EventTypes:1"] = "214",
         });
 
         Assert.Equal([EdirEventType.AddValue, (EdirEventType)214], options.EffectiveEventTypes);
@@ -40,10 +40,10 @@ public class OptionsBindingTests
     {
         var options = Bind(new()
         {
-            ["EDirectory:Filters:0:Name"] = "users",
-            ["EDirectory:Filters:0:BaseDn"] = "ou=users,o=xiam",
-            ["EDirectory:Filters:0:Scope"] = "OneLevel",
-            ["EDirectory:Filters:0:ChangeTypes"] = "Add, Modify, PasswordChange",
+            ["Beryllium:Filters:0:Name"] = "users",
+            ["Beryllium:Filters:0:BaseDn"] = "ou=users,o=xiam",
+            ["Beryllium:Filters:0:Scope"] = "OneLevel",
+            ["Beryllium:Filters:0:ChangeTypes"] = "Add, Modify, PasswordChange",
         });
 
         var filter = Assert.Single(options.Filters);

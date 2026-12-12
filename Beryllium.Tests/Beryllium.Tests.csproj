@@ -17,6 +17,8 @@
   <ItemGroup>
     <!-- The integration test connects with the service's own settings. -->
     <None Include="..\Beryllium\appsettings.json" Link="appsettings.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The IntegrationTest switches. -->
+    <None Include="..\Beryllium\appsettings.Development.json" Link="appsettings.Development.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

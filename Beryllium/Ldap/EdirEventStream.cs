@@ -11,7 +11,7 @@ namespace Beryllium.Ldap;
 /// </summary>
 public sealed class EdirEventStream : IAsyncDisposable
 {
-    private readonly EDirectoryOptions _options;
+    private readonly BerylliumOptions _options;
     private readonly LdapConnectionFactory _connectionFactory;
     private readonly ILogger _logger;
     private readonly CancellationTokenSource _cts = new();
@@ -19,7 +19,7 @@ public sealed class EdirEventStream : IAsyncDisposable
     private Thread? _pumpThread;
     private Task? _keepAlive;
 
-    public EdirEventStream(EDirectoryOptions options, LdapConnectionFactory connectionFactory, ILogger logger)
+    public EdirEventStream(BerylliumOptions options, LdapConnectionFactory connectionFactory, ILogger logger)
     {
         _options = options;
         _connectionFactory = connectionFactory;
