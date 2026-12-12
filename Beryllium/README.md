@@ -17,7 +17,7 @@ A .NET 10 Windows service that watches NetIQ/OpenText eDirectory and reports obj
 - **One worker thread and one handler per filter**: the event reader maps each event once and posts it to the worker of every filter whose base DN, scope, attributes and change types match. Each worker is a dedicated thread (named `Filter <name>`) with its own queue and its own LDAP connection for the filter check, so filters run in parallel and a slow handler only delays its own filter. Within a filter, changes are handled one at a time in event order; across filters there is no ordering. When a worker's LDAP connection has dropped (idle timeout, firewall), it opens a new one and tries again; if that fails too, the worker ends the session, which reconnects. When a session ends, workers finish what is queued. A worker still busy after 30 seconds is cancelled and its LDAP connection dropped (its queued events stay on disk for the next worker); if its handler ignores the cancellation, the next session waits for it to return (logging a warning once a minute), so a handler is never called by two threads at once.
 - **Loopback prevention**: a filter can name an `Account`, the DN of the account that acts on its changes (for example the one a REST receiver writes back to eDirectory with). Changes whose perpetrator is that DN are not reported to that filter (compared case-insensitively, ignoring spaces around `,` and `=`), so whatever handles the filter never reacts to its own writes. They are dropped on the reader side, before they are queued or saved, and logged at `Debug`. Other filters still see them. Beryllium itself never binds as that account and needs no password for it. The service refuses to start if an `Account` is not an LDAP DN. Verified live by the loopback integration test: two filters watch a temporary container, one with the monitor's own account (`Beryllium:Credentials:User`) as its `Account` and one with the first configured filter account (a1); the monitor account changes an entry there, and the change reaches only the other filter.
 - **Handlers**: every filter sends its changes to its `Url` (see *REST*); the service refuses to start if a filter has none. One handler per filter lives as long as the monitoring session. Exceptions thrown by a handler are logged and the worker carries on.
-- **REST**: `RestHandler` writes each change to the log file (and to the console in a console run) and sends it to the filter's `"Url": "https://…"` with an HTTP `POST` as JSON (camelCase, enums as strings, times ISO 8601): `filter` (its name), `account` (its `Account`, or `null`), then the change: `changeType`, `eventType`, `dn`, `previousDn`, `attributeChanges` (`attribute`, `kind`, `addedValues`, `removedValues`), `perpetrator`, `objectClass`, `syntax`, `eventId`, `eventTime`, `changeTime`, `detectedAt`, `replayed`. The header `X-Beryllium-Event-Id` carries `eventId`. A 2xx answer means done. No answer within `Beryllium:Rest:TimeoutSeconds` (30), 408, 429 or 5xx is tried again after 1 s, doubling up to `Rest:MaxRetryDelaySeconds` (300), or after the server's `Retry-After`, until it succeeds; the filter's later events wait, keeping the order, and stay in the pending-events folder. Any other answer (400, 401, 404, ...) is logged as an error with the start of the answer and the event is dropped. Since delivery is at least once (a stop or reconnect during a retry sends the event again later), the receiver should ignore an `eventId` it has seen. The URL is required and must be `https`, or `http` to localhost; the service refuses to start otherwise. The shipped `appsettings.json` has placeholder `http://localhost:5080/...` URLs; set the real ones in the server settings file. There is no authentication to the receiver yet.
+- **REST**: `RestHandler` writes each change to the log file (and to the console in a console run) and sends it to the filter's `"Url": "https://…"` with an HTTP `POST` as JSON (camelCase, enums as strings, times ISO 8601): `filter` (its name), `account` (its `Account`, or `null`), then the change: `changeType`, `eventType`, `dn`, `previousDn`, `attributeChanges` (`attribute`, `kind`, `addedValues`, `removedValues`), `perpetrator`, `objectClass`, `syntax`, `eventId`, `eventTime`, `changeTime`, `detectedAt`, `replayed`. The header `X-Beryllium-Event-Id` carries `eventId`. A 2xx answer means done. No answer within `Beryllium:Rest:TimeoutSeconds` (30), 408, 429 or 5xx is tried again after 1 s, doubling up to `Rest:MaxRetryDelaySeconds` (300), or after the server's `Retry-After`, until it succeeds; the filter's later events wait, keeping the order, and stay in the pending-events folder. Any other answer (400, 401, 404, ...) is logged as an error with the start of the answer and the event is dropped. Since delivery is at least once (a stop or reconnect during a retry sends the event again later), the receiver should ignore an `eventId` it has seen. The URL is required and must be `https`, or `http` to localhost; the service refuses to start otherwise. The shipped `appsettings.json` has placeholder `http://localhost:5080/...` URLs; set the real ones in the server settings file. Every request carries a TOTP code (see *Authorization (TOTP)*).
 
 ## eDirectory prerequisites
 
@@ -51,7 +51,7 @@ The rename/move, password and loopback tests create objects (the password test a
 Settings are read from two files, in this order:
 
 1. `appsettings.json` next to `Beryllium.exe`: the shipped defaults, replaced by each new release.
-2. `..\config\appsettings.json`, the **server settings file**: one folder up from `Beryllium.exe`, then `config`. With the install folder below that is `C:\Services\config\appsettings.json`. It is not part of the published package, so a new release never overwrites it. Put each server's own values here (`Host`, `Credentials`, certificate settings, filters' `Account` and `Url`, ...). It is optional; the log says at startup whether it was found.
+2. `..\config\appsettings.json`, the **server settings file**: one folder up from `Beryllium.exe`, then `config`. With the install folder below that is `C:\Services\config\appsettings.json`. It is not part of the published package, so a new release never overwrites it. Put each server's own values here (`Host`, `Credentials`, `Rest:Seed`, certificate settings, filters' `Account` and `Url`, ...). It is optional; the log says at startup whether it was found.
 
 A setting in the server file overrides the same setting in `appsettings.json`; settings it leaves out keep their shipped value. User secrets (in Development), environment variables (`Beryllium__Host`) and command-line arguments (`--Beryllium:Host=...`) override both. Changes take effect when the service is restarted. The repository has a template in `config\appsettings.json`, which `dotnet run` also picks up during development.
 
@@ -107,6 +107,38 @@ To replace the certificate, list both thumbprints in `Certificates` (a value mad
 The values can also be set as environment variables, e.g. `Beryllium__Credentials__Password`, and a filter's settings by its position in `Filters` (0 = first), e.g. `Beryllium__Filters__0__Url`. Without `Beryllium:Credentials` the monitor binds anonymously, which eDirectory refuses for event monitoring.
 
 For development, `appsettings.Development.json` names a certificate in `CurrentUser\My` (no elevation needed to make one: use `-CertStoreLocation Cert:\CurrentUser\My` and skip the icacls step), and `--protect` reads it when `DOTNET_ENVIRONMENT=Development`. The values in the repository's `appsettings.json` decrypt only on the computer that has that certificate.
+
+### Authorization (TOTP)
+
+Every POST carries a time-based one-time password (RFC 6238) in the `Authorization` header, the same way Rubidium does:
+
+```
+Authorization: TOTP 12345678
+```
+
+| Setting | Required | Meaning |
+|---|---|---|
+| `Beryllium:Rest:Seed` | yes | Shared secret: exactly 32 base32 characters (`A`–`Z`, `2`–`7`, no `=`), which is 20 bytes, or that seed encrypted with `Beryllium.exe --protect` (`cms:…`, recommended). All filters use it. Never written to the log. |
+
+The code is 8 digits, made with HMAC-SHA1 from the seed and the Unix time in **1-second steps**, just before each
+attempt is sent (a retry gets a new code). The receiver must use the same seed, digit count and step. Because a code
+changes every second, the receiver should also accept a few steps either side of its own time, to allow for clock drift
+and the time the request takes; keep both machines synchronised with NTP. A receiver that answers `401` makes the event
+dropped like any other refusal, and the error in the log says to check the seed and the clocks.
+
+The shipped `appsettings.json` contains the sample seed from Rubidium's README. Set a new random seed for each
+installation in the server settings file and give the same plain seed to the receivers. A missing or malformed seed, or
+a `cms:` value the service account can't decrypt, stops the service at startup. To make a seed and encrypt it in
+PowerShell:
+
+```powershell
+$a = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'; $b = [byte[]]::new(32); [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); $seed = -join ($b | ForEach-Object { $a[$_ % 32] })
+$seed | C:\Services\Beryllium\Beryllium.exe --protect
+```
+
+Put the printed `cms:…` value in `Rest:Seed` and hand `$seed` to the receivers over a safe channel. The seed is a secret:
+anyone who has it can make valid codes. Prefer `https://` URLs so codes can't be read off the network. .NET drops the
+`Authorization` header when a URL redirects, so a redirected request arrives without it.
 
 ### Logging
 

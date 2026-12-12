@@ -1,7 +1,9 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Beryllium.Http;
 using Beryllium.Monitoring;
 using Beryllium.Options;
 
@@ -18,6 +20,9 @@ namespace Beryllium.Handlers;
 /// <item>Any other answer (400, 401, 404, ...): logged as an error with the start of the answer, and the event is dropped,
 /// so one event the receiver refuses cannot stop the filter.</item>
 /// </list>
+/// Each attempt carries "Authorization: TOTP &lt;code&gt;" (<see cref="Totp"/>, from <see cref="RestOptions.Seed"/>), made
+/// just before it is sent, since a code is valid for one second only. A receiver that refuses the code with 401 makes
+/// the event dropped like any other refusal.
 /// When the service stops (or the filter's session restarts) during the wait, the event stays pending and is sent again
 /// later, so the receiver may get an event twice; the <c>X-Beryllium-Event-Id</c> header lets it recognise repeats.
 /// </summary>
@@ -25,6 +30,9 @@ public sealed class RestHandler : LoggingFilterHandler
 {
     /// <summary>Name of the HttpClient (IHttpClientFactory) the handler posts with.</summary>
     public const string HttpClientName = "Beryllium.Rest";
+
+    /// <summary>Scheme of the Authorization header, as Rubidium sends it.</summary>
+    public const string AuthorizationScheme = "TOTP";
 
     /// <summary>Header with the event's eDirectory timestamp (<see cref="DirectoryChangeEvent.EventId"/>), when it has one.</summary>
     public const string EventIdHeader = "X-Beryllium-Event-Id";
@@ -39,10 +47,11 @@ public sealed class RestHandler : LoggingFilterHandler
     private readonly MonitoredSearch _filter;
     private readonly Uri _url;
     private readonly IHttpClientFactory _clients;
+    private readonly Totp _totp;
     private readonly TimeSpan _timeout;
     private readonly TimeSpan _maxDelay;
 
-    public RestHandler(MonitoredSearch filter, IHttpClientFactory clients, BerylliumOptions options, ILogger<RestHandler> logger)
+    public RestHandler(MonitoredSearch filter, IHttpClientFactory clients, Totp totp, BerylliumOptions options, ILogger<RestHandler> logger)
         : base(logger)
     {
         if (MonitoredSearch.UrlProblem(filter.Url) is { } problem)
@@ -50,6 +59,7 @@ public sealed class RestHandler : LoggingFilterHandler
         _filter = filter;
         _url = new Uri(filter.Url!.Trim());
         _clients = clients;
+        _totp = totp;
         _timeout = TimeSpan.FromSeconds(Math.Max(1, options.Rest.TimeoutSeconds));
         _maxDelay = TimeSpan.FromSeconds(Math.Max(1, options.Rest.MaxRetryDelaySeconds));
     }
@@ -76,6 +86,7 @@ public sealed class RestHandler : LoggingFilterHandler
                 {
                     Content = JsonContent.Create(payload, options: JsonOptions),
                 };
+                request.Headers.Authorization = new AuthenticationHeaderValue(AuthorizationScheme, _totp.Current());
                 if (change.EventId is { } id)
                     request.Headers.TryAddWithoutValidation(EventIdHeader, id);
 
@@ -91,8 +102,11 @@ public sealed class RestHandler : LoggingFilterHandler
                 string body = await ReadStartAsync(response, cancellationToken);
                 if (!IsTransient(response.StatusCode))
                 {
-                    Logger.LogError("[{Filter}] {Url} refused {ChangeType} {Dn} ({EventId}) with {Status} {Reason}: {Body}. The event is dropped.",
-                        _filter.Name, _url, change.ChangeType, change.Dn, change.EventId, (int)response.StatusCode, response.ReasonPhrase, body);
+                    Logger.LogError("[{Filter}] {Url} refused {ChangeType} {Dn} ({EventId}) with {Status} {Reason}: {Body}. The event is dropped.{Hint}",
+                        _filter.Name, _url, change.ChangeType, change.Dn, change.EventId, (int)response.StatusCode, response.ReasonPhrase, body,
+                        response.StatusCode == HttpStatusCode.Unauthorized
+                            ? " Check that the receiver has the same Rest:Seed and that both clocks are right (a code is valid for one second)."
+                            : "");
                     return;
                 }
                 retryAfter = RetryAfter(response);

@@ -1,9 +1,11 @@
 using Beryllium.Handlers;
+using Beryllium.Http;
 using Beryllium.Ldap;
 using Beryllium.Logging;
 using Beryllium.Monitoring;
 using Beryllium.Options;
 using Microsoft.Extensions.Hosting.WindowsServices;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using Serilog;
 using Serilog.Core;
@@ -77,6 +79,11 @@ public sealed class Startup(IConfiguration configuration, IHostEnvironment envir
         services.AddSingleton<IValidateOptions<BerylliumOptions>, SettingsValidator>(); // monitor password, filter Account and Url
 
         // RestHandler sets its own timeout per attempt; the client's per-request log lines would repeat every event.
+        services.TryAddSingleton(TimeProvider.System);
+        // Reading Value runs the options validation first, so a bad seed fails with the usual configuration error.
+        services.AddSingleton(sp => new Totp(
+            Totp.DecodeSeed(sp.GetRequiredService<IOptions<BerylliumOptions>>().Value.Rest.Seed),
+            sp.GetRequiredService<TimeProvider>()));
         services.AddHttpClient(RestHandler.HttpClientName, client => client.Timeout = Timeout.InfiniteTimeSpan)
             .RemoveAllLoggers();
 

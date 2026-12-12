@@ -212,7 +212,8 @@ public sealed class MonitoredSearch
 
 /// <summary>
 /// Fails startup when the monitor's credentials are half configured, its user is not an LDAP DN or its password does
-/// not decrypt on this computer, or when a filter's Account is not an LDAP DN or its Url is missing or cannot be posted to.
+/// not decrypt on this computer, when a filter's Account is not an LDAP DN or its Url is missing or cannot be posted to,
+/// or when Rest:Seed is missing, malformed or does not decrypt here.
 /// </summary>
 public sealed class SettingsValidator : Microsoft.Extensions.Options.IValidateOptions<BerylliumOptions>
 {
@@ -220,6 +221,7 @@ public sealed class SettingsValidator : Microsoft.Extensions.Options.IValidateOp
     {
         var problems = (options.Credentials?.Problems($"{BerylliumOptions.SectionName}:Credentials", "monitor account") ?? [])
             .Concat(options.Filters.SelectMany((f, i) => f.Problems(i)))
+            .Concat(Http.Totp.SeedProblem(options.Rest.Seed) is { } seed ? [$"{BerylliumOptions.SectionName}:Rest:Seed: {seed}"] : [])
             .ToList();
         return problems.Count == 0
             ? Microsoft.Extensions.Options.ValidateOptionsResult.Success
@@ -241,6 +243,13 @@ public sealed class EncryptionOptions
 /// <summary>Settings for filters with a <see cref="MonitoredSearch.Url"/> (section <c>Beryllium:Rest</c>).</summary>
 public sealed class RestOptions
 {
+    /// <summary>
+    /// TOTP secret shared with the receivers: <see cref="Http.Totp.SeedLength"/> base32 characters (A-Z, 2-7), or that
+    /// seed encrypted with <c>Beryllium.exe --protect</c> (<c>cms:…</c>, recommended). Every POST carries
+    /// "Authorization: TOTP &lt;8-digit code&gt;" made from it. Required. Never logged.
+    /// </summary>
+    public string? Seed { get; set; }
+
     /// <summary>How long one POST may take before it counts as failed and is tried again.</summary>
     public int TimeoutSeconds { get; set; } = 30;
 

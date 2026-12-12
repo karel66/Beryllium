@@ -161,7 +161,7 @@ public static class Program
         }
         output.WriteLine(Options.ProtectedPassword.Protect(password, certificates));
         if (interactive)
-            error.WriteLine("Put this value in Credentials:Password. Only accounts that can use the private key of " +
+            error.WriteLine("Put this value in Credentials:Password (or Rest:Seed for a TOTP seed). Only accounts that can use the private key of " +
                             string.Join(" or ", certificates.Select(Options.ProtectedPassword.Describe)) + " can decrypt it.");
         return 0;
     }
