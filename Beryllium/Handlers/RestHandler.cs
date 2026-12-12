@@ -25,7 +25,7 @@ namespace Beryllium.Handlers;
 /// the event dropped like any other refusal.
 /// When the service stops (or the filter's session restarts) during the wait, the event stays pending and is sent again
 /// later, so the receiver may get an event twice; the <c>X-Beryllium-Delivery-Id</c> header (and <c>deliveryId</c> in the
-/// body) lets it recognise repeats. The eDirectory <c>eventId</c> is not unique and must not be used for that.
+/// body) lets it recognise repeats.
 /// </summary>
 public sealed class RestHandler : LoggingFilterHandler
 {
@@ -37,12 +37,6 @@ public sealed class RestHandler : LoggingFilterHandler
 
     /// <summary>Header with the change's <see cref="DirectoryChangeEvent.DeliveryId"/>, the same on every attempt and replay.</summary>
     public const string DeliveryIdHeader = "X-Beryllium-Delivery-Id";
-
-    /// <summary>
-    /// Header with the eDirectory timestamp (<see cref="DirectoryChangeEvent.EventId"/>), when it has one. Kept for
-    /// receivers written before <see cref="DeliveryIdHeader"/>; it is not unique, so it must not be used to recognise repeats.
-    /// </summary>
-    public const string EventIdHeader = "X-Beryllium-Event-Id";
 
     private const int MaxLoggedBodyLength = 500;
 
@@ -95,8 +89,6 @@ public sealed class RestHandler : LoggingFilterHandler
                 };
                 request.Headers.Authorization = new AuthenticationHeaderValue(AuthorizationScheme, _totp.Current());
                 request.Headers.TryAddWithoutValidation(DeliveryIdHeader, change.DeliveryId.ToString());
-                if (change.EventId is { } eventId)
-                    request.Headers.TryAddWithoutValidation(EventIdHeader, eventId);
 
                 using var response = await _clients.CreateClient(HttpClientName).SendAsync(request, timeout.Token);
                 if (response.IsSuccessStatusCode)
@@ -166,7 +158,9 @@ public sealed class RestHandler : LoggingFilterHandler
 /// <summary>
 /// The JSON body <see cref="RestHandler"/> posts: the change (see <see cref="DirectoryChangeEvent"/> for the fields) with
 /// the name of its filter and the filter's <see cref="MonitoredSearch.Account"/>. Property names are camelCase, enums are
-/// strings and times ISO 8601. Changing a field here changes what receivers get.
+/// strings and times ISO 8601. Changing a field here changes what receivers get. The change's EventId, EventTime,
+/// Syntax and DetectedAt are left out: <see cref="ChangeTime"/> is the one time a receiver needs, and
+/// <see cref="DeliveryId"/> identifies the change.
 /// </summary>
 public sealed record RestEventPayload(
     string Filter,
@@ -179,15 +173,10 @@ public sealed record RestEventPayload(
     IReadOnlyList<AttributeChange> AttributeChanges,
     string? Perpetrator,
     string? ObjectClass,
-    string? Syntax,
-    string? EventId,
-    DateTimeOffset? EventTime,
     DateTimeOffset ChangeTime,
-    DateTimeOffset DetectedAt,
     bool Replayed)
 {
     public static RestEventPayload From(DirectoryChangeEvent change, string? account) => new(
         change.SearchName, account, change.DeliveryId, change.ChangeType, change.EventType, change.Dn, change.PreviousDn,
-        change.AttributeChanges, change.Perpetrator, change.ObjectClass, change.Syntax, change.EventId,
-        change.EventTime, change.ChangeTime, change.DetectedAt, change.Replayed);
+        change.AttributeChanges, change.Perpetrator, change.ObjectClass, change.ChangeTime, change.Replayed);
 }

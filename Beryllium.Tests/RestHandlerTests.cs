@@ -64,7 +64,6 @@ public class RestHandlerTests
         Assert.Equal(Url, request.Uri);
         Assert.Equal("application/json", request.ContentType);
         Assert.Equal("6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b", request.DeliveryId);
-        Assert.Equal("1765526400.1.3", request.EventId);
         // RFC 6238 test key at Unix time 1111111109 with 1-second steps.
         Assert.Equal($"TOTP {Totp.Compute(System.Text.Encoding.ASCII.GetBytes("12345678901234567890"), 1111111109)}", request.Authorization);
 
@@ -82,11 +81,15 @@ public class RestHandlerTests
         Assert.Empty(attribute.GetProperty("removedValues").EnumerateArray());
         Assert.Equal("cn=admin,ou=users,ou=administration,o=sys", json.GetProperty("perpetrator").GetString());
         Assert.Equal("inetOrgPerson", json.GetProperty("objectClass").GetString());
-        Assert.Equal("1765526400.1.3", json.GetProperty("eventId").GetString());
         Assert.Equal("6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b", json.GetProperty("deliveryId").GetString());
         Assert.Equal(Change.ChangeTime, json.GetProperty("changeTime").GetDateTimeOffset());
-        Assert.Equal(Change.DetectedAt, json.GetProperty("detectedAt").GetDateTimeOffset());
         Assert.False(json.GetProperty("replayed").GetBoolean());
+        foreach (string left in new[] { "eventId", "eventTime", "syntax", "detectedAt" })
+            Assert.False(json.TryGetProperty(left, out _), $"{left} is not sent");
+        Assert.Equal(
+            ["filter", "account", "deliveryId", "changeType", "eventType", "dn", "previousDn", "attributeChanges",
+             "perpetrator", "objectClass", "changeTime", "replayed"],
+            json.EnumerateObject().Select(p => p.Name));
     }
 
     [Fact]
@@ -99,7 +102,6 @@ public class RestHandlerTests
         var request = Assert.Single(http.Requests);
         Assert.Equal(JsonValueKind.Null, JsonDocument.Parse(request.Body).RootElement.GetProperty("account").ValueKind);
         Assert.Equal("6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b", request.DeliveryId); // sent even without an eDirectory timestamp
-        Assert.Null(request.EventId);
     }
 
     [Theory]
@@ -260,7 +262,7 @@ public class RestHandlerTests
         Assert.Matches("^[0-9]{8}$", provider.GetRequiredService<Totp>().Current());
     }
 
-    private sealed record Sent(HttpMethod Method, string Uri, string? ContentType, string? DeliveryId, string? EventId, string? Authorization, string Body);
+    private sealed record Sent(HttpMethod Method, string Uri, string? ContentType, string? DeliveryId, string? Authorization, string Body);
 
     /// <summary>An IHttpClientFactory whose clients answer from a list instead of the network, and record what was sent.</summary>
     private sealed class FakeHttp(Func<HttpRequestMessage, HttpResponseMessage>[] answers) : HttpMessageHandler, IHttpClientFactory
@@ -280,7 +282,6 @@ public class RestHandlerTests
             string body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(ct);
             Requests.Add(new Sent(request.Method, request.RequestUri!.ToString(), request.Content?.Headers.ContentType?.MediaType,
                 request.Headers.TryGetValues(RestHandler.DeliveryIdHeader, out var ids) ? ids.Single() : null,
-                request.Headers.TryGetValues(RestHandler.EventIdHeader, out var eventIds) ? eventIds.Single() : null,
                 request.Headers.Authorization?.ToString(), body));
             if (Respond is not null)
                 return await Respond(request, ct);
