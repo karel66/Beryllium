@@ -45,7 +45,16 @@ public sealed record DirectoryChangeEvent(
     /// <summary>The eDirectory event type name (AddValue, RenameEntry, ...).</summary>
     public string EventType { get; init; } = "";
 
-    /// <summary>DS timestamp (seconds.replica.event) of the event.</summary>
+    /// <summary>
+    /// Unique id of this change for its filter, the same when the change is handled again after a restart or reconnect
+    /// (see <see cref="Replayed"/>). Use it, not <see cref="EventId"/>, to recognise repeats.
+    /// </summary>
+    public required Guid DeliveryId { get; init; }
+
+    /// <summary>
+    /// DS timestamp (seconds.replica.event) of the event. Not unique: DeleteValue, RenameEntry and MoveSourceEntry carry
+    /// the timestamp of the value or entry being changed, which an earlier event may have carried too.
+    /// </summary>
     public string? EventId { get; init; }
 
     /// <summary>

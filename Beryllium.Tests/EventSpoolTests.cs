@@ -44,9 +44,10 @@ public sealed class EventSpoolTests : IDisposable
     [Fact]
     public void Events_read_back_in_order_with_their_data()
     {
+        var saved = Pending("a@x");
         using (var spool = Spool())
         {
-            spool.Add(Pending("a@x"));
+            spool.Add(saved);
             spool.Add(Pending("b@x"));
         }
 
@@ -56,12 +57,34 @@ public sealed class EventSpoolTests : IDisposable
         var first = loaded[0];
         Assert.True(first.Replayed);
         var change = Mail("a@x"); // lists compare by reference: put the same change on both sides
-        Assert.Equal(Pending("a@x") with { Change = change, Sequence = first.Sequence, Replayed = true }, first with { Change = change });
+        Assert.Equal(saved with { Change = change, Sequence = first.Sequence, Replayed = true }, first with { Change = change }); // same DeliveryId too
+        Assert.NotEqual(Guid.Empty, first.DeliveryId);
+        Assert.NotEqual(first.DeliveryId, loaded[1].DeliveryId);
         Assert.Equal(change with { Attribute = null }, first.Change with { Attribute = null });
         Assert.Equal(change.Attribute!.Attribute, first.Change.Attribute!.Attribute);
         Assert.Equal(change.Attribute.Kind, first.Change.Attribute.Kind);
         Assert.Empty(first.Change.Attribute.RemovedValues);
         Assert.Equal("AddValue", first.TypeName);
+    }
+
+    [Fact]
+    public void A_file_saved_before_delivery_ids_existed_gets_one()
+    {
+        using (var spool = Spool())
+            spool.Add(Pending("a@x"));
+        string file = Assert.Single(Directory.GetFiles(_dir, "*.json"));
+        var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+        Assert.True(json.Remove("DeliveryId"));
+        File.WriteAllText(file, json.ToJsonString());
+
+        var loaded = Assert.Single(Spool().Load());
+
+        Assert.NotEqual(Guid.Empty, loaded.DeliveryId);
+        Assert.Equal("a@x", loaded.Change.Attribute!.AddedValues.Single());
+        // Not written back, so it must come out the same on the next load (a later session or restart).
+        foreach (var spool in _open)
+            spool.Dispose();
+        Assert.Equal(loaded.DeliveryId, Assert.Single(Spool().Load()).DeliveryId);
     }
 
     [Fact]
@@ -131,6 +154,7 @@ public sealed class EventSpoolTests : IDisposable
             Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
         }
         Assert.Equal(2, spool.Count);
+        var savedIds = spool.Load().Select(e => e.DeliveryId).ToList();
 
         var handler = new RecordingHandler();
         using var next = new CancellationTokenSource();
@@ -143,6 +167,9 @@ public sealed class EventSpoolTests : IDisposable
         Assert.True(nextWorker.Join(TimeSpan.FromSeconds(10)));
         Assert.Equal(["a@x", "b@x", "c@x"], handler.Changes.Select(c => c.AttributeChanges.Single().AddedValues.Single()));
         Assert.Equal([true, true, false], handler.Changes.Select(c => c.Replayed));
+        // A replayed change keeps the id it was queued with; every change has its own.
+        Assert.Equal(savedIds, handler.Changes.Take(2).Select(c => c.DeliveryId));
+        Assert.Equal(3, handler.Changes.Select(c => c.DeliveryId).Where(id => id != Guid.Empty).Distinct().Count());
         Assert.Equal(new DateTimeOffset(1_700_000_000 * TimeSpan.TicksPerSecond + DateTimeOffset.UnixEpoch.Ticks, TimeSpan.Zero),
             handler.Changes[0].EventTime);
         Assert.Equal("cn=admin,o=x", handler.Changes[0].Perpetrator);

@@ -24,7 +24,8 @@ namespace Beryllium.Handlers;
 /// just before it is sent, since a code is valid for one second only. A receiver that refuses the code with 401 makes
 /// the event dropped like any other refusal.
 /// When the service stops (or the filter's session restarts) during the wait, the event stays pending and is sent again
-/// later, so the receiver may get an event twice; the <c>X-Beryllium-Event-Id</c> header lets it recognise repeats.
+/// later, so the receiver may get an event twice; the <c>X-Beryllium-Delivery-Id</c> header (and <c>deliveryId</c> in the
+/// body) lets it recognise repeats. The eDirectory <c>eventId</c> is not unique and must not be used for that.
 /// </summary>
 public sealed class RestHandler : LoggingFilterHandler
 {
@@ -34,7 +35,13 @@ public sealed class RestHandler : LoggingFilterHandler
     /// <summary>Scheme of the Authorization header, as Rubidium sends it.</summary>
     public const string AuthorizationScheme = "TOTP";
 
-    /// <summary>Header with the event's eDirectory timestamp (<see cref="DirectoryChangeEvent.EventId"/>), when it has one.</summary>
+    /// <summary>Header with the change's <see cref="DirectoryChangeEvent.DeliveryId"/>, the same on every attempt and replay.</summary>
+    public const string DeliveryIdHeader = "X-Beryllium-Delivery-Id";
+
+    /// <summary>
+    /// Header with the eDirectory timestamp (<see cref="DirectoryChangeEvent.EventId"/>), when it has one. Kept for
+    /// receivers written before <see cref="DeliveryIdHeader"/>; it is not unique, so it must not be used to recognise repeats.
+    /// </summary>
     public const string EventIdHeader = "X-Beryllium-Event-Id";
 
     private const int MaxLoggedBodyLength = 500;
@@ -87,8 +94,9 @@ public sealed class RestHandler : LoggingFilterHandler
                     Content = JsonContent.Create(payload, options: JsonOptions),
                 };
                 request.Headers.Authorization = new AuthenticationHeaderValue(AuthorizationScheme, _totp.Current());
-                if (change.EventId is { } id)
-                    request.Headers.TryAddWithoutValidation(EventIdHeader, id);
+                request.Headers.TryAddWithoutValidation(DeliveryIdHeader, change.DeliveryId.ToString());
+                if (change.EventId is { } eventId)
+                    request.Headers.TryAddWithoutValidation(EventIdHeader, eventId);
 
                 using var response = await _clients.CreateClient(HttpClientName).SendAsync(request, timeout.Token);
                 if (response.IsSuccessStatusCode)
@@ -163,6 +171,7 @@ public sealed class RestHandler : LoggingFilterHandler
 public sealed record RestEventPayload(
     string Filter,
     string? Account,
+    Guid DeliveryId,
     DirectoryChangeType ChangeType,
     string EventType,
     string Dn,
@@ -178,7 +187,7 @@ public sealed record RestEventPayload(
     bool Replayed)
 {
     public static RestEventPayload From(DirectoryChangeEvent change, string? account) => new(
-        change.SearchName, account, change.ChangeType, change.EventType, change.Dn, change.PreviousDn,
+        change.SearchName, account, change.DeliveryId, change.ChangeType, change.EventType, change.Dn, change.PreviousDn,
         change.AttributeChanges, change.Perpetrator, change.ObjectClass, change.Syntax, change.EventId,
         change.EventTime, change.ChangeTime, change.DetectedAt, change.Replayed);
 }

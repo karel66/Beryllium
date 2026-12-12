@@ -21,6 +21,14 @@ internal sealed record PendingEvent(
     ClassifiedEvent Change,
     DateTimeOffset ReceivedAt)
 {
+    /// <summary>
+    /// Identifies this event for this filter, made when the event is queued and saved with it, so a replay after a
+    /// restart or reconnect carries the same id. Unlike the eDirectory timestamp it is never shared by two events
+    /// (DeleteValue, RenameEntry and MoveSourceEntry carry the timestamp of the value or entry, not of the change).
+    /// A file saved before ids existed gets one derived from its name and contents, so it too keeps its id on every load.
+    /// </summary>
+    public Guid DeliveryId { get; init; }
+
     /// <summary>Position in the filter's spool (its file name); 0 when the event is not on disk.</summary>
     [JsonIgnore]
     public long Sequence { get; init; }
@@ -35,7 +43,7 @@ internal sealed record PendingEvent(
         : $"Event{EventType}";
 
     public static PendingEvent From(EdirEvent e, ClassifiedEvent change, DateTimeOffset receivedAt) =>
-        new(e.EventType, e.Timestamp, e.Perpetrator, e.ClassId, e.Syntax, change, receivedAt);
+        new(e.EventType, e.Timestamp, e.Perpetrator, e.ClassId, e.Syntax, change, receivedAt) { DeliveryId = Guid.NewGuid() };
 }
 
 /// <summary>
@@ -167,11 +175,13 @@ internal sealed class EventSpool : IDisposable
         {
             try
             {
-                using var stream = File.OpenRead(file);
-                var e = JsonSerializer.Deserialize<PendingEvent>(stream, Json)
+                byte[] bytes = File.ReadAllBytes(file);
+                var e = JsonSerializer.Deserialize<PendingEvent>(bytes, Json)
                         ?? throw new JsonException("The file holds null.");
                 if (e.Change is null)
                     throw new JsonException("The file holds no change.");
+                if (e.DeliveryId == Guid.Empty)
+                    e = e with { DeliveryId = StableId(System.IO.Path.GetFileName(file), bytes) };
                 events.Add(e with { Sequence = sequence, Replayed = true });
             }
             catch (Exception ex) when (ex is JsonException or NotSupportedException)
@@ -190,6 +200,18 @@ internal sealed class EventSpool : IDisposable
             }
         }
         return events;
+    }
+
+    /// <summary>
+    /// Id for a file saved before delivery ids existed: the same for the same file on every load, so a receiver can
+    /// still recognise a repeat, and different for files with different names or contents.
+    /// </summary>
+    private static Guid StableId(string fileName, byte[] contents)
+    {
+        using var sha = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        sha.AppendData(System.Text.Encoding.UTF8.GetBytes(fileName));
+        sha.AppendData(contents);
+        return new Guid(sha.GetHashAndReset().AsSpan(0, 16));
     }
 
     /// <summary>

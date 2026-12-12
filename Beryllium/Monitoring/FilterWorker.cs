@@ -226,6 +226,7 @@ internal sealed class FilterWorker : IDisposable
             change.Attribute is null ? [] : [change.Attribute])
         {
             EventType = e.TypeName,
+            DeliveryId = e.DeliveryId,
             EventId = e.Timestamp?.ToString(),
             EventTime = e.Timestamp?.Time,
             ChangeTime = e.Timestamp is { } ts && EventClassifier.TimestampIsChangeTime(e.EventType) ? ts.Time : detectedAt,
