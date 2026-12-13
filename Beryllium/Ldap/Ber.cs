@@ -83,6 +83,7 @@ internal ref struct BerReader(ReadOnlySpan<byte> data)
             if (!HasMore) throw new FormatException("Unexpected end of BER data.");
             length = (length << 8) | _data[_pos++];
         }
+        if (length < 0) throw new FormatException("Unsupported BER length encoding.");
         return length;
     }
 }

@@ -234,7 +234,7 @@ public static class EdirEvents
         string? entry = names.LastOrDefault(n => DN.Parent(n) is { } parent && names.Any(o => DN.Comparer.Equals(o, parent)))
                         ?? names.LastOrDefault();
         return new EdirEvent(eventType, resultType, EdirEventDataType.GeneralEventData,
-            NullIfEmpty(perpetrator), entry, null, time is null ? null : new EdirTimestamp(time.Value, 0, 0), verb);
+            NullIfEmpty(perpetrator), entry, null, time is null ? null : MakeTimestamp(time.Value, 0, 0), verb);
     }
 
     private static readonly UTF8Encoding StrictUtf8 = new(false, throwOnInvalidBytes: true);
@@ -244,7 +244,7 @@ public static class EdirEvents
         dn = null;
         try
         {
-            string text = StrictUtf8.GetString(value);
+            string text = StrictUtf8.GetString(value).TrimEnd('\0');
             if (!DN.LooksLikeLdapDn(text) || text.Any(char.IsControl))
                 return false;
             dn = text;
@@ -259,7 +259,14 @@ public static class EdirEvents
     private static EdirTimestamp ReadTimestamp(ref BerReader data)
     {
         var seq = data.ReadSequence();
-        return new EdirTimestamp(seq.ReadInteger(), (int)seq.ReadInteger(), (int)seq.ReadInteger());
+        return MakeTimestamp(seq.ReadInteger(), (int)seq.ReadInteger(), (int)seq.ReadInteger());
+    }
+
+    private static EdirTimestamp MakeTimestamp(long seconds, int replica, int counter)
+    {
+        if (seconds is < -62_135_596_800L or > 253_402_300_799L)
+            throw new FormatException($"Timestamp seconds ({seconds}) is out of range.");
+        return new EdirTimestamp(seconds, replica, counter);
     }
 
     private static string? NullIfEmpty(string? s) => string.IsNullOrEmpty(s) ? null : s;

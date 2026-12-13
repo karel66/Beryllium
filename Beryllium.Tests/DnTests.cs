@@ -10,6 +10,10 @@ public class DnTests
     [InlineData("ou=users,o=xiam", "ou=users,o=xiam", SearchScope.Subtree, true)]
     [InlineData("cn=jdoe,ou=groups,o=xiam", "ou=users,o=xiam", SearchScope.Subtree, false)]
     [InlineData("cn=x,ou=xusers,o=xiam", "ou=users,o=xiam", SearchScope.Subtree, false)] // suffix must end at an RDN boundary
+    [InlineData(@"cn=x\,ou=users,o=xiam", "ou=users,o=xiam", SearchScope.Subtree, false)] // escaped comma is inside cn, not an RDN separator
+    [InlineData(@"cn=x\\,ou=users,o=xiam", "ou=users,o=xiam", SearchScope.Subtree, true)] // escaped backslash before real RDN separator
+    [InlineData(@"cn=test\ ,ou=users,o=xiam", "ou=users,o=xiam", SearchScope.OneLevel, true)] // escaped trailing space does not escape the comma
+    [InlineData(@"cn=test\20,ou=users,o=xiam", "ou=users,o=xiam", SearchScope.OneLevel, true)]
     [InlineData("cn=a,ou=users,o=xiam", "ou=users,o=xiam", SearchScope.OneLevel, true)]
     [InlineData("cn=a,ou=sub,ou=users,o=xiam", "ou=users,o=xiam", SearchScope.OneLevel, false)]
     [InlineData("ou=users,o=xiam", "ou=users,o=xiam", SearchScope.Base, true)]
@@ -18,18 +22,33 @@ public class DnTests
         Assert.Equal(expected, DN.IsInScope(dn, baseDn, scope));
 
     [Fact]
-    public void Parent_skips_escaped_commas() =>
+    public void Parent_and_FirstRdn_preserve_escaped_commas_and_trailing_spaces()
+    {
         Assert.Equal("ou=users,o=xiam", DN.Parent(@"cn=Doe\, John,ou=users,o=xiam"));
+        Assert.Equal("ou=users,o=xiam", DN.Parent(@"cn=test\ ,ou=users,o=xiam"));
+        Assert.Equal(@"cn=test\ ", DN.FirstRdn(@"cn=test\ ,ou=users,o=xiam"));
+    }
 
     [Fact]
     public void Parent_of_a_single_rdn_is_null() =>
         Assert.Null(DN.Parent("o=xiam"));
 
     [Fact]
-    public void Comparer_ignores_case_and_spaces_around_separators()
+    public void Comparer_ignores_case_and_spaces_around_separators_and_normalizes_escapes()
     {
         Assert.True(DN.Comparer.Equals("cn=A , o=B", "CN=a,O=b"));
         Assert.Equal(DN.Comparer.GetHashCode("cn=A , o=B"), DN.Comparer.GetHashCode("CN=a,O=b"));
+
+        // Multi-valued RDNs (+) are order- and space-insensitive.
+        Assert.True(DN.Comparer.Equals("cn = John + uid = jdoe , ou = users , o = xiam", "UID=JDOE+CN=john,ou=users,o=xiam"));
+        Assert.Equal(
+            DN.Comparer.GetHashCode("cn = John + uid = jdoe , ou = users , o = xiam"),
+            DN.Comparer.GetHashCode("UID=JDOE+CN=john,ou=users,o=xiam"));
+
+        // Hex escapes (\2C, \20, UTF-8 bytes) match backslash/literal forms, while escaped trailing space differs from unescaped.
+        Assert.True(DN.Comparer.Equals(@"cn=Doe\, John,o=xiam", @"CN=doe\2c john,O=xiam"));
+        Assert.True(DN.Comparer.Equals(@"cn=test\ ,o=xiam", @"cn=test\20,o=xiam"));
+        Assert.False(DN.Comparer.Equals(@"cn=test\ ,o=xiam", "cn=test,o=xiam"));
     }
 
     [Theory]

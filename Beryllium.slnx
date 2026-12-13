@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Beryllium.Tests/Beryllium.Tests.csproj" />
+  <Project Path="Beryllium/Beryllium.csproj" />
+</Solution>

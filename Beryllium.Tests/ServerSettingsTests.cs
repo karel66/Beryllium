@@ -60,4 +60,22 @@ public sealed class ServerSettingsTests : IDisposable
         using var host = Build();
         Assert.Equal("shipped", host.Services.GetRequiredService<IConfiguration>()["Beryllium:Host"]);
     }
+
+    [Fact]
+    public void Shipped_appsettings_have_safe_production_defaults()
+    {
+        var config = new ConfigurationBuilder()
+            .SetBasePath(AppContext.BaseDirectory)
+            .AddJsonFile("appsettings.json", optional: false)
+            .Build();
+        var options = new Beryllium.Options.BerylliumOptions();
+        config.GetSection(Beryllium.Options.BerylliumOptions.SectionName).Bind(options);
+
+        Assert.False(options.IgnoreCertificateErrors);
+        Assert.Empty(options.Host);
+        Assert.True(string.IsNullOrEmpty(options.Rest.Seed));
+        Assert.Null(options.Credentials?.Dn);
+        Assert.True(string.IsNullOrEmpty(options.Credentials?.Password));
+        Assert.True(new Beryllium.Options.SettingsValidator().Validate(null, options).Failed);
+    }
 }

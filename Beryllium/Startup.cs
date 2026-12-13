@@ -85,12 +85,16 @@ public sealed class Startup(IConfiguration configuration, IHostEnvironment envir
             Totp.DecodeSeed(sp.GetRequiredService<IOptions<BerylliumOptions>>().Value.Rest.Seed),
             sp.GetRequiredService<TimeProvider>()));
         services.AddHttpClient(RestHandler.HttpClientName, client => client.Timeout = Timeout.InfiniteTimeSpan)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
             .RemoveAllLoggers();
 
         services.AddSingleton<LdapConnectionFactory>();
         services.AddSingleton(sp => sp.GetRequiredService<IOptions<BerylliumOptions>>().Value);
         services.AddSingleton<EventMonitor>();
         services.AddSingleton<IFilterHandlerFactory, FilterHandlerFactory>(); // every filter -> RestHandler
+
+        // StopWorkers waits up to 30 s for queued events and 10 s after cancellation; outlive the default 30 s host limit.
+        services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(45));
 
         services.AddHostedService<Worker>();
     }

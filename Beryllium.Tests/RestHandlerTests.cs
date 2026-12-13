@@ -179,6 +179,8 @@ public class RestHandlerTests
     [InlineData(HttpStatusCode.Unauthorized)]
     [InlineData(HttpStatusCode.NotFound)]
     [InlineData(HttpStatusCode.UnprocessableEntity)]
+    [InlineData(HttpStatusCode.MovedPermanently)]
+    [InlineData(HttpStatusCode.Found)]
     public async Task An_event_the_receiver_refuses_is_dropped(HttpStatusCode status)
     {
         var (handler, http, waits) = Create(answers: Answer(status, "bad event"));
@@ -241,6 +243,31 @@ public class RestHandlerTests
     }
 
     [Fact]
+    public async Task An_unknown_charset_or_oversized_error_body_does_not_abort_retries()
+    {
+        var badCharset503 = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+        {
+            Content = new ByteArrayContent("temporary upstream error"u8.ToArray()),
+        };
+        badCharset503.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/plain")
+        {
+            CharSet = "not-a-real-charset",
+        };
+        var huge502 = new HttpResponseMessage(HttpStatusCode.BadGateway)
+        {
+            // Multi-byte UTF-8 ('€' = 3 bytes) across the 2001-byte read cap, plus thousands of trailing bytes.
+            Content = new ByteArrayContent(System.Text.Encoding.UTF8.GetBytes(new string('€', 3000))),
+        };
+
+        var (handler, http, waits) = Create(answers: [_ => badCharset503, _ => huge502, Answer(HttpStatusCode.OK)]);
+
+        await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+        Assert.Equal(3, http.Requests.Count);
+        Assert.Equal(2, waits.Count);
+    }
+
+    [Fact]
     public void The_service_registers_the_rest_client()
     {
         var services = new ServiceCollection();
@@ -260,6 +287,17 @@ public class RestHandlerTests
         var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient(RestHandler.HttpClientName);
         Assert.Equal(Timeout.InfiniteTimeSpan, client.Timeout);
         Assert.Matches("^[0-9]{8}$", provider.GetRequiredService<Totp>().Current());
+
+        var factoryOptions = provider.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.Extensions.Http.HttpClientFactoryOptions>>()
+            .Get(RestHandler.HttpClientName);
+        var builder = provider.GetRequiredService<Microsoft.Extensions.Http.HttpMessageHandlerBuilder>();
+        builder.Name = RestHandler.HttpClientName;
+        foreach (var action in factoryOptions.HttpMessageHandlerBuilderActions)
+            action(builder);
+        Assert.False(Assert.IsType<SocketsHttpHandler>(builder.PrimaryHandler).AllowAutoRedirect);
+
+        var hostOptions = provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<Microsoft.Extensions.Hosting.HostOptions>>().Value;
+        Assert.Equal(TimeSpan.FromSeconds(45), hostOptions.ShutdownTimeout);
     }
 
     private sealed record Sent(HttpMethod Method, string Uri, string? ContentType, string? DeliveryId, string? Authorization, string Body);

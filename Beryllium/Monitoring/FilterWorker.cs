@@ -47,6 +47,7 @@ internal sealed class FilterWorker : IDisposable
     private readonly Func<CancellationToken, Task<LdapConnection>>? _connect;
     private readonly ILogger _logger;
     private readonly CancellationTokenSource _session;
+    private readonly Action? _onFault;
     private readonly EventSpool? _spool;
     private readonly BlockingCollection<PendingEvent> _queue = new();
     private readonly Thread _thread;
@@ -57,14 +58,16 @@ internal sealed class FilterWorker : IDisposable
 
     /// <param name="reader">Connection for the filter check (null: every change is taken as matching, for tests).</param>
     /// <param name="connect">Opens a new reader connection when the current one has dropped (idle timeout, firewall).</param>
-    /// <param name="session">Cancelled to stop; the worker cancels it itself when it fails, which ends the session.</param>
+    /// <param name="session">Cancelled to stop the worker; also cancelled on fault when <paramref name="onFault"/> is null.</param>
     /// <param name="checkTimeout">Longest a filter check may take, so a half-open connection cannot hang the worker.</param>
     /// <param name="spool">Keeps the filter's events on disk until handled (null: in memory only).</param>
+    /// <param name="onFault">Called when the worker fails, so the monitor can end the stream without cancelling sibling workers.</param>
     public FilterWorker(MonitoredSearch filter, IDirectoryChangeHandler handler, LdapConnection? reader,
         Func<CancellationToken, Task<LdapConnection>>? connect, ILogger logger, CancellationTokenSource session,
-        TimeSpan? checkTimeout = null, EventSpool? spool = null)
+        TimeSpan? checkTimeout = null, EventSpool? spool = null, Action? onFault = null)
     {
         _spool = spool;
+        _onFault = onFault;
         _filter = filter;
         _matchAll = string.IsNullOrWhiteSpace(filter.Filter) || filter.Filter.Trim().Equals(MatchAll, StringComparison.OrdinalIgnoreCase);
         _ldapFilter = _matchAll ? MatchAll : filter.Filter;
@@ -205,7 +208,10 @@ internal sealed class FilterWorker : IDisposable
                     _filter.Name, current.TypeName, current.Change.Dn, current.Timestamp, MaxAttempts);
                 _spool.Remove(current);
             }
-            try { _session.Cancel(); } catch (ObjectDisposedException) { }
+            if (_onFault is not null)
+                _onFault();
+            else
+                try { _session.Cancel(); } catch (ObjectDisposedException) { }
         }
     }
 

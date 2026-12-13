@@ -106,7 +106,7 @@ To replace the certificate, list both thumbprints in `Certificates` (a value mad
 
 The values can also be set as environment variables, e.g. `Beryllium__Credentials__Password`, and a filter's settings by its position in `Filters` (0 = first), e.g. `Beryllium__Filters__0__Url`. Without `Beryllium:Credentials` the monitor binds anonymously, which eDirectory refuses for event monitoring.
 
-For development, `appsettings.Development.json` names a certificate in `CurrentUser\My` (no elevation needed to make one: use `-CertStoreLocation Cert:\CurrentUser\My` and skip the icacls step), and `--protect` reads it when `DOTNET_ENVIRONMENT=Development`. The values in the repository's `appsettings.json` decrypt only on the computer that has that certificate.
+For development, `appsettings.Development.json` holds the lab host, credentials, sample TOTP seed and a certificate thumbprint in `CurrentUser\My` (no elevation needed to make one: use `-CertStoreLocation Cert:\CurrentUser\My` and skip the icacls step), and `--protect` reads it when `DOTNET_ENVIRONMENT=Development`. Those encrypted credentials decrypt only on the computer that has that certificate.
 
 ### Authorization (TOTP)
 
@@ -126,7 +126,8 @@ changes every second, the receiver should also accept a few steps either side of
 and the time the request takes; keep both machines synchronised with NTP. A receiver that answers `401` makes the event
 dropped like any other refusal, and the error in the log says to check the seed and the clocks.
 
-The shipped `appsettings.json` contains the sample seed from Rubidium's README. Set a new random seed for each
+`appsettings.Development.json` contains the sample seed from Rubidium's README for local development; the shipped
+`appsettings.json` leaves `Rest:Seed` empty. Set a new random seed for each
 installation in the server settings file and give the same plain seed to the receivers. A missing or malformed seed, or
 a `cms:` value the service account can't decrypt, stops the service at startup. To make a seed and encrypt it in
 PowerShell:
@@ -137,8 +138,8 @@ $seed | C:\Services\Beryllium\Beryllium.exe --protect
 ```
 
 Put the printed `cms:…` value in `Rest:Seed` and hand `$seed` to the receivers over a safe channel. The seed is a secret:
-anyone who has it can make valid codes. Prefer `https://` URLs so codes can't be read off the network. .NET drops the
-`Authorization` header when a URL redirects, so a redirected request arrives without it.
+anyone who has it can make valid codes. Prefer `https://` URLs so codes can't be read off the network. Redirects (`3xx`)
+are not followed; set `Url` to the final endpoint.
 
 ### Logging
 

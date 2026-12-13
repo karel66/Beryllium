@@ -78,6 +78,17 @@ public class EventClassifierTests
         var e = new EdirEvent((int)EdirEventType.AddValue, 1, EdirEventDataType.ValueEventData,
             Entry: "cn=a,o=x", Attribute: "GUID", Value: [0x00, 0xFF, 0x10]);
         Assert.Equal("base64:AP8Q", EventClassifier.Classify(e, Passwords)!.Attribute!.AddedValues[0]);
+
+        // Even when all bytes of an Octet String (e.g. GUID) happen to be printable ASCII, binary syntax stays base64.
+        var printableGuid = new EdirEvent((int)EdirEventType.AddValue, 1, EdirEventDataType.ValueEventData,
+            Entry: "cn=a,o=x", Attribute: "GUID", Syntax: "1.3.6.1.4.1.1466.115.121.1.40",
+            Value: Encoding.ASCII.GetBytes("ABCDEFGHIJKLMNOP"));
+        Assert.Equal("base64:" + Convert.ToBase64String(Encoding.ASCII.GetBytes("ABCDEFGHIJKLMNOP")),
+            EventClassifier.Classify(printableGuid, Passwords)!.Attribute!.AddedValues[0]);
+
+        // A single NUL byte stays base64, while a NUL-terminated string value is decoded as text.
+        Assert.Equal("base64:AA==", ValueFormatter.Format([0x00]));
+        Assert.Equal("jdoe@example.org", ValueFormatter.Format(Encoding.UTF8.GetBytes("jdoe@example.org\0")));
     }
 
     [Theory]

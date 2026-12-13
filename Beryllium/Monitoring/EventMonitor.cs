@@ -3,6 +3,7 @@ using System.Threading.Channels;
 using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Options;
+using Novell.Directory.Ldap;
 
 namespace Beryllium.Monitoring;
 
@@ -43,6 +44,14 @@ public sealed class EventMonitor
     /// </summary>
     public Task Ready => _ready.Task;
 
+    internal Func<ChannelWriter<EdirEvent>, CancellationToken, Task<IAsyncDisposable>> StartStream { get; init; }
+
+    internal Func<CancellationToken, Task<LdapConnection?>> ConnectReader { get; init; }
+
+    internal TimeSpan StopTimeout { get; init; } = WorkerStopTimeout;
+
+    internal TimeSpan CancelTimeout { get; init; } = WorkerCancelTimeout;
+
     public EventMonitor(
         BerylliumOptions options,
         LdapConnectionFactory connectionFactory,
@@ -55,6 +64,21 @@ public sealed class EventMonitor
         _logger = logger;
         _ignored = new HashSet<string>(options.IgnoredAttributes, StringComparer.OrdinalIgnoreCase);
         _passwordAttributes = new HashSet<string>(options.EffectivePasswordAttributes, StringComparer.OrdinalIgnoreCase);
+        StartStream = async (writer, ct) =>
+        {
+            var stream = new EdirEventStream(_options, _connectionFactory, _logger);
+            try
+            {
+                await stream.StartAsync(writer, ct);
+                return stream;
+            }
+            catch
+            {
+                await stream.DisposeAsync();
+                throw;
+            }
+        };
+        ConnectReader = async ct => await _connectionFactory.CreateBoundConnectionAsync(ct);
     }
 
     public async Task RunAsync(CancellationToken stoppingToken)
@@ -169,26 +193,24 @@ public sealed class EventMonitor
         await WaitForStuckWorkersAsync(ct);
 
         var channel = Channel.CreateUnbounded<EdirEvent>(new UnboundedChannelOptions { SingleReader = true });
-
-        await using var stream = new EdirEventStream(_options, _connectionFactory, _logger);
-        await stream.StartAsync(channel.Writer, ct);
-
-        if (_gapStart is { } gapStart)
-            _logger.LogWarning(
-                "Event stream re-established. Changes made between {From:u} and {To:u} were not seen and will not be reported.",
-                gapStart, DateTimeOffset.UtcNow);
-        _gapStart = null;
-
-        using var session = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var readerStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var workerStop = new CancellationTokenSource();
         var workers = new List<FilterWorker>();
+        IAsyncDisposable? stream = null;
+        bool listening = false;
         try
         {
+            stream = await StartStream(channel.Writer, ct);
+            var streamOpenedAt = DateTimeOffset.UtcNow;
+
             foreach (var (filter, handler, spool) in handlers)
             {
                 // Each worker gets its own connection for the filter check, so filters never wait on each other.
-                var reader = await _connectionFactory.CreateBoundConnectionAsync(ct);
-                var worker = new FilterWorker(filter, handler, reader, _connectionFactory.CreateBoundConnectionAsync, _logger, session,
-                    TimeSpan.FromSeconds(Math.Max(10, _options.ConnectTimeoutSeconds)), spool);
+                var reader = await ConnectReader(ct);
+                var worker = new FilterWorker(filter, handler, reader,
+                    reader is null ? null : async token => (await ConnectReader(token))!,
+                    _logger, workerStop, TimeSpan.FromSeconds(Math.Max(10, _options.ConnectTimeoutSeconds)), spool,
+                    onFault: () => { try { readerStop.Cancel(); } catch (ObjectDisposedException) { } });
                 workers.Add(worker);
                 // Events left by the last session or run go first; the stream is not read until all workers exist.
                 int restored = worker.RestorePending();
@@ -198,11 +220,17 @@ public sealed class EventMonitor
             foreach (var worker in workers)
                 worker.Start();
 
+            listening = true;
+            if (_gapStart is { } gapStart)
+                _logger.LogWarning(
+                    "Event stream re-established. Changes made between {From:u} and {To:u} were not seen and will not be reported.",
+                    gapStart, streamOpenedAt);
+            _gapStart = null;
             _ready.TrySetResult();
 
             try
             {
-                await foreach (var e in channel.Reader.ReadAllAsync(session.Token))
+                await foreach (var e in channel.Reader.ReadAllAsync(readerStop.Token))
                     Dispatch(e, workers);
                 _logger.LogInformation("Event stream closed; re-establishing");
             }
@@ -213,8 +241,17 @@ public sealed class EventMonitor
         }
         finally
         {
-            StopWorkers(workers, session);
-            _gapStart = DateTimeOffset.UtcNow;
+            if (listening)
+                _gapStart = DateTimeOffset.UtcNow;
+            if (stream is not null)
+                await stream.DisposeAsync();
+            if (listening)
+            {
+                // Save and queue any events the stream had already read before closing.
+                while (channel.Reader.TryRead(out var e))
+                    Dispatch(e, workers);
+            }
+            StopWorkers(workers, workerStop);
         }
 
         if (workers.FirstOrDefault(w => w.Fault is not null)?.Fault is { } fault)
@@ -232,14 +269,14 @@ public sealed class EventMonitor
             worker.Complete(); // on a normal end, workers finish what is queued
 
         // One deadline for all workers, so slow filters do not add up their timeouts.
-        var deadline = DateTimeOffset.UtcNow + WorkerStopTimeout;
+        var deadline = DateTimeOffset.UtcNow + StopTimeout;
         var late = new List<FilterWorker>();
         foreach (var worker in workers)
         {
             if (worker.Join(Remaining(deadline)))
                 continue;
             _logger.LogWarning("[{Filter}] Worker did not stop within {TimeoutSeconds} s ({Pending} events queued{Kept}); cancelling it",
-                worker.Name, WorkerStopTimeout.TotalSeconds, worker.Pending, _options.PersistPendingEvents ? ", kept for the next session" : "");
+                worker.Name, StopTimeout.TotalSeconds, worker.Pending, _options.PersistPendingEvents ? ", kept for the next session" : "");
             late.Add(worker);
         }
 
@@ -248,13 +285,13 @@ public sealed class EventMonitor
             try { session.Cancel(); } catch (ObjectDisposedException) { }
             foreach (var worker in late)
                 worker.Abort(); // unblocks a filter check stuck on a dead connection
-            var cancelDeadline = DateTimeOffset.UtcNow + WorkerCancelTimeout;
+            var cancelDeadline = DateTimeOffset.UtcNow + CancelTimeout;
             foreach (var worker in late)
             {
                 if (worker.Join(Remaining(cancelDeadline)))
                     continue;
                 _logger.LogError("[{Filter}] Worker still running {TimeoutSeconds} s after cancellation; its handler ignores the cancellation token. " +
-                                 "Monitoring resumes when it returns.", worker.Name, WorkerCancelTimeout.TotalSeconds);
+                                 "Monitoring resumes when it returns.", worker.Name, CancelTimeout.TotalSeconds);
                 _stuck.Add(worker);
             }
         }

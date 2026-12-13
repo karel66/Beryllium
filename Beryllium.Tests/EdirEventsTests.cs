@@ -98,6 +98,34 @@ public class EdirEventsTests
     }
 
     [Fact]
+    public void Overflowing_four_byte_length_and_out_of_range_timestamp_throw_FormatException()
+    {
+        byte[] negativeLength = [0x30, 0x84, 0x80, 0x00, 0x00, 0x01, 0x00];
+        Assert.Throws<FormatException>(() => EdirEvents.DecodeNotification(negativeLength));
+
+        byte[] maxUintLength = [0x30, 0x84, 0xFF, 0xFF, 0xFF, 0xFF, 0x00];
+        Assert.Throws<FormatException>(() => EdirEvents.DecodeNotification(maxUintLength));
+
+        // 8-byte integer far past DateTimeOffset.MaxValue
+        byte[] hugeSeconds = [0x02, 0x08, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+        var badTimestamp = Tlv(0x30, hugeSeconds, Int(1), Int(1));
+        var badEntry = Concat(Str("cn=admin,o=x"), Str("cn=a,o=x"), Str("User"), badTimestamp, Int(1), Int(0));
+        Assert.Throws<FormatException>(() => EdirEvents.DecodeNotification(Tlv(0x30, Int(1), Int(1), Tlv(0x81, badEntry))));
+    }
+
+    [Fact]
+    public void General_event_strips_nul_terminators_from_entry_dns()
+    {
+        var values = Tlv(0xA7, Str("ou=users,o=xiam\0"), Str("cn=jdoe,ou=users,o=xiam\0"), Int(9), [0x04, 0x06, 0, 0, 0, 0, 0, 0]);
+        var general = Concat([0x81, 0x04, 0x6B, 0x17, 0x21, 0x09], Tlv(0x85, Encoding.UTF8.GetBytes("cn=admin,o=xiam\0")), values);
+
+        var e = EdirEvents.DecodeNotification(Tlv(0x30, Int((int)EdirEventType.ChangePassword), Int(0), Tlv(0x63, general)));
+
+        Assert.Equal("cn=admin,o=xiam", e.Perpetrator);
+        Assert.Equal("cn=jdoe,ou=users,o=xiam", e.Entry);
+    }
+
+    [Fact]
     public void Monitor_response_lists_rejected_specifiers()
     {
         var response = Tlv(0x30, Int(1), Tlv(0x31, Tlv(0x30, Int(101), Tlv(0x0A, [1]))));

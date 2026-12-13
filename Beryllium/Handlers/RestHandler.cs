@@ -90,7 +90,7 @@ public sealed class RestHandler : LoggingFilterHandler
                 request.Headers.Authorization = new AuthenticationHeaderValue(AuthorizationScheme, _totp.Current());
                 request.Headers.TryAddWithoutValidation(DeliveryIdHeader, change.DeliveryId.ToString());
 
-                using var response = await _clients.CreateClient(HttpClientName).SendAsync(request, timeout.Token);
+                using var response = await _clients.CreateClient(HttpClientName).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
                 if (response.IsSuccessStatusCode)
                 {
                     if (attempt > 1)
@@ -99,14 +99,12 @@ public sealed class RestHandler : LoggingFilterHandler
                     return;
                 }
 
-                string body = await ReadStartAsync(response, cancellationToken);
+                string body = await ReadStartAsync(response, timeout.Token, cancellationToken);
                 if (!IsTransient(response.StatusCode))
                 {
                     Logger.LogError("[{Filter}] {Url} refused {ChangeType} {Dn} ({EventId}) with {Status} {Reason}: {Body}. The event is dropped.{Hint}",
                         _filter.Name, _url, change.ChangeType, change.Dn, change.EventId, (int)response.StatusCode, response.ReasonPhrase, body,
-                        response.StatusCode == HttpStatusCode.Unauthorized
-                            ? " Check that the receiver has the same Rest:Seed and that both clocks are right (a code is valid for one second)."
-                            : "");
+                        RefusalHint(response));
                     return;
                 }
                 retryAfter = RetryAfter(response);
@@ -141,17 +139,56 @@ public sealed class RestHandler : LoggingFilterHandler
         _ => null,
     };
 
-    private static async Task<string> ReadStartAsync(HttpResponseMessage response, CancellationToken ct)
+    private static string RefusalHint(HttpResponseMessage response)
+    {
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+            return " Check that the receiver has the same Rest:Seed and that both clocks are right (a code is valid for one second).";
+        if ((int)response.StatusCode is >= 300 and < 400)
+            return response.Headers.Location is { } location
+                ? $" Redirects are not followed (Location: {location}); set Url to the final endpoint."
+                : " Redirects are not followed; set Url to the final endpoint.";
+        return "";
+    }
+
+    private static async Task<string> ReadStartAsync(HttpResponseMessage response, CancellationToken timeoutToken, CancellationToken callerToken)
     {
         try
         {
-            string body = await response.Content.ReadAsStringAsync(ct);
-            return body.Length > MaxLoggedBodyLength ? body[..MaxLoggedBodyLength] + "…" : body;
+            await using var stream = await response.Content.ReadAsStreamAsync(timeoutToken);
+            // Up to 4 UTF-8 bytes per character, plus 1 byte to detect truncation without buffering large bodies.
+            var buffer = new byte[MaxLoggedBodyLength * 4 + 1];
+            int total = 0;
+            while (total < buffer.Length)
+            {
+                int read = await stream.ReadAsync(buffer.AsMemory(total), timeoutToken);
+                if (read == 0)
+                    break;
+                total += read;
+            }
+            var encoding = GetEncodingOrUtf8(response.Content.Headers.ContentType?.CharSet);
+            string body = encoding.GetString(buffer, 0, total);
+            if (total == buffer.Length && body.EndsWith('\uFFFD'))
+                body = body[..^1];
+            return body.Length > MaxLoggedBodyLength || total == buffer.Length
+                ? body[..Math.Min(body.Length, MaxLoggedBodyLength)] + "…"
+                : body;
         }
-        catch (Exception ex) when (ex is HttpRequestException or IOException)
+        catch (OperationCanceledException) when (callerToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
         {
             return "(answer could not be read)";
         }
+    }
+
+    private static System.Text.Encoding GetEncodingOrUtf8(string? charSet)
+    {
+        if (string.IsNullOrWhiteSpace(charSet))
+            return System.Text.Encoding.UTF8;
+        try { return System.Text.Encoding.GetEncoding(charSet.Trim('"', ' ')); }
+        catch (ArgumentException) { return System.Text.Encoding.UTF8; }
     }
 }
 
