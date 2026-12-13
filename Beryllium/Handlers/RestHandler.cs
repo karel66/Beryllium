@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Beryllium.Diagnostics;
 using Beryllium.Http;
 using Beryllium.Monitoring;
 using Beryllium.Options;
@@ -47,8 +49,10 @@ public sealed class RestHandler : LoggingFilterHandler
     private readonly RequestSigner _signer;
     private readonly TimeSpan _timeout;
     private readonly TimeSpan _maxDelay;
+    private readonly BerylliumMetrics? _metrics;
 
-    public RestHandler(MonitoredSearch filter, IHttpClientFactory clients, RequestSigner signer, BerylliumOptions options, ILogger<RestHandler> logger)
+    public RestHandler(MonitoredSearch filter, IHttpClientFactory clients, RequestSigner signer, BerylliumOptions options, ILogger<RestHandler> logger,
+        BerylliumMetrics? metrics = null)
         : base(logger)
     {
         if (MonitoredSearch.UrlProblem(filter.Url) is { } problem)
@@ -57,6 +61,7 @@ public sealed class RestHandler : LoggingFilterHandler
         _url = new Uri(filter.Url!.Trim());
         _clients = clients;
         _signer = signer;
+        _metrics = metrics;
         _timeout = TimeSpan.FromSeconds(Math.Max(1, options.Rest.TimeoutSeconds));
         _maxDelay = TimeSpan.FromSeconds(Math.Max(1, options.Rest.MaxRetryDelaySeconds));
     }
@@ -77,6 +82,7 @@ public sealed class RestHandler : LoggingFilterHandler
             cancellationToken.ThrowIfCancellationRequested();
             TimeSpan? retryAfter = null;
             string failure;
+            long startedAt = Stopwatch.GetTimestamp();
             try
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -90,8 +96,11 @@ public sealed class RestHandler : LoggingFilterHandler
                 request.Headers.TryAddWithoutValidation(RequestSigner.SignatureHeader, signature);
 
                 using var response = await _clients.CreateClient(HttpClientName).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+                int status = (int)response.StatusCode;
                 if (response.IsSuccessStatusCode)
                 {
+                    _metrics?.RequestEnded(_filter.Name, "success", status, Stopwatch.GetElapsedTime(startedAt));
+                    _metrics?.Delivered(_filter.Name, change.DetectedAt);
                     if (attempt > 1)
                         Logger.LogInformation("[{Filter}] Sent {ChangeType} {Dn} to {Url} on attempt {Attempt}",
                             _filter.Name, change.ChangeType, change.Dn, _url, attempt);
@@ -99,8 +108,10 @@ public sealed class RestHandler : LoggingFilterHandler
                 }
 
                 string answer = await ReadStartAsync(response, timeout.Token, cancellationToken);
+                _metrics?.RequestEnded(_filter.Name, IsTransient(response.StatusCode) ? "retry" : "refused", status, Stopwatch.GetElapsedTime(startedAt));
                 if (!IsTransient(response.StatusCode))
                 {
+                    _metrics?.Dropped(_filter.Name, status);
                     Logger.LogError("[{Filter}] {Url} refused {ChangeType} {Dn} ({EventId}) with {Status} {Reason}: {Body}. The event is dropped.{Hint}",
                         _filter.Name, _url, change.ChangeType, change.Dn, change.EventId, (int)response.StatusCode, response.ReasonPhrase, answer,
                         RefusalHint(response));
@@ -111,13 +122,16 @@ public sealed class RestHandler : LoggingFilterHandler
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
+                _metrics?.RequestEnded(_filter.Name, "timeout", null, Stopwatch.GetElapsedTime(startedAt));
                 failure = $"no answer within {_timeout.TotalSeconds:0} seconds";
             }
             catch (HttpRequestException ex)
             {
+                _metrics?.RequestEnded(_filter.Name, "error", null, Stopwatch.GetElapsedTime(startedAt));
                 failure = ex.Message;
             }
 
+            _metrics?.Retrying(_filter.Name);
             var wait = retryAfter is { } ra ? TimeSpan.FromTicks(Math.Clamp(ra.Ticks, delay.Ticks, _maxDelay.Ticks)) : delay;
             Logger.Log(attempt == 1 ? LogLevel.Warning : LogLevel.Error,
                 "[{Filter}] Sending {ChangeType} {Dn} to {Url} failed (attempt {Attempt}): {Failure}. Trying again in {Wait}.",

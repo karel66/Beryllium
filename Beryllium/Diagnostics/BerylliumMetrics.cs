@@ -1,0 +1,237 @@
+using System.Diagnostics;
+using System.Diagnostics.Metrics;
+using Beryllium.Monitoring;
+
+namespace Beryllium.Diagnostics;
+
+/// <summary>
+/// Beryllium's metrics (meter <c>Beryllium</c>), for dotnet-counters, dotnet-monitor or OpenTelemetry
+/// (<see cref="Options.MetricsOptions"/>), so the service can be watched without reading its log or running
+/// <c>--pending</c>. Tags: <c>filter</c> (the filter's name), <c>checker</c> (#1, #2, ...), <c>outcome</c> and
+/// <c>http.response.status_code</c>.
+/// <list type="bullet">
+/// <item><c>beryllium.stream.connected</c>: 1 while an event stream is open, 0 otherwise (reconnecting, stopped).</item>
+/// <item><c>beryllium.stream.idle</c> (s): time since the last event was read, or since the stream opened; only
+/// while connected.</item>
+/// <item><c>beryllium.stream.events</c>: events read from eDirectory.</item>
+/// <item><c>beryllium.stream.sessions</c> / <c>beryllium.stream.failures</c>: streams opened, and sessions that
+/// ended with an error (each is followed by a reconnect).</item>
+/// <item><c>beryllium.check.queue.depth</c> (per checker): events waiting for the filter check.</item>
+/// <item><c>beryllium.delivery.queue.depth</c> (per filter): events waiting for delivery in memory.</item>
+/// <item><c>beryllium.spool.pending</c> / <c>beryllium.spool.poison</c> (per filter): rows in pending.db, the same
+/// numbers as <c>--pending</c>; read at most every <see cref="SpoolCacheTime"/>.</item>
+/// <item><c>beryllium.rest.request.duration</c> (s, per filter, outcome, status): one POST attempt. Outcomes:
+/// <c>success</c>, <c>retry</c> (408, 429, 5xx), <c>refused</c> (other statuses), <c>timeout</c>, <c>error</c>
+/// (no connection).</item>
+/// <item><c>beryllium.rest.retries</c> (per filter): attempts that failed and will be tried again.</item>
+/// <item><c>beryllium.rest.dropped</c> (per filter, status): events dropped because the receiver refused them.</item>
+/// <item><c>beryllium.delivery.lag</c> (s, per filter): from the moment the service read the event to its delivery,
+/// including any time it spent pending across restarts.</item>
+/// </list>
+/// </summary>
+public sealed class BerylliumMetrics : IDisposable
+{
+    public const string MeterName = "Beryllium";
+
+    /// <summary>How long the pending.db counts are reused before the database is read again.</summary>
+    internal static readonly TimeSpan SpoolCacheTime = TimeSpan.FromSeconds(5);
+
+    private static readonly double[] DurationBuckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60];
+    private static readonly double[] LagBuckets = [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 900, 3600, 14400, 86400];
+
+    private readonly Meter _meter;
+    private readonly bool _ownsMeter;
+    private readonly Counter<long> _events;
+    private readonly Counter<long> _sessions;
+    private readonly Counter<long> _failures;
+    private readonly Histogram<double> _requestDuration;
+    private readonly Counter<long> _retries;
+    private readonly Counter<long> _dropped;
+    private readonly Histogram<double> _lag;
+
+    private volatile Session? _session;
+    private volatile SpoolSource? _spool;
+    private long _lastActivity; // Stopwatch timestamp of the last event read, or of the stream opening
+
+    public BerylliumMetrics(IMeterFactory meterFactory) : this(meterFactory.Create(MeterName), ownsMeter: false)
+    {
+    }
+
+    /// <summary>A meter of its own (tests, or use without dependency injection); disposed with this.</summary>
+    internal BerylliumMetrics() : this(new Meter(MeterName), ownsMeter: true)
+    {
+    }
+
+    private BerylliumMetrics(Meter meter, bool ownsMeter)
+    {
+        _meter = meter;
+        _ownsMeter = ownsMeter;
+
+        _meter.CreateObservableGauge("beryllium.stream.connected", () => _session is { Connected: true } ? 1 : 0, "{stream}",
+            "1 while an eDirectory event stream is open, 0 while reconnecting or stopped.");
+        _meter.CreateObservableGauge("beryllium.stream.idle", ObserveIdle, "s",
+            "Time since the last event was read (or since the stream opened), while a stream is open.");
+        _events = _meter.CreateCounter<long>("beryllium.stream.events", "{event}", "eDirectory events read from the stream.");
+        _sessions = _meter.CreateCounter<long>("beryllium.stream.sessions", "{session}", "Event streams opened (the first, then one per reconnect).");
+        _failures = _meter.CreateCounter<long>("beryllium.stream.failures", "{session}", "Sessions that ended with an error; each is followed by a reconnect.");
+
+        _meter.CreateObservableUpDownCounter("beryllium.check.queue.depth", ObserveCheckQueues, "{event}",
+            "Events waiting for the filter check, per checker.");
+        _meter.CreateObservableUpDownCounter("beryllium.delivery.queue.depth", ObserveDeliveryQueues, "{event}",
+            "Events waiting in memory for delivery, per filter.");
+        _meter.CreateObservableUpDownCounter("beryllium.spool.pending", () => ObserveSpool(poison: false), "{event}",
+            "Events kept in pending.db until delivered, per filter.");
+        _meter.CreateObservableUpDownCounter("beryllium.spool.poison", () => ObserveSpool(poison: true), "{event}",
+            "Events set aside in the poison_events table of pending.db, per filter.");
+
+        _requestDuration = _meter.CreateHistogram("beryllium.rest.request.duration", "s",
+            "Duration of one POST attempt, per filter and outcome.", tags: null,
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = DurationBuckets });
+        _retries = _meter.CreateCounter<long>("beryllium.rest.retries", "{attempt}", "POST attempts that failed and will be tried again.");
+        _dropped = _meter.CreateCounter<long>("beryllium.rest.dropped", "{event}", "Events dropped because the receiver refused them.");
+        _lag = _meter.CreateHistogram("beryllium.delivery.lag", "s",
+            "Time from reading an event to delivering it, per filter.", tags: null,
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = LagBuckets });
+    }
+
+    /// <summary>The meter the instruments belong to (tests listen to this one only).</summary>
+    internal Meter Meter => _meter;
+
+    /// <summary>A session's stages: its checkers and filters, while they run.</summary>
+    private sealed class Session(IReadOnlyList<FilterChecker> checkers, IReadOnlyList<FilterGroup> groups)
+    {
+        public IReadOnlyList<FilterChecker> Checkers { get; } = checkers;
+        public IReadOnlyList<FilterGroup> Groups { get; } = groups;
+        public volatile bool Connected = true;
+    }
+
+    /// <summary>The pending-events database and the filters to report (0 when they have no rows).</summary>
+    private sealed class SpoolSource(string directory, IReadOnlyList<string> filters)
+    {
+        public string Directory { get; } = directory;
+        public IReadOnlyList<string> Filters { get; } = filters;
+        public readonly Lock Gate = new();
+        public long ReadAt;
+        public Dictionary<string, (int Pending, int Poison)>? Counts;
+    }
+
+    // ---- Event stream ----
+
+    /// <summary>A stream is open and its checkers and workers run.</summary>
+    internal void SessionStarted(IReadOnlyList<FilterChecker> checkers, IReadOnlyList<FilterGroup> groups)
+    {
+        Volatile.Write(ref _lastActivity, Stopwatch.GetTimestamp());
+        _session = new Session(checkers, groups);
+        _sessions.Add(1);
+    }
+
+    /// <summary>The stream is closed; the session's queues are still being drained.</summary>
+    internal void StreamClosed()
+    {
+        if (_session is { } session)
+            session.Connected = false;
+    }
+
+    /// <summary>The session's checkers and workers have stopped.</summary>
+    internal void SessionEnded() => _session = null;
+
+    internal void SessionFailed() => _failures.Add(1);
+
+    internal void EventRead()
+    {
+        Volatile.Write(ref _lastActivity, Stopwatch.GetTimestamp());
+        _events.Add(1);
+    }
+
+    private IEnumerable<Measurement<double>> ObserveIdle()
+    {
+        if (_session is not { Connected: true })
+            return [];
+        return [new Measurement<double>(Stopwatch.GetElapsedTime(Volatile.Read(ref _lastActivity)).TotalSeconds)];
+    }
+
+    private IEnumerable<Measurement<int>> ObserveCheckQueues()
+    {
+        if (_session is not { } session)
+            return [];
+        var measurements = new List<Measurement<int>>(session.Checkers.Count);
+        foreach (var checker in session.Checkers)
+        {
+            try { measurements.Add(new Measurement<int>(checker.Pending, new KeyValuePair<string, object?>("checker", checker.Name))); }
+            catch (ObjectDisposedException) { } // stopped and disposed while the session drains
+        }
+        return measurements;
+    }
+
+    private IEnumerable<Measurement<int>> ObserveDeliveryQueues()
+    {
+        if (_session is not { } session)
+            return [];
+        return session.Groups.Select(g => new Measurement<int>(g.Lanes.Sum(l => l.Pending), Filter(g.Name))).ToList();
+    }
+
+    // ---- Pending-events database ----
+
+    /// <summary>Reports the counts of pending.db in <paramref name="directory"/> for these filters (and any other it holds).</summary>
+    internal void TrackSpool(string directory, IEnumerable<string> filters) => _spool = new SpoolSource(directory, [.. filters]);
+
+    internal void UntrackSpool() => _spool = null;
+
+    private IEnumerable<Measurement<int>> ObserveSpool(bool poison)
+    {
+        if (_spool is not { } spool)
+            return [];
+        Dictionary<string, (int Pending, int Poison)>? counts;
+        lock (spool.Gate)
+        {
+            long now = Stopwatch.GetTimestamp();
+            if (spool.Counts is null || Stopwatch.GetElapsedTime(spool.ReadAt, now) >= SpoolCacheTime)
+            {
+                try
+                {
+                    spool.Counts = SpoolStore.CountsOf(spool.Directory) ?? [];
+                    spool.ReadAt = now;
+                }
+                catch (Exception)
+                {
+                    // The database cannot be read just now (the service logs its own errors); report nothing rather
+                    // than stale or zero counts, so a gap shows in the data.
+                    spool.Counts = null;
+                    return [];
+                }
+            }
+            counts = spool.Counts;
+        }
+        return spool.Filters.Concat(counts.Keys).Distinct(StringComparer.Ordinal)
+            .Select(f => new Measurement<int>(poison ? counts.GetValueOrDefault(f).Poison : counts.GetValueOrDefault(f).Pending, Filter(f)))
+            .ToList();
+    }
+
+    // ---- REST delivery ----
+
+    /// <summary>One POST attempt ended. <paramref name="status"/> is null when there was no answer.</summary>
+    internal void RequestEnded(string filter, string outcome, int? status, TimeSpan duration)
+    {
+        var tags = new TagList { { "filter", filter }, { "outcome", outcome } };
+        if (status is { } code)
+            tags.Add("http.response.status_code", code);
+        _requestDuration.Record(duration.TotalSeconds, tags);
+    }
+
+    internal void Retrying(string filter) => _retries.Add(1, Filter(filter));
+
+    internal void Dropped(string filter, int status) =>
+        _dropped.Add(1, Filter(filter), new KeyValuePair<string, object?>("http.response.status_code", status));
+
+    /// <summary>An event was delivered; <paramref name="detectedAt"/> is when the service read it.</summary>
+    internal void Delivered(string filter, DateTimeOffset detectedAt) =>
+        _lag.Record(Math.Max(0, (DateTimeOffset.UtcNow - detectedAt).TotalSeconds), Filter(filter));
+
+    private static KeyValuePair<string, object?> Filter(string name) => new("filter", name);
+
+    public void Dispose()
+    {
+        if (_ownsMeter)
+            _meter.Dispose();
+    }
+}

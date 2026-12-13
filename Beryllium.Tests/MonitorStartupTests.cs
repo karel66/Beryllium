@@ -1,3 +1,4 @@
+using Beryllium.Diagnostics;
 using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Monitoring;
@@ -294,6 +295,60 @@ public sealed class MonitorStartupTests : IDisposable
 
         await stop.CancelAsync();
         await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task The_monitor_reports_its_stream_queues_and_pending_events()
+    {
+        var options = new BerylliumOptions
+        {
+            Host = "localhost",
+            PendingEventsDirectory = _dir,
+            Filters = [new() { Name = "users", BaseDn = "ou=users,o=x" }],
+        };
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new DelegateHandler(async (_, ct) =>
+        {
+            entered.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct); // a receiver that does not answer
+        });
+        using var metrics = new BerylliumMetrics();
+        using var capture = new MetricCapture(metrics);
+        using var stop = new CancellationTokenSource();
+        var monitor = new EventMonitor(options,
+            new LdapConnectionFactory(MsOptions.Create(options), NullLogger<LdapConnectionFactory>.Instance),
+            new Factory(_ => handler), NullLogger<EventMonitor>.Instance, metrics)
+        {
+            ConnectReader = _ => Task.FromResult<LdapConnection?>(null),
+            StartStream = (writer, _) =>
+            {
+                writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: "cn=first,ou=users,o=x"));
+                writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: "cn=second,ou=users,o=x"));
+                writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: "cn=other,ou=groups,o=x"));
+                return Task.FromResult<IAsyncDisposable>(new NoopStream());
+            },
+        };
+
+        var run = monitor.RunAsync(stop.Token);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, capture.Value("beryllium.stream.connected"));
+        Assert.Equal(3, capture.Sum("beryllium.stream.events")); // read, whether or not a filter wants them
+        Assert.Equal(1, capture.Sum("beryllium.stream.sessions"));
+        Assert.Equal(1, capture.Value("beryllium.delivery.queue.depth", "filter", "users")); // the second waits behind the first
+        Assert.Equal(0, capture.Value("beryllium.check.queue.depth", "checker", "#1"));
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (capture.Value("beryllium.spool.pending", "filter", "users") != 2 && DateTime.UtcNow < deadline)
+            await Task.Delay(BerylliumMetrics.SpoolCacheTime / 5, TestContext.Current.CancellationToken);
+        Assert.Equal(2, capture.Value("beryllium.spool.pending", "filter", "users"));
+        Assert.Equal(0, capture.Value("beryllium.spool.poison", "filter", "users"));
+
+        await stop.CancelAsync();
+        await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, capture.Value("beryllium.stream.connected"));
+        Assert.Empty(capture.Observe("beryllium.delivery.queue.depth"));
+        Assert.Empty(capture.Observe("beryllium.spool.pending")); // the database is closed
     }
 
     private sealed class NoopStream : IAsyncDisposable

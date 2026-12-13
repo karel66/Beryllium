@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using Beryllium.Diagnostics;
 using Beryllium.Handlers;
 using Beryllium.Http;
 using Beryllium.Monitoring;
@@ -229,6 +230,61 @@ public class RestHandlerTests
         await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
         Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public async Task Attempts_retries_drops_and_lag_are_measured()
+    {
+        using var metrics = new BerylliumMetrics();
+        using var capture = new MetricCapture(metrics);
+        var http = new FakeHttp([Answer(HttpStatusCode.ServiceUnavailable), Answer(HttpStatusCode.OK), Answer(HttpStatusCode.BadRequest)]);
+        var filter = new MonitoredSearch { Name = "users", BaseDn = "o=org", Url = Url };
+        var handler = new RestHandler(filter, http, Signer, new BerylliumOptions(), NullLogger<RestHandler>.Instance, metrics)
+        {
+            Delay = (_, _) => Task.CompletedTask,
+        };
+
+        await handler.HandleAsync(Change with { DetectedAt = DateTimeOffset.UtcNow.AddSeconds(-30) }, TestContext.Current.CancellationToken);
+        await handler.HandleAsync(Change, TestContext.Current.CancellationToken); // refused with 400
+
+        var attempts = capture.Recorded("beryllium.rest.request.duration");
+        Assert.Equal(["retry", "success", "refused"], attempts.Select(a => a.Tags["outcome"]));
+        Assert.Equal([503, 200, 400], attempts.Select(a => a.Tags["http.response.status_code"]));
+        Assert.All(attempts, a => Assert.Equal("users", a.Tags["filter"]));
+        Assert.Equal(1, capture.Sum("beryllium.rest.retries", ("filter", "users")));
+        Assert.Equal(1, capture.Sum("beryllium.rest.dropped", ("filter", "users"), ("http.response.status_code", 400)));
+        var lag = Assert.Single(capture.Recorded("beryllium.delivery.lag"));
+        Assert.InRange(lag.Value, 30, 90);
+    }
+
+    [Fact]
+    public async Task A_timeout_or_unreachable_receiver_is_measured_without_a_status()
+    {
+        using var metrics = new BerylliumMetrics();
+        using var capture = new MetricCapture(metrics);
+        int calls = 0;
+        var http = new FakeHttp([Answer(HttpStatusCode.OK)])
+        {
+            Respond = async (request, ct) =>
+            {
+                if (++calls == 1)
+                    throw new HttpRequestException("connection refused");
+                if (calls == 2)
+                    await Task.Delay(Timeout.Infinite, ct); // ends when the 1-second attempt timeout cancels it
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            },
+        };
+        var filter = new MonitoredSearch { Name = "users", BaseDn = "o=org", Url = Url };
+        var handler = new RestHandler(filter, http, Signer, new BerylliumOptions { Rest = { TimeoutSeconds = 1 } },
+            NullLogger<RestHandler>.Instance, metrics) { Delay = (_, _) => Task.CompletedTask };
+
+        await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+        var attempts = capture.Recorded("beryllium.rest.request.duration");
+        Assert.Equal(["error", "timeout", "success"], attempts.Select(a => a.Tags["outcome"]));
+        Assert.False(attempts[0].Tags.ContainsKey("http.response.status_code"));
+        Assert.False(attempts[1].Tags.ContainsKey("http.response.status_code"));
+        Assert.Equal(2, capture.Sum("beryllium.rest.retries"));
     }
 
     [Fact]

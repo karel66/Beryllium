@@ -1,5 +1,6 @@
 using System.Runtime.ExceptionServices;
 using System.Threading.Channels;
+using Beryllium.Diagnostics;
 using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Options;
@@ -35,6 +36,7 @@ public sealed class EventMonitor
     private readonly LdapConnectionFactory _connectionFactory;
     private readonly IFilterHandlerFactory _handlerFactory;
     private readonly ILogger _logger;
+    private readonly BerylliumMetrics? _metrics;
     private readonly HashSet<string> _ignored;
     private readonly HashSet<string> _passwordAttributes;
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -60,12 +62,14 @@ public sealed class EventMonitor
         BerylliumOptions options,
         LdapConnectionFactory connectionFactory,
         IFilterHandlerFactory handlerFactory,
-        ILogger<EventMonitor> logger)
+        ILogger<EventMonitor> logger,
+        BerylliumMetrics? metrics = null)
     {
         _options = options;
         _connectionFactory = connectionFactory;
         _handlerFactory = handlerFactory;
         _logger = logger;
+        _metrics = metrics;
         _ignored = new HashSet<string>(options.IgnoredAttributes, StringComparer.OrdinalIgnoreCase);
         _passwordAttributes = new HashSet<string>(options.EffectivePasswordAttributes, StringComparer.OrdinalIgnoreCase);
         StartStream = async (writer, ct) =>
@@ -97,6 +101,8 @@ public sealed class EventMonitor
         try
         {
             store = OpenStore();
+            if (store is not null)
+                _metrics?.TrackSpool(store.Directory, _options.Filters.Select(f => f.Name));
             spools = store is null ? null
                 : _options.Filters.ToDictionary(f => f.Name, f => store.For(f.Name), StringComparer.Ordinal);
 
@@ -122,6 +128,7 @@ public sealed class EventMonitor
                 }
                 catch (Exception ex)
                 {
+                    _metrics?.SessionFailed();
                     _logger.LogError(ex, "eDirectory event monitoring failed; reconnecting in {DelaySeconds} s", delay.TotalSeconds);
                 }
 
@@ -150,6 +157,7 @@ public sealed class EventMonitor
                 if (handler is IAsyncDisposable asyncDisposable) await asyncDisposable.DisposeAsync();
                 else (handler as IDisposable)?.Dispose();
             }
+            _metrics?.UntrackSpool();
             store?.Dispose(); // commits what is queued and releases the folder lock; later removes by a stuck worker are lost (the event is handled again)
             _logger.LogInformation("eDirectory event monitoring stopped");
         }
@@ -253,6 +261,7 @@ public sealed class EventMonitor
                     gapStart, streamOpenedAt);
             _gapStart = null;
             _ready.TrySetResult();
+            _metrics?.SessionStarted(checkers, groups);
 
             try
             {
@@ -271,13 +280,21 @@ public sealed class EventMonitor
                 _gapStart = DateTimeOffset.UtcNow;
             if (stream is not null)
                 await stream.DisposeAsync();
+            _metrics?.StreamClosed();
             if (listening && checks is not null)
             {
                 // Queue any events the stream had already read before closing (saved unchecked if not checked in time).
                 while (channel.Reader.TryRead(out var e))
                     Dispatch(e, groups, checks);
             }
-            await StopWorkersAsync(checkers, workers, workerStop);
+            try
+            {
+                await StopWorkersAsync(checkers, workers, workerStop);
+            }
+            finally
+            {
+                _metrics?.SessionEnded();
+            }
         }
 
         if (Faults(checkers, workers).FirstOrDefault() is { } fault)
@@ -425,6 +442,7 @@ public sealed class EventMonitor
     /// <summary>Runs on the event reader: map the event once, hand it to every filter it concerns.</summary>
     private void Dispatch(EdirEvent e, List<FilterGroup> groups, CheckStage checks)
     {
+        _metrics?.EventRead();
         _logger.LogDebug("Event {Type} {Entry} attr={Attribute} newDn={NewDn} class={Class} by {Perpetrator}",
             e.TypeName, e.Entry, e.Attribute, e.NewDn, e.ClassId, e.Perpetrator);
 

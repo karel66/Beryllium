@@ -32,6 +32,9 @@ public sealed class BerylliumOptions
     /// <summary>Settings for filters that send their changes to a URL (section <c>Beryllium:Rest</c>).</summary>
     public RestOptions Rest { get; set; } = new();
 
+    /// <summary>Where the service's metrics go besides dotnet-counters (section <c>Beryllium:Metrics</c>).</summary>
+    public MetricsOptions Metrics { get; set; } = new();
+
     /// <summary>Optional SHA-1 thumbprint to pin the server certificate (replaces normal chain validation).</summary>
     public string? TrustedCertificateThumbprint { get; set; }
 
@@ -242,6 +245,7 @@ public sealed class SettingsValidator : Microsoft.Extensions.Options.IValidateOp
         var problems = (options.Credentials?.Problems($"{BerylliumOptions.SectionName}:Credentials", "monitor account") ?? [])
             .Concat(options.Filters.SelectMany((f, i) => f.Problems(i)))
             .Concat(Http.RequestSigner.SeedProblem(options.Rest.Seed) is { } seed ? [$"{BerylliumOptions.SectionName}:Rest:Seed: {seed}"] : [])
+            .Concat(options.Metrics.Problem() is { } metrics ? [$"{BerylliumOptions.SectionName}:Metrics: {metrics}"] : [])
             .Concat(options.FilterCheckWorkers is < 1 or > MonitoredSearch.MaxWorkers
                 ? [$"{BerylliumOptions.SectionName}:FilterCheckWorkers: {options.FilterCheckWorkers} is not between 1 and {MonitoredSearch.MaxWorkers}."]
                 : [])
@@ -278,4 +282,44 @@ public sealed class RestOptions
 
     /// <summary>Longest wait between two attempts to send the same event; the wait doubles from 1 second up to this.</summary>
     public int MaxRetryDelaySeconds { get; set; } = 300;
+}
+
+/// <summary>
+/// Export of the <c>Beryllium</c> meter (<see cref="Diagnostics.BerylliumMetrics"/>) with OpenTelemetry (section
+/// <c>Beryllium:Metrics</c>). The meter is always there for dotnet-counters and dotnet-monitor; these settings only
+/// add a push to an OTLP endpoint (an OpenTelemetry Collector, or a backend that takes OTLP).
+/// </summary>
+public sealed class MetricsOptions
+{
+    /// <summary>
+    /// OTLP endpoint to push metrics to, e.g. <c>http://collector:4317</c> (gRPC) or <c>http://collector:4318/v1/metrics</c>
+    /// (HTTP). Empty = no export. Headers such as an API key go in the standard <c>OTEL_EXPORTER_OTLP_HEADERS</c>
+    /// environment variable, not here.
+    /// </summary>
+    public string? OtlpEndpoint { get; set; }
+
+    /// <summary><c>Grpc</c> (default) or <c>HttpProtobuf</c>.</summary>
+    public OtlpProtocol OtlpProtocol { get; set; } = OtlpProtocol.Grpc;
+
+    /// <summary>How often metrics are pushed.</summary>
+    public int ExportIntervalSeconds { get; set; } = 60;
+
+    /// <summary>Why the endpoint cannot be used, or null (also when it is not set).</summary>
+    public string? Problem()
+    {
+        if (string.IsNullOrWhiteSpace(OtlpEndpoint))
+            return null;
+        if (!Uri.TryCreate(OtlpEndpoint.Trim(), UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            return "OtlpEndpoint must be an absolute http:// or https:// URL.";
+        if (ExportIntervalSeconds < 1)
+            return $"ExportIntervalSeconds must be at least 1 (it is {ExportIntervalSeconds}).";
+        return null;
+    }
+}
+
+/// <summary>Transport of the OTLP metrics export.</summary>
+public enum OtlpProtocol
+{
+    Grpc,
+    HttpProtobuf,
 }

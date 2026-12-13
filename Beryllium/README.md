@@ -171,6 +171,51 @@ Files are named `beryllium-20261209.log` (with `_001`, `_002`, … when the size
 
 The log holds DNs and attribute values, so keep the folder readable only by administrators and the service account. When run in a console (not as a service), lines also go to the console. If the `FileLogging` settings are invalid or the folder can't be written, the service doesn't start; that error happens before there is a log file, so it shows only on the console or in the Service Control Manager's error. Configuration errors found later (in `Beryllium`) are written to the log file.
 
+### Metrics
+
+The service publishes its state as .NET metrics (meter `Beryllium`, `System.Diagnostics.Metrics`), so it can be
+watched and alerted on without reading the log or running `--pending`:
+
+| Instrument | Type | Tags | Meaning |
+|---|---|---|---|
+| `beryllium.stream.connected` | gauge | | 1 while an event stream is open, 0 while reconnecting or stopped |
+| `beryllium.stream.idle` | gauge (s) | | time since the last event was read (or since the stream opened); only while connected |
+| `beryllium.stream.events` | counter | | events read from eDirectory |
+| `beryllium.stream.sessions` | counter | | streams opened: the first, then one per reconnect |
+| `beryllium.stream.failures` | counter | | sessions that ended with an error |
+| `beryllium.check.queue.depth` | up-down counter | `checker` | events waiting for the filter check |
+| `beryllium.delivery.queue.depth` | up-down counter | `filter` | events waiting in memory for delivery |
+| `beryllium.spool.pending` | up-down counter | `filter` | events in `pending.db` (as `--pending` shows; read at most every 5 s) |
+| `beryllium.spool.poison` | up-down counter | `filter` | events in the `poison_events` table |
+| `beryllium.rest.request.duration` | histogram (s) | `filter`, `outcome`, `http.response.status_code` | one POST attempt; outcome `success`, `retry` (408, 429, 5xx), `refused`, `timeout` or `error` (no connection) |
+| `beryllium.rest.retries` | counter | `filter` | attempts that failed and are tried again |
+| `beryllium.rest.dropped` | counter | `filter`, `http.response.status_code` | events dropped because the receiver refused them |
+| `beryllium.delivery.lag` | histogram (s) | `filter` | from reading an event to delivering it, including time pending across restarts |
+
+Every filter configured gets a `spool.pending` and `spool.poison` value, 0 when it has none, so an alert sees 0 rather
+than no data. Gauges for queues and the stream are reported only while the monitor runs.
+
+Ways to read them:
+
+- **dotnet-counters**, for a look on the server (run it as an administrator or as the service account):
+  `dotnet-counters monitor --name Beryllium --counters Beryllium`.
+- **OpenTelemetry**: set `Beryllium:Metrics:OtlpEndpoint` and the service pushes the `Beryllium` and `System.Runtime`
+  meters to an OTLP endpoint, such as an OpenTelemetry Collector, which can forward them to Prometheus, Azure Monitor and others.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `Metrics:OtlpEndpoint` | empty (no export) | e.g. `http://collector:4317` for gRPC, or `http://collector:4318/v1/metrics` for HTTP |
+| `Metrics:OtlpProtocol` | `Grpc` | `Grpc` or `HttpProtobuf` |
+| `Metrics:ExportIntervalSeconds` | `60` | how often metrics are pushed |
+
+Headers such as an API key go in the standard `OTEL_EXPORTER_OTLP_HEADERS` environment variable of the service, not in
+the settings file. A malformed endpoint stops the service at startup. Windows Performance Monitor does not show .NET
+metrics; use dotnet-counters on the server, or the collector's backend for charts and alerts.
+
+Alerts worth setting: `stream.connected` = 0 for more than a few minutes; `stream.idle` above what is normal for the
+directory; `spool.pending` growing for a filter (its receiver is down or slow); `spool.poison` or `rest.dropped` above 0;
+the `delivery.lag` 95th percentile above what the receivers expect.
+
 ## Install as a Windows service (elevated PowerShell)
 
 ```powershell

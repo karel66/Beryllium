@@ -1,3 +1,4 @@
+using Beryllium.Diagnostics;
 using Beryllium.Handlers;
 using Beryllium.Http;
 using Beryllium.Ldap;
@@ -7,6 +8,8 @@ using Beryllium.Options;
 using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using OpenTelemetry.Exporter;
+using OpenTelemetry.Metrics;
 using Serilog;
 using Serilog.Core;
 
@@ -88,6 +91,8 @@ public sealed class Startup(IConfiguration configuration, IHostEnvironment envir
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
             .RemoveAllLoggers();
 
+        ConfigureMetrics(services);
+
         services.AddSingleton<LdapConnectionFactory>();
         services.AddSingleton(sp => sp.GetRequiredService<IOptions<BerylliumOptions>>().Value);
         services.AddSingleton<EventMonitor>();
@@ -97,5 +102,29 @@ public sealed class Startup(IConfiguration configuration, IHostEnvironment envir
         services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(25));
 
         services.AddHostedService<Worker>();
+    }
+
+    /// <summary>
+    /// The <c>Beryllium</c> meter, always (dotnet-counters and dotnet-monitor read it from the running process), and an
+    /// OTLP push when <c>Beryllium:Metrics:OtlpEndpoint</c> is set. A bad endpoint fails the settings validation.
+    /// </summary>
+    private void ConfigureMetrics(IServiceCollection services)
+    {
+        services.AddMetrics();
+        services.TryAddSingleton<BerylliumMetrics>();
+
+        var options = Configuration.GetSection($"{BerylliumOptions.SectionName}:Metrics").Get<MetricsOptions>() ?? new();
+        if (string.IsNullOrWhiteSpace(options.OtlpEndpoint) || options.Problem() is not null)
+            return;
+        services.AddOpenTelemetry().WithMetrics(metrics => metrics
+            .AddMeter(BerylliumMetrics.MeterName, "System.Runtime")
+            .AddOtlpExporter((exporter, reader) =>
+            {
+                exporter.Endpoint = new Uri(options.OtlpEndpoint.Trim());
+                exporter.Protocol = options.OtlpProtocol == Options.OtlpProtocol.HttpProtobuf
+                    ? OtlpExportProtocol.HttpProtobuf
+                    : OtlpExportProtocol.Grpc;
+                reader.PeriodicExportingMetricReaderOptions.ExportIntervalMilliseconds = options.ExportIntervalSeconds * 1000;
+            }));
     }
 }
