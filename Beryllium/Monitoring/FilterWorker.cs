@@ -62,10 +62,12 @@ internal sealed class FilterWorker : IDisposable
     /// <param name="checkTimeout">Longest a filter check may take, so a half-open connection cannot hang the worker.</param>
     /// <param name="spool">Keeps the filter's events on disk until handled (null: in memory only).</param>
     /// <param name="onFault">Called when the worker fails, so the monitor can end the stream without cancelling sibling workers.</param>
+    /// <param name="lane">This worker's lane (0-based) when the filter has <paramref name="lanes"/> workers (see <see cref="FilterGroup"/>).</param>
     public FilterWorker(MonitoredSearch filter, IDirectoryChangeHandler handler, LdapConnection? reader,
         Func<CancellationToken, Task<LdapConnection>>? connect, ILogger logger, CancellationTokenSource session,
-        TimeSpan? checkTimeout = null, EventSpool? spool = null, Action? onFault = null)
+        TimeSpan? checkTimeout = null, EventSpool? spool = null, Action? onFault = null, int lane = 0, int lanes = 1)
     {
+        Name = lanes > 1 ? $"{filter.Name} #{lane + 1}" : filter.Name;
         _spool = spool;
         _onFault = onFault;
         _filter = filter;
@@ -90,10 +92,11 @@ internal sealed class FilterWorker : IDisposable
         _connect = connect;
         _logger = logger;
         _session = session;
-        _thread = new Thread(Run) { IsBackground = true, Name = $"Filter {filter.Name}" };
+        _thread = new Thread(Run) { IsBackground = true, Name = $"Filter {Name}" };
     }
 
-    public string Name => _filter.Name;
+    /// <summary>The filter's name, with the lane number (users #2) when the filter has more than one worker.</summary>
+    public string Name { get; }
 
     public IDirectoryChangeHandler Handler => _handler;
 
@@ -153,9 +156,15 @@ internal sealed class FilterWorker : IDisposable
         if (_spool is null)
             return 0;
         var pending = _spool.Load();
-        foreach (var e in pending)
-            _queue.TryAdd(e);
+        RestorePending(pending);
         return pending.Count;
+    }
+
+    /// <summary>Queues events already loaded from the spool (by <see cref="FilterGroup"/>, which shares it between lanes).</summary>
+    internal void RestorePending(IEnumerable<PendingEvent> events)
+    {
+        foreach (var e in events)
+            _queue.TryAdd(e);
     }
 
     public int Pending => _queue.Count;
@@ -199,7 +208,7 @@ internal sealed class FilterWorker : IDisposable
         catch (Exception ex)
         {
             Fault = ex;
-            _logger.LogError(ex, "[{Filter}] Worker failed; ending the session", _filter.Name);
+            _logger.LogError(ex, "[{Filter}] Worker failed; ending the session", Name);
             // Only events on disk are counted (and can be dropped); a failed reconnect says nothing about the event.
             if (current is { Sequence: > 0 } && _spool is not null && !_reconnectFailed && CountsAgainstEvent(ex)
                 && _spool.RecordFailure(current) >= MaxAttempts)
@@ -347,7 +356,7 @@ internal sealed class FilterWorker : IDisposable
 
     private async Task ReconnectAsync(string reason, CancellationToken ct)
     {
-        _logger.LogInformation("[{Filter}] Reader connection lost ({Reason}); reconnecting", _filter.Name, reason);
+        _logger.LogInformation("[{Filter}] Reader connection lost ({Reason}); reconnecting", Name, reason);
         try { _reader?.Dispose(); } catch { /* already broken */ }
         _reader = null;
         LdapConnection reader;

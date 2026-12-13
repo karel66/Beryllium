@@ -179,6 +179,16 @@ public sealed class MonitoredSearch
     /// </summary>
     public string? Url { get; set; }
 
+    /// <summary>Most worker threads a filter may have (<see cref="Workers"/>).</summary>
+    public const int MaxWorkers = 32;
+
+    /// <summary>
+    /// Worker threads (lanes) for this filter, 1 to <see cref="MaxWorkers"/>. Each event goes to the lane chosen by its
+    /// entry's DN, so changes to one entry are still handled one at a time and in order, while different entries are
+    /// handled in parallel. Each lane opens its own LDAP connection for the filter check. Default 1: strict event order.
+    /// </summary>
+    public int Workers { get; set; } = 1;
+
     /// <summary>The DN of the filter's account (<see cref="Account"/>), or null.</summary>
     public string? ServiceAccountDn => string.IsNullOrWhiteSpace(Account) ? null : Account.Trim();
 
@@ -192,6 +202,8 @@ public sealed class MonitoredSearch
             yield return $"{at}:Account (filter \"{Name}\"): \"{ServiceAccountDn}\" is not an LDAP DN (cn=name,ou=unit,o=org).";
         if (UrlProblem(Url) is { } why)
             yield return $"{at}:Url (filter \"{Name}\"): {why}";
+        if (Workers is < 1 or > MaxWorkers)
+            yield return $"{at}:Workers (filter \"{Name}\"): {Workers} is not between 1 and {MaxWorkers}.";
     }
 
     /// <summary>Why <paramref name="url"/> cannot be posted to, or null when it can.</summary>

@@ -297,7 +297,7 @@ public class RestHandlerTests
         Assert.False(Assert.IsType<SocketsHttpHandler>(builder.PrimaryHandler).AllowAutoRedirect);
 
         var hostOptions = provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<Microsoft.Extensions.Hosting.HostOptions>>().Value;
-        Assert.Equal(TimeSpan.FromSeconds(45), hostOptions.ShutdownTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(25), hostOptions.ShutdownTimeout);
     }
 
     private sealed record Sent(HttpMethod Method, string Uri, string? ContentType, string? DeliveryId, string? Authorization, string Body);

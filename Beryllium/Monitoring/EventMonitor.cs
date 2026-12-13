@@ -13,9 +13,10 @@ namespace Beryllium.Monitoring;
 ///
 /// One event stream serves all filters. The reader maps each event to a change once
 /// (<see cref="EventClassifier"/>) and posts it to the <see cref="FilterWorker"/> of every filter whose base DN,
-/// scope, attributes and change types match. Each filter has its own worker thread and handler class
-/// (&lt;Name&gt;Handler), so filters are processed in parallel and a slow one does not hold up the others.
-/// Within a filter, changes are handled one at a time in event order; across filters there is no ordering.
+/// scope, attributes and change types match. Each filter has its own worker threads (<see cref="FilterGroup"/>,
+/// one by default) and handler, so filters are processed in parallel and a slow one does not hold up the others.
+/// Within a filter, changes to one entry are handled one at a time in event order (with one worker, all changes
+/// are); across filters there is no ordering.
 ///
 /// With <see cref="BerylliumOptions.PersistPendingEvents"/>, every event a filter takes is saved to disk
 /// (<see cref="EventSpool"/>) until its handler has run, so events that were queued when the service stopped or the
@@ -194,8 +195,9 @@ public sealed class EventMonitor
 
         var channel = Channel.CreateUnbounded<EdirEvent>(new UnboundedChannelOptions { SingleReader = true });
         using var readerStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        using var workerStop = new CancellationTokenSource();
-        var workers = new List<FilterWorker>();
+        using var workerStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var workers = new List<FilterWorker>(); // every lane of every filter
+        var groups = new List<FilterGroup>();
         IAsyncDisposable? stream = null;
         bool listening = false;
         try
@@ -205,15 +207,24 @@ public sealed class EventMonitor
 
             foreach (var (filter, handler, spool) in handlers)
             {
-                // Each worker gets its own connection for the filter check, so filters never wait on each other.
-                var reader = await ConnectReader(ct);
-                var worker = new FilterWorker(filter, handler, reader,
-                    reader is null ? null : async token => (await ConnectReader(token))!,
-                    _logger, workerStop, TimeSpan.FromSeconds(Math.Max(10, _options.ConnectTimeoutSeconds)), spool,
-                    onFault: () => { try { readerStop.Cancel(); } catch (ObjectDisposedException) { } });
-                workers.Add(worker);
+                int laneCount = Math.Clamp(filter.Workers, 1, MonitoredSearch.MaxWorkers);
+                var lanes = new List<FilterWorker>(laneCount);
+                for (int lane = 0; lane < laneCount; lane++)
+                {
+                    // Each worker gets its own connection for the filter check, so workers never wait on each other.
+                    var reader = await ConnectReader(ct);
+                    var worker = new FilterWorker(filter, handler, reader,
+                        reader is null ? null : async token => (await ConnectReader(token))!,
+                        _logger, workerStop, TimeSpan.FromSeconds(Math.Max(10, _options.ConnectTimeoutSeconds)), spool,
+                        onFault: () => { try { readerStop.Cancel(); } catch (ObjectDisposedException) { } },
+                        lane, laneCount);
+                    workers.Add(worker);
+                    lanes.Add(worker);
+                }
+                var group = new FilterGroup(filter.Name, lanes, spool);
+                groups.Add(group);
                 // Events left by the last session or run go first; the stream is not read until all workers exist.
-                int restored = worker.RestorePending();
+                int restored = group.RestorePending();
                 if (restored > 0)
                     _logger.LogInformation("[{Filter}] Replaying {Count} events not handled before", filter.Name, restored);
             }
@@ -231,7 +242,7 @@ public sealed class EventMonitor
             try
             {
                 await foreach (var e in channel.Reader.ReadAllAsync(readerStop.Token))
-                    Dispatch(e, workers);
+                    Dispatch(e, groups);
                 _logger.LogInformation("Event stream closed; re-establishing");
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested && workers.Any(w => w.Fault is not null))
@@ -249,7 +260,7 @@ public sealed class EventMonitor
             {
                 // Save and queue any events the stream had already read before closing.
                 while (channel.Reader.TryRead(out var e))
-                    Dispatch(e, workers);
+                    Dispatch(e, groups);
             }
             StopWorkers(workers, workerStop);
         }
@@ -259,32 +270,49 @@ public sealed class EventMonitor
     }
 
     /// <summary>
-    /// Lets the workers finish what is queued, then disposes them. A worker that does not stop in time is cancelled;
-    /// one that still runs after that (a handler ignoring cancellation) is kept, not disposed under its thread, and
-    /// the next session waits for it, so a filter's handler is never called by two threads at once.
+    /// Lets the workers finish what is queued when a session ends, or cancels them at once when the service stops,
+    /// then disposes them. One that still runs after cancellation (a handler ignoring its token) is kept, not disposed
+    /// under its thread, and the next session waits for it, so a filter's handler is never called by two threads at once.
     /// </summary>
-    private void StopWorkers(List<FilterWorker> workers, CancellationTokenSource session)
+    private void StopWorkers(List<FilterWorker> workers, CancellationTokenSource workerStop)
     {
         foreach (var worker in workers)
-            worker.Complete(); // on a normal end, workers finish what is queued
+            worker.Complete(); // on a session end, workers finish what is queued; on service stop, workerStop is already cancelled
 
-        // One deadline for all workers, so slow filters do not add up their timeouts.
-        var deadline = DateTimeOffset.UtcNow + StopTimeout;
-        var late = new List<FilterWorker>();
-        foreach (var worker in workers)
+        using var abortOnStop = workerStop.Token.Register(() =>
         {
-            if (worker.Join(Remaining(deadline)))
-                continue;
-            _logger.LogWarning("[{Filter}] Worker did not stop within {TimeoutSeconds} s ({Pending} events queued{Kept}); cancelling it",
-                worker.Name, StopTimeout.TotalSeconds, worker.Pending, _options.PersistPendingEvents ? ", kept for the next session" : "");
-            late.Add(worker);
+            foreach (var worker in workers)
+                worker.Abort(); // unblocks a filter check stuck on a dead connection
+        });
+
+        var late = new List<FilterWorker>();
+        if (workerStop.IsCancellationRequested)
+        {
+            if (!_options.PersistPendingEvents)
+                foreach (var worker in workers.Where(w => w.Pending > 0))
+                    _logger.LogWarning("[{Filter}] Service stopping: {Pending} queued events are dropped (PersistPendingEvents is off)",
+                        worker.Name, worker.Pending);
+            late.AddRange(workers.Where(w => !w.Join(TimeSpan.Zero)));
+        }
+        else
+        {
+            // One deadline for all workers, so slow filters do not add up their timeouts.
+            // A service stop during the wait ends it at once; the cancelled workers then get CancelTimeout below.
+            var deadline = DateTimeOffset.UtcNow + StopTimeout;
+            foreach (var worker in workers)
+            {
+                if (JoinUnlessCancelled(worker, deadline, workerStop.Token))
+                    continue;
+                if (!workerStop.IsCancellationRequested)
+                    _logger.LogWarning("[{Filter}] Worker did not stop within {TimeoutSeconds} s ({Pending} events queued{Kept}); cancelling it",
+                        worker.Name, StopTimeout.TotalSeconds, worker.Pending, _options.PersistPendingEvents ? ", kept for the next session" : "");
+                late.Add(worker);
+            }
         }
 
         if (late.Count > 0)
         {
-            try { session.Cancel(); } catch (ObjectDisposedException) { }
-            foreach (var worker in late)
-                worker.Abort(); // unblocks a filter check stuck on a dead connection
+            try { workerStop.Cancel(); } catch (ObjectDisposedException) { }
             var cancelDeadline = DateTimeOffset.UtcNow + CancelTimeout;
             foreach (var worker in late)
             {
@@ -299,6 +327,19 @@ public sealed class EventMonitor
         foreach (var worker in workers)
             if (!_stuck.Contains(worker))
                 worker.Dispose();
+    }
+
+    /// <summary>Joins the worker until the deadline, checking every 100 ms whether the service is stopping.</summary>
+    private static bool JoinUnlessCancelled(FilterWorker worker, DateTimeOffset deadline, CancellationToken stop)
+    {
+        while (true)
+        {
+            var left = Remaining(deadline);
+            if (worker.Join(left < TimeSpan.FromMilliseconds(100) ? left : TimeSpan.FromMilliseconds(100)))
+                return true;
+            if (stop.IsCancellationRequested || Remaining(deadline) == TimeSpan.Zero)
+                return false;
+        }
     }
 
     private static TimeSpan Remaining(DateTimeOffset deadline)
@@ -327,7 +368,7 @@ public sealed class EventMonitor
     }
 
     /// <summary>Runs on the event reader: map the event once, hand it to every filter it concerns.</summary>
-    private void Dispatch(EdirEvent e, List<FilterWorker> workers)
+    private void Dispatch(EdirEvent e, List<FilterGroup> groups)
     {
         _logger.LogDebug("Event {Type} {Entry} attr={Attribute} newDn={NewDn} class={Class} by {Perpetrator}",
             e.TypeName, e.Entry, e.Attribute, e.NewDn, e.ClassId, e.Perpetrator);
@@ -342,16 +383,16 @@ public sealed class EventMonitor
         if (change is null || change.Attribute is not null && _ignored.Contains(change.Attribute.Attribute))
             return;
 
-        foreach (var worker in workers)
+        foreach (var group in groups)
         {
-            if (!worker.Accepts(change))
+            if (!group.Accepts(change))
                 continue;
-            if (worker.IsOwnChange(e.Perpetrator))
+            if (group.IsOwnChange(e.Perpetrator))
             {
-                _logger.LogDebug("[{Filter}] {Type} on {Dn} skipped: made by the filter's own service account", worker.Name, e.TypeName, change.Dn);
+                _logger.LogDebug("[{Filter}] {Type} on {Dn} skipped: made by the filter's own service account", group.Name, e.TypeName, change.Dn);
                 continue;
             }
-            worker.Post(e, change);
+            group.Post(e, change);
         }
     }
 }

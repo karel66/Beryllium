@@ -93,8 +93,8 @@ public sealed class Startup(IConfiguration configuration, IHostEnvironment envir
         services.AddSingleton<EventMonitor>();
         services.AddSingleton<IFilterHandlerFactory, FilterHandlerFactory>(); // every filter -> RestHandler
 
-        // StopWorkers waits up to 30 s for queued events and 10 s after cancellation; outlive the default 30 s host limit.
-        services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(45));
+        // A stop waits up to 5 s for the event stream to close and 10 s for cancelled workers; keep a margin over that.
+        services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(25));
 
         services.AddHostedService<Worker>();
     }
