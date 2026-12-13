@@ -99,6 +99,13 @@ public sealed class BerylliumOptions
     /// </summary>
     public string PendingEventsDirectory { get; set; } = "";
 
+    /// <summary>
+    /// Threads that check events against the filters' LDAP filters as they arrive, shared by all filters, 1 to
+    /// <see cref="MonitoredSearch.MaxWorkers"/>. Each has one LDAP connection. An entry's events always go to the same
+    /// thread, so they are checked in event order. Default 2.
+    /// </summary>
+    public int FilterCheckWorkers { get; set; } = 2;
+
     public string EffectivePendingEventsDirectory => string.IsNullOrWhiteSpace(PendingEventsDirectory)
         ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Beryllium", "PendingEvents")
         : Path.GetFullPath(PendingEventsDirectory, AppContext.BaseDirectory);
@@ -185,7 +192,8 @@ public sealed class MonitoredSearch
     /// <summary>
     /// Worker threads (lanes) for this filter, 1 to <see cref="MaxWorkers"/>. Each event goes to the lane chosen by its
     /// entry's DN, so changes to one entry are still handled one at a time and in order, while different entries are
-    /// handled in parallel. Each lane opens its own LDAP connection for the filter check. Default 1: strict event order.
+    /// handled in parallel. Workers only deliver changes; they hold no LDAP connection (the filter is checked earlier,
+    /// see <see cref="BerylliumOptions.FilterCheckWorkers"/>). Default 1: strict event order.
     /// </summary>
     public int Workers { get; set; } = 1;
 
@@ -234,6 +242,9 @@ public sealed class SettingsValidator : Microsoft.Extensions.Options.IValidateOp
         var problems = (options.Credentials?.Problems($"{BerylliumOptions.SectionName}:Credentials", "monitor account") ?? [])
             .Concat(options.Filters.SelectMany((f, i) => f.Problems(i)))
             .Concat(Http.Totp.SeedProblem(options.Rest.Seed) is { } seed ? [$"{BerylliumOptions.SectionName}:Rest:Seed: {seed}"] : [])
+            .Concat(options.FilterCheckWorkers is < 1 or > MonitoredSearch.MaxWorkers
+                ? [$"{BerylliumOptions.SectionName}:FilterCheckWorkers: {options.FilterCheckWorkers} is not between 1 and {MonitoredSearch.MaxWorkers}."]
+                : [])
             .ToList();
         return problems.Count == 0
             ? Microsoft.Extensions.Options.ValidateOptionsResult.Success

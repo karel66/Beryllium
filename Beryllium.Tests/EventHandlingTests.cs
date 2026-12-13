@@ -125,7 +125,7 @@ public class EntryLevelErrorTests
     [InlineData(LdapException.Referral)]
     [InlineData(LdapException.UnwillingToPerform)]
     public void Per_entry_errors_fall_back_to_scope(int code) =>
-        Assert.Contains(code, FilterWorker.EntryLevelErrors);
+        Assert.Contains(code, FilterChecker.EntryLevelErrors);
 
     [Theory]
     [InlineData(LdapException.ServerDown)]
@@ -134,7 +134,7 @@ public class EntryLevelErrorTests
     [InlineData(LdapException.Busy)]
     [InlineData(LdapException.Unavailable)]
     public void Connection_errors_still_end_the_session(int code) =>
-        Assert.DoesNotContain(code, FilterWorker.EntryLevelErrors);
+        Assert.DoesNotContain(code, FilterChecker.EntryLevelErrors);
 }
 
 public class FilterWorkerTests
@@ -152,21 +152,21 @@ public class FilterWorkerTests
     [InlineData(DirectoryChangeType.ModDn, true)]
     [InlineData(DirectoryChangeType.PasswordChange, true)]
     public void Value_events_on_a_gone_entry_are_skipped(DirectoryChangeType type, bool reported) =>
-        Assert.Equal(reported, FilterWorker.ShouldReport(Change(type), FilterCheck.Gone));
+        Assert.Equal(reported, FilterChecker.ShouldReport(Change(type), FilterCheck.Gone));
 
     [Fact]
     public void Filter_results_decide_the_rest()
     {
-        Assert.True(FilterWorker.ShouldReport(Change(DirectoryChangeType.Modify), FilterCheck.Match));
-        Assert.True(FilterWorker.ShouldReport(Change(DirectoryChangeType.Modify), FilterCheck.Unreadable));
-        Assert.False(FilterWorker.ShouldReport(Change(DirectoryChangeType.Add), FilterCheck.NoMatch));
+        Assert.True(FilterChecker.ShouldReport(Change(DirectoryChangeType.Modify), FilterCheck.Match));
+        Assert.True(FilterChecker.ShouldReport(Change(DirectoryChangeType.Modify), FilterCheck.Unreadable));
+        Assert.False(FilterChecker.ShouldReport(Change(DirectoryChangeType.Add), FilterCheck.NoMatch));
     }
 
     [Fact]
     public void A_worker_that_never_started_joins_at_once()
     {
         using var session = new CancellationTokenSource();
-        using var worker = new FilterWorker(AllUsers, new ThrowingHandler(), null, null, NullLogger.Instance, session);
+        using var worker = new FilterWorker(AllUsers, new ThrowingHandler(), NullLogger.Instance, session);
         worker.Complete();
         Assert.True(worker.Join(TimeSpan.Zero));
         Assert.False(worker.IsAlive);
@@ -177,7 +177,7 @@ public class FilterWorkerTests
     {
         using var session = new CancellationTokenSource();
         var handler = new ThrowingHandler();
-        using var worker = new FilterWorker(AllUsers, handler, null, null, NullLogger.Instance, session);
+        using var worker = new FilterWorker(AllUsers, handler, NullLogger.Instance, session);
         var e = new EdirEvent((int)EdirEventType.AddValue, 1, EdirEventDataType.ValueEventData, Entry: "cn=a,ou=users,o=x");
         worker.Start();
         worker.Post(e, Change(DirectoryChangeType.Add)); // handler throws TaskCanceledException

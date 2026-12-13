@@ -29,9 +29,9 @@ public sealed class FilterGroupTests : IDisposable
         new(DirectoryChangeType.Modify, dn, null, new AttributeChange("mail", AttributeChangeKind.Added, [value], []));
 
     private static FilterGroup Group(IDirectoryChangeHandler handler, CancellationTokenSource session, EventSpool? spool = null) =>
-        new(Users.Name,
+        new(Users,
             [.. Enumerable.Range(0, Users.Workers).Select(lane =>
-                new FilterWorker(Users, handler, null, null, NullLogger.Instance, session, spool: spool, lane: lane, lanes: Users.Workers))],
+                new FilterWorker(Users, handler, NullLogger.Instance, session, spool: spool, lane: lane, lanes: Users.Workers))],
             spool);
 
     /// <summary>Entries that land on different lanes, so the test does not depend on what the hash happens to pick.</summary>

@@ -17,7 +17,7 @@ public class LoopbackTests
         new() { Name = "users", BaseDn = "ou=users,o=xiam", Account = dn, Url = url };
 
     private static FilterWorker Worker(MonitoredSearch filter, CancellationTokenSource session) =>
-        new(filter, new NoHandler(), null, null, NullLogger.Instance, session);
+        new(filter, new NoHandler(), NullLogger.Instance, session);
 
     [Theory]
     [InlineData(Account, true)]

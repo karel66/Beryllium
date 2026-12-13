@@ -11,16 +11,19 @@ namespace Beryllium.Monitoring;
 /// Reports eDirectory events as they arrive, one change per event. The only state is the queue of events not
 /// handled yet, kept on disk (see below).
 ///
-/// One event stream serves all filters. The reader maps each event to a change once
-/// (<see cref="EventClassifier"/>) and posts it to the <see cref="FilterWorker"/> of every filter whose base DN,
-/// scope, attributes and change types match. Each filter has its own worker threads (<see cref="FilterGroup"/>,
-/// one by default) and handler, so filters are processed in parallel and a slow one does not hold up the others.
-/// Within a filter, changes to one entry are handled one at a time in event order (with one worker, all changes
-/// are); across filters there is no ordering.
+/// One event stream serves all filters, in two stages. The reader maps each event to a change once
+/// (<see cref="EventClassifier"/>) and, for every filter whose base DN, scope, attributes and change types match,
+/// queues it for the filter check (<see cref="CheckStage"/>): a few threads shared by all filters, each with one LDAP
+/// connection, check the LDAP filter as events arrive. Events that pass go to the filter's delivery workers
+/// (<see cref="FilterGroup"/>, one by default), which call its handler and hold no LDAP connection, so filters are
+/// delivered in parallel and a slow receiver does not hold up the others or make the checks late. Within a filter,
+/// changes to one entry are handled one at a time in event order (with one worker, all changes are); across filters
+/// there is no ordering.
 ///
-/// With <see cref="BerylliumOptions.PersistPendingEvents"/>, every event a filter takes is saved to disk
-/// (<see cref="EventSpool"/>) until its handler has run, so events that were queued when the service stopped or the
-/// session ended are handled by the next worker, before new ones. eDirectory cannot replay events, though: changes
+/// With <see cref="BerylliumOptions.PersistPendingEvents"/>, every event that passes the check is saved to disk
+/// (<see cref="EventSpool"/>) until its handler has run, and events still waiting for the check when a session ends
+/// are saved unchecked, so events that were queued when the service stopped or the session ended are handled by the
+/// next session, before new ones. eDirectory cannot replay events, though: changes
 /// made while no stream is open (service stopped, connection lost) are not reported. Each reconnect logs the gap.
 /// </summary>
 public sealed class EventMonitor
@@ -196,8 +199,10 @@ public sealed class EventMonitor
         var channel = Channel.CreateUnbounded<EdirEvent>(new UnboundedChannelOptions { SingleReader = true });
         using var readerStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var workerStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var checkers = new List<FilterChecker>();
         var workers = new List<FilterWorker>(); // every lane of every filter
         var groups = new List<FilterGroup>();
+        CheckStage? checks = null;
         IAsyncDisposable? stream = null;
         bool listening = false;
         try
@@ -205,31 +210,41 @@ public sealed class EventMonitor
             stream = await StartStream(channel.Writer, ct);
             var streamOpenedAt = DateTimeOffset.UtcNow;
 
+            Action endSession = () => { try { readerStop.Cancel(); } catch (ObjectDisposedException) { } };
+
+            // Filter checks: shared by all filters, one LDAP connection each.
+            int checkerCount = Math.Clamp(_options.FilterCheckWorkers, 1, MonitoredSearch.MaxWorkers);
+            var checkTimeout = TimeSpan.FromSeconds(Math.Max(10, _options.ConnectTimeoutSeconds));
+            for (int lane = 0; lane < checkerCount; lane++)
+            {
+                var reader = await ConnectReader(ct);
+                checkers.Add(new FilterChecker(reader, reader is null ? null : async token => (await ConnectReader(token))!,
+                    _logger, workerStop, checkTimeout, endSession, lane, checkerCount));
+            }
+            checks = new CheckStage(checkers);
+
+            // Delivery: each filter's own workers, no LDAP connection.
             foreach (var (filter, handler, spool) in handlers)
             {
                 int laneCount = Math.Clamp(filter.Workers, 1, MonitoredSearch.MaxWorkers);
                 var lanes = new List<FilterWorker>(laneCount);
                 for (int lane = 0; lane < laneCount; lane++)
                 {
-                    // Each worker gets its own connection for the filter check, so workers never wait on each other.
-                    var reader = await ConnectReader(ct);
-                    var worker = new FilterWorker(filter, handler, reader,
-                        reader is null ? null : async token => (await ConnectReader(token))!,
-                        _logger, workerStop, TimeSpan.FromSeconds(Math.Max(10, _options.ConnectTimeoutSeconds)), spool,
-                        onFault: () => { try { readerStop.Cancel(); } catch (ObjectDisposedException) { } },
-                        lane, laneCount);
+                    var worker = new FilterWorker(filter, handler, _logger, workerStop, spool, endSession, lane, laneCount);
                     workers.Add(worker);
                     lanes.Add(worker);
                 }
-                var group = new FilterGroup(filter.Name, lanes, spool);
+                var group = new FilterGroup(filter, lanes, spool, _logger);
                 groups.Add(group);
                 // Events left by the last session or run go first; the stream is not read until all workers exist.
-                int restored = group.RestorePending();
+                int restored = group.RestorePending(checks);
                 if (restored > 0)
                     _logger.LogInformation("[{Filter}] Replaying {Count} events not handled before", filter.Name, restored);
             }
             foreach (var worker in workers)
                 worker.Start();
+            foreach (var checker in checkers)
+                checker.Start();
 
             listening = true;
             if (_gapStart is { } gapStart)
@@ -242,10 +257,10 @@ public sealed class EventMonitor
             try
             {
                 await foreach (var e in channel.Reader.ReadAllAsync(readerStop.Token))
-                    Dispatch(e, groups);
+                    Dispatch(e, groups, checks);
                 _logger.LogInformation("Event stream closed; re-establishing");
             }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested && workers.Any(w => w.Fault is not null))
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested && Faults(checkers, workers).Any())
             {
                 // a worker failed and ended the session; its error is rethrown below
             }
@@ -256,86 +271,134 @@ public sealed class EventMonitor
                 _gapStart = DateTimeOffset.UtcNow;
             if (stream is not null)
                 await stream.DisposeAsync();
-            if (listening)
+            if (listening && checks is not null)
             {
-                // Save and queue any events the stream had already read before closing.
+                // Queue any events the stream had already read before closing (saved unchecked if not checked in time).
                 while (channel.Reader.TryRead(out var e))
-                    Dispatch(e, groups);
+                    Dispatch(e, groups, checks);
             }
-            StopWorkers(workers, workerStop);
+            StopWorkers(checkers, workers, workerStop);
         }
 
-        if (workers.FirstOrDefault(w => w.Fault is not null)?.Fault is { } fault)
+        if (Faults(checkers, workers).FirstOrDefault() is { } fault)
             ExceptionDispatchInfo.Throw(fault);
     }
 
-    /// <summary>
-    /// Lets the workers finish what is queued when a session ends, or cancels them at once when the service stops,
-    /// then disposes them. One that still runs after cancellation (a handler ignoring its token) is kept, not disposed
-    /// under its thread, and the next session waits for it, so a filter's handler is never called by two threads at once.
-    /// </summary>
-    private void StopWorkers(List<FilterWorker> workers, CancellationTokenSource workerStop)
-    {
-        foreach (var worker in workers)
-            worker.Complete(); // on a session end, workers finish what is queued; on service stop, workerStop is already cancelled
+    private static IEnumerable<Exception> Faults(List<FilterChecker> checkers, List<FilterWorker> workers) =>
+        checkers.Select(c => c.Fault).Concat(workers.Select(w => w.Fault)).OfType<Exception>();
 
+    /// <summary>
+    /// Ends a session's two stages in order: the filter checks first (what passes still goes to the delivery workers),
+    /// then the delivery workers. When a session ends on its own, both finish what is queued within one
+    /// <see cref="StopTimeout"/>; when the service stops (also during that wait), they are cancelled at once. Events
+    /// not checked by then are saved unchecked for the next session. A worker that still runs after cancellation (a
+    /// handler ignoring its token) is kept, not disposed under its thread, and the next session waits for it, so a
+    /// filter's handler is never called by two threads at once.
+    /// </summary>
+    private void StopWorkers(List<FilterChecker> checkers, List<FilterWorker> workers, CancellationTokenSource workerStop)
+    {
         using var abortOnStop = workerStop.Token.Register(() =>
         {
-            foreach (var worker in workers)
-                worker.Abort(); // unblocks a filter check stuck on a dead connection
+            foreach (var checker in checkers)
+                checker.Abort(); // unblocks a filter check stuck on a dead connection
         });
 
-        var late = new List<FilterWorker>();
-        if (workerStop.IsCancellationRequested)
+        // One deadline for both stages and all threads, so slow filters do not add up their timeouts.
+        var deadline = DateTimeOffset.UtcNow + StopTimeout;
+
+        foreach (var checker in checkers)
+            checker.Complete();
+        var stillChecking = Drain(checkers.Select(c => new StageThread($"Filter check {c.Name}", c.Pending, c.Join)).ToList(),
+            deadline, workerStop, "{Name} still running {TimeoutSeconds} s after cancellation; the events it had queued are lost");
+        foreach (var checker in checkers)
         {
-            if (!_options.PersistPendingEvents)
-                foreach (var worker in workers.Where(w => w.Pending > 0))
-                    _logger.LogWarning("[{Filter}] Service stopping: {Pending} queued events are dropped (PersistPendingEvents is off)",
-                        worker.Name, worker.Pending);
-            late.AddRange(workers.Where(w => !w.Join(TimeSpan.Zero)));
-        }
-        else
-        {
-            // One deadline for all workers, so slow filters do not add up their timeouts.
-            // A service stop during the wait ends it at once; the cancelled workers then get CancelTimeout below.
-            var deadline = DateTimeOffset.UtcNow + StopTimeout;
-            foreach (var worker in workers)
-            {
-                if (JoinUnlessCancelled(worker, deadline, workerStop.Token))
-                    continue;
-                if (!workerStop.IsCancellationRequested)
-                    _logger.LogWarning("[{Filter}] Worker did not stop within {TimeoutSeconds} s ({Pending} events queued{Kept}); cancelling it",
-                        worker.Name, StopTimeout.TotalSeconds, worker.Pending, _options.PersistPendingEvents ? ", kept for the next session" : "");
-                late.Add(worker);
-            }
+            if (stillChecking.Contains($"Filter check {checker.Name}"))
+                continue;
+            KeepUnchecked(checker.TakeLeftovers());
+            checker.Dispose();
         }
 
-        if (late.Count > 0)
-        {
-            try { workerStop.Cancel(); } catch (ObjectDisposedException) { }
-            var cancelDeadline = DateTimeOffset.UtcNow + CancelTimeout;
-            foreach (var worker in late)
-            {
-                if (worker.Join(Remaining(cancelDeadline)))
-                    continue;
-                _logger.LogError("[{Filter}] Worker still running {TimeoutSeconds} s after cancellation; its handler ignores the cancellation token. " +
-                                 "Monitoring resumes when it returns.", worker.Name, CancelTimeout.TotalSeconds);
-                _stuck.Add(worker);
-            }
-        }
-
+        // On a session end, workers finish what is queued; on service stop, workerStop is already cancelled.
         foreach (var worker in workers)
-            if (!_stuck.Contains(worker))
+            worker.Complete();
+        if (workerStop.IsCancellationRequested && !_options.PersistPendingEvents)
+            foreach (var worker in workers.Where(w => w.Pending > 0))
+                _logger.LogWarning("[{Filter}] Service stopping: {Pending} queued events are dropped (PersistPendingEvents is off)",
+                    worker.Name, worker.Pending);
+        var stillRunning = Drain(workers.Select(w => new StageThread($"[{w.Name}] Worker", w.Pending, w.Join)).ToList(),
+            deadline, workerStop, "{Name} still running {TimeoutSeconds} s after cancellation; its handler ignores the cancellation token. " +
+                                  "Monitoring resumes when it returns.");
+        foreach (var worker in workers)
+        {
+            if (stillRunning.Contains($"[{worker.Name}] Worker"))
+                _stuck.Add(worker);
+            else
                 worker.Dispose();
+        }
     }
 
-    /// <summary>Joins the worker until the deadline, checking every 100 ms whether the service is stopping.</summary>
-    private static bool JoinUnlessCancelled(FilterWorker worker, DateTimeOffset deadline, CancellationToken stop)
+    private sealed record StageThread(string Name, int Pending, Func<TimeSpan, bool> Join);
+
+    /// <summary>
+    /// Waits for threads until the deadline (not at all once <paramref name="stop"/> is cancelled), then cancels the
+    /// late ones and waits <see cref="CancelTimeout"/> more. Returns the names of those still running.
+    /// </summary>
+    private HashSet<string> Drain(List<StageThread> threads, DateTimeOffset deadline, CancellationTokenSource stop,
+        string stillRunningMessage)
+    {
+        var late = new List<StageThread>();
+        foreach (var thread in threads)
+        {
+            // A service stop during the wait ends it at once; the cancelled threads then get CancelTimeout below.
+            if (stop.IsCancellationRequested ? thread.Join(TimeSpan.Zero) : JoinUnlessCancelled(thread.Join, deadline, stop.Token))
+                continue;
+            if (!stop.IsCancellationRequested)
+                _logger.LogWarning("{Name} did not stop within {TimeoutSeconds} s ({Pending} events queued{Kept}); cancelling it",
+                    thread.Name, StopTimeout.TotalSeconds, thread.Pending, _options.PersistPendingEvents ? ", kept for the next session" : "");
+            late.Add(thread);
+        }
+
+        var still = new HashSet<string>();
+        if (late.Count == 0)
+            return still;
+        try { stop.Cancel(); } catch (ObjectDisposedException) { }
+        var cancelDeadline = DateTimeOffset.UtcNow + CancelTimeout;
+        foreach (var thread in late)
+        {
+            if (thread.Join(Remaining(cancelDeadline)))
+                continue;
+            _logger.LogError(stillRunningMessage, thread.Name, CancelTimeout.TotalSeconds);
+            still.Add(thread.Name);
+        }
+        return still;
+    }
+
+    /// <summary>
+    /// Events a filter check did not get to: saved unchecked, so the next session checks them (or dropped, with a
+    /// warning, when events are not persisted).
+    /// </summary>
+    private void KeepUnchecked(List<CheckItem> left)
+    {
+        foreach (var group in left.GroupBy(i => i.Group))
+        {
+            if (!_options.PersistPendingEvents)
+            {
+                _logger.LogWarning("[{Filter}] {Count} events not checked yet are dropped (PersistPendingEvents is off)",
+                    group.Key.Name, group.Count());
+                continue;
+            }
+            int saved = group.Count(i => group.Key.SaveUnchecked(i.Event).Sequence > 0);
+            _logger.LogInformation("[{Filter}] {Count} events not checked yet are kept for the next session", group.Key.Name, saved);
+        }
+    }
+
+    /// <summary>Joins a thread until the deadline, checking every 100 ms whether the service is stopping.</summary>
+    private static bool JoinUnlessCancelled(Func<TimeSpan, bool> join, DateTimeOffset deadline, CancellationToken stop)
     {
         while (true)
         {
             var left = Remaining(deadline);
-            if (worker.Join(left < TimeSpan.FromMilliseconds(100) ? left : TimeSpan.FromMilliseconds(100)))
+            if (join(left < TimeSpan.FromMilliseconds(100) ? left : TimeSpan.FromMilliseconds(100)))
                 return true;
             if (stop.IsCancellationRequested || Remaining(deadline) == TimeSpan.Zero)
                 return false;
@@ -368,7 +431,7 @@ public sealed class EventMonitor
     }
 
     /// <summary>Runs on the event reader: map the event once, hand it to every filter it concerns.</summary>
-    private void Dispatch(EdirEvent e, List<FilterGroup> groups)
+    private void Dispatch(EdirEvent e, List<FilterGroup> groups, CheckStage checks)
     {
         _logger.LogDebug("Event {Type} {Entry} attr={Attribute} newDn={NewDn} class={Class} by {Perpetrator}",
             e.TypeName, e.Entry, e.Attribute, e.NewDn, e.ClassId, e.Perpetrator);
@@ -392,7 +455,7 @@ public sealed class EventMonitor
                 _logger.LogDebug("[{Filter}] {Type} on {Dn} skipped: made by the filter's own service account", group.Name, e.TypeName, change.Dn);
                 continue;
             }
-            group.Post(e, change);
+            checks.Post(group, PendingEvent.From(e, change, DateTimeOffset.UtcNow));
         }
     }
 }

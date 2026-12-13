@@ -29,6 +29,12 @@ internal sealed record PendingEvent(
     /// </summary>
     public Guid DeliveryId { get; init; }
 
+    /// <summary>
+    /// The filter check passed: the event only waits for delivery. False for an event saved before it was checked (the
+    /// service stopped first, or a file written by a version that saved events on arrival); it is checked when read back.
+    /// </summary>
+    public bool Checked { get; init; }
+
     /// <summary>Position in the filter's spool (its file name); 0 when the event is not on disk.</summary>
     [JsonIgnore]
     public long Sequence { get; init; }
@@ -143,6 +149,20 @@ internal sealed class EventSpool : IDisposable
         }
         File.Move(tmp, file);
         return e with { Sequence = sequence };
+    }
+
+    /// <summary>Rewrites an event already on disk (keeping its place in the order). Throws on an I/O error.</summary>
+    public PendingEvent Update(PendingEvent e)
+    {
+        string file = FileOf(e.Sequence);
+        string tmp = file + TempExtension;
+        using (var stream = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            JsonSerializer.Serialize(stream, e, Json);
+            stream.Flush(flushToDisk: true);
+        }
+        File.Move(tmp, file, overwrite: true);
+        return e;
     }
 
     /// <summary>Forgets an event the handler is done with. An error is logged: the event would be handled again.</summary>

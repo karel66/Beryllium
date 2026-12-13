@@ -126,7 +126,7 @@ public sealed class EventSpoolTests : IDisposable
         var spool = Spool();
         var handler = new RecordingHandler();
         using var session = new CancellationTokenSource();
-        using var worker = new FilterWorker(AllUsers, handler, null, null, NullLogger.Instance, session, spool: spool);
+        using var worker = new FilterWorker(AllUsers, handler, NullLogger.Instance, session, spool: spool);
         worker.Start();
         worker.Post(ValueEvent("a@x"), Mail("a@x"));
         worker.Post(ValueEvent("b@x"), Mail("b@x"));
@@ -144,7 +144,7 @@ public sealed class EventSpoolTests : IDisposable
         var spool = Spool();
         var blocking = new BlockingHandler();
         using (var session = new CancellationTokenSource())
-        using (var worker = new FilterWorker(AllUsers, blocking, null, null, NullLogger.Instance, session, spool: spool))
+        using (var worker = new FilterWorker(AllUsers, blocking, NullLogger.Instance, session, spool: spool))
         {
             worker.Start();
             worker.Post(ValueEvent("a@x"), Mail("a@x")); // the handler is inside this one when the session ends
@@ -158,7 +158,7 @@ public sealed class EventSpoolTests : IDisposable
 
         var handler = new RecordingHandler();
         using var next = new CancellationTokenSource();
-        using var nextWorker = new FilterWorker(AllUsers, handler, null, null, NullLogger.Instance, next, spool: spool);
+        using var nextWorker = new FilterWorker(AllUsers, handler, NullLogger.Instance, next, spool: spool);
         Assert.Equal(2, nextWorker.RestorePending());
         nextWorker.Start();
         nextWorker.Post(ValueEvent("c@x"), Mail("c@x"));

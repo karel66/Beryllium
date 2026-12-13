@@ -81,14 +81,14 @@ public sealed class MonitorStartupTests : IDisposable
     [InlineData(LdapException.ProtocolError, true)]
     [InlineData(LdapException.DecodingError, true)]
     public void Only_failures_that_are_not_about_the_server_count_against_an_event(int code, bool counts) =>
-        Assert.Equal(counts, FilterWorker.CountsAgainstEvent(new LdapException("x", code, null)));
+        Assert.Equal(counts, FilterChecker.CountsAgainstEvent(new LdapException("x", code, null)));
 
     [Fact]
     public void Other_exceptions_count_against_the_event_but_IO_errors_do_not()
     {
-        Assert.True(FilterWorker.CountsAgainstEvent(new InvalidOperationException()));
-        Assert.False(FilterWorker.CountsAgainstEvent(new IOException()));
-        Assert.False(FilterWorker.CountsAgainstEvent(new System.Net.Sockets.SocketException()));
+        Assert.True(FilterChecker.CountsAgainstEvent(new InvalidOperationException()));
+        Assert.False(FilterChecker.CountsAgainstEvent(new IOException()));
+        Assert.False(FilterChecker.CountsAgainstEvent(new System.Net.Sockets.SocketException()));
     }
 
     [Fact]
@@ -219,7 +219,7 @@ public sealed class MonitorStartupTests : IDisposable
 
         try
         {
-            var run = Task.Run(() => monitor.RunAsync(stop.Token)); // the drain blocks the calling thread
+            var run = Task.Run(() => monitor.RunAsync(stop.Token), TestContext.Current.CancellationToken); // the drain blocks the calling thread
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
             await Task.Delay(300, TestContext.Current.CancellationToken); // the drain is now waiting on the handler
 
