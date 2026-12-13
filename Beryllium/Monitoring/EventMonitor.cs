@@ -91,11 +91,14 @@ public sealed class EventMonitor
         var maxDelay = TimeSpan.FromSeconds(_options.MaxReconnectDelaySeconds);
         var delay = initialDelay;
 
+        SpoolStore? store = null;
         Dictionary<string, EventSpool>? spools = null;
         var handlers = new List<(MonitoredSearch Filter, IDirectoryChangeHandler Handler, EventSpool? Spool)>();
         try
         {
-            spools = OpenSpools();
+            store = OpenStore();
+            spools = store is null ? null
+                : _options.Filters.ToDictionary(f => f.Name, f => store.For(f.Name), StringComparer.Ordinal);
 
             // One handler per filter for the lifetime of the monitor (it survives reconnects). Added one by one, so the
             // finally below disposes those already made if a later one fails.
@@ -147,49 +150,46 @@ public sealed class EventMonitor
                 if (handler is IAsyncDisposable asyncDisposable) await asyncDisposable.DisposeAsync();
                 else (handler as IDisposable)?.Dispose();
             }
-            foreach (var spool in spools?.Values ?? Enumerable.Empty<EventSpool>())
-                spool.Dispose(); // releases the folder lock; a stuck worker can still delete its event file
+            store?.Dispose(); // commits what is queued and releases the folder lock; later removes by a stuck worker are lost (the event is handled again)
             _logger.LogInformation("eDirectory event monitoring stopped");
         }
     }
 
-    /// <summary>One spool per filter, or null when events are not persisted. Warns about folders of filters no longer configured.</summary>
-    private Dictionary<string, EventSpool>? OpenSpools()
+    /// <summary>
+    /// The pending-events database, or null when events are not persisted. Warns about events of filters no longer
+    /// configured, and about event files left by earlier versions (one folder per filter), which are not handled.
+    /// </summary>
+    private SpoolStore? OpenStore()
     {
         if (!_options.PersistPendingEvents)
             return null;
 
-        string root = _options.EffectivePendingEventsDirectory;
-        var shared = _options.Filters.GroupBy(f => EventSpool.FolderName(f.Name), StringComparer.OrdinalIgnoreCase)
-            .FirstOrDefault(g => g.Count() > 1);
+        var shared = _options.Filters.GroupBy(f => f.Name, StringComparer.Ordinal).FirstOrDefault(g => g.Count() > 1);
         if (shared is not null)
-            throw new InvalidOperationException(
-                $"Filters {string.Join(", ", shared.Select(f => $"\"{f.Name}\""))} would share the pending-events folder {shared.Key}; rename one.");
+            throw new InvalidOperationException($"More than one filter is named \"{shared.Key}\"; filter names must be unique.");
 
-        EventSpool.CreateRoot(root);
-        var spools = new Dictionary<string, EventSpool>(StringComparer.OrdinalIgnoreCase);
-        try
-        {
-            foreach (var f in _options.Filters)
-                spools[f.Name] = new EventSpool(Path.Combine(root, EventSpool.FolderName(f.Name)), _logger);
-        }
-        catch
-        {
-            foreach (var opened in spools.Values)
-                opened.Dispose();
-            throw;
-        }
-        _logger.LogInformation("Events not handled yet are kept in {Path}", root);
+        string root = _options.EffectivePendingEventsDirectory;
+        SpoolStore.CreateRoot(root);
+        var store = new SpoolStore(root, _logger);
+        _logger.LogInformation("Events not handled yet are kept in {Path}", store.DatabasePath);
 
-        var used = spools.Values.Select(s => Path.GetFileName(s.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var folder in Directory.EnumerateDirectories(root).Where(d => !used.Contains(Path.GetFileName(d))))
+        var configured = _options.Filters.Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
+        foreach (var (filter, (pending, poison)) in store.Counts())
+        {
+            if (!configured.Contains(filter) && pending > 0)
+                _logger.LogWarning("{Count} events of filter \"{Filter}\", which is no longer configured, are kept in {Path} and not handled",
+                    pending, filter, store.DatabasePath);
+            if (poison > 0)
+                _logger.LogWarning("[{Filter}] {Count} events are set aside in the poison_events table of {Path}", filter, poison, store.DatabasePath);
+        }
+        foreach (var folder in Directory.EnumerateDirectories(root))
         {
             int left = Directory.EnumerateFiles(folder, "*.json").Count();
             if (left > 0)
-                _logger.LogWarning("{Folder} holds {Count} events of a filter that is no longer configured; they are not handled",
+                _logger.LogWarning("{Folder} holds {Count} event files saved by an earlier version of Beryllium; they are not handled",
                     folder, left);
         }
-        return spools;
+        return store;
     }
 
     private async Task RunSessionAsync(List<(MonitoredSearch Filter, IDirectoryChangeHandler Handler, EventSpool? Spool)> handlers, CancellationToken ct)

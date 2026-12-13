@@ -68,26 +68,6 @@ public sealed class EventSpoolTests : IDisposable
     }
 
     [Fact]
-    public void A_file_saved_before_delivery_ids_existed_gets_one()
-    {
-        using (var spool = Spool())
-            spool.Add(Pending("a@x"));
-        string file = Assert.Single(Directory.GetFiles(_dir, "*.json"));
-        var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!.AsObject();
-        Assert.True(json.Remove("DeliveryId"));
-        File.WriteAllText(file, json.ToJsonString());
-
-        var loaded = Assert.Single(Spool().Load());
-
-        Assert.NotEqual(Guid.Empty, loaded.DeliveryId);
-        Assert.Equal("a@x", loaded.Change.Attribute!.AddedValues.Single());
-        // Not written back, so it must come out the same on the next load (a later session or restart).
-        foreach (var spool in _open)
-            spool.Dispose();
-        Assert.Equal(loaded.DeliveryId, Assert.Single(Spool().Load()).DeliveryId);
-    }
-
-    [Fact]
     public void Removed_events_are_gone_and_numbering_continues_after_a_restart()
     {
         PendingEvent b;
@@ -103,21 +83,6 @@ public sealed class EventSpoolTests : IDisposable
 
         Assert.True(c.Sequence > b.Sequence);
         Assert.Equal(["b@x", "c@x"], restarted.Load().Select(e => e.Change.Attribute!.AddedValues.Single()));
-    }
-
-    [Fact]
-    public void Unfinished_writes_are_dropped_and_unreadable_files_set_aside()
-    {
-        Directory.CreateDirectory(_dir);
-        File.WriteAllText(Path.Combine(_dir, "0000000000000000001.json.tmp"), "{");
-        File.WriteAllText(Path.Combine(_dir, "0000000000000000002.json"), "not json");
-
-        var spool = Spool();
-        Assert.Empty(spool.Load());
-
-        Assert.False(File.Exists(Path.Combine(_dir, "0000000000000000001.json.tmp")));
-        Assert.True(File.Exists(Path.Combine(_dir, "0000000000000000002.json.bad")));
-        Assert.Equal(0, spool.Count);
     }
 
     [Fact]
@@ -199,54 +164,130 @@ public sealed class EventSpoolTests : IDisposable
     }
 
     [Fact]
-    public void New_events_never_reuse_the_number_of_a_set_aside_file()
+    public void A_saved_event_is_committed_before_Add_returns()
     {
-        Directory.CreateDirectory(_dir);
-        File.WriteAllText(Path.Combine(_dir, "0000000000000000005.json.bad"), "not json");
+        var spool = Spool();
+        var e = spool.Add(Pending("a@x"));
 
-        var e = Spool().Add(Pending("a@x"));
-
-        Assert.Equal(6, e.Sequence);
+        // Another connection (as after a crash) sees it, although the store is still open and has not closed anything.
+        Assert.Equal(1, Rows("SELECT COUNT(*) FROM events WHERE seq = " + e.Sequence));
     }
 
     [Fact]
-    public void An_unfinished_write_that_cannot_be_deleted_does_not_stop_the_spool()
-    {
-        Directory.CreateDirectory(_dir);
-        string tmp = Path.Combine(_dir, "0000000000000000003.json.tmp");
-        File.WriteAllText(tmp, "{");
-
-        using (new FileStream(tmp, FileMode.Open, FileAccess.Read, FileShare.None)) // held by "antivirus"
-        {
-            var spool = Spool();
-            Assert.Empty(spool.Load());
-            Assert.Equal(4, spool.Add(Pending("a@x")).Sequence); // its number is not reused
-        }
-    }
-
-    [Fact]
-    public void A_file_that_cannot_be_opened_is_skipped_this_session_only()
+    public void Removes_not_waited_for_are_committed_when_the_store_closes()
     {
         using (var spool = Spool())
         {
-            spool.Add(Pending("a@x"));
+            var a = spool.Add(Pending("a@x"));
             spool.Add(Pending("b@x"));
+            spool.Remove(a);
         }
-        var spoolAgain = Spool();
-        string first = Directory.GetFiles(_dir, "*.json").Order().First();
-
-        List<PendingEvent> loaded;
-        using (new FileStream(first, FileMode.Open, FileAccess.Read, FileShare.None)) // held by "antivirus"
-            loaded = spoolAgain.Load();
-
-        Assert.Equal(["b@x"], loaded.Select(e => e.Change.Attribute!.AddedValues.Single()));
-        Assert.True(File.Exists(first)); // not renamed to .bad: it is tried again next time
-        Assert.Equal(2, spoolAgain.Load().Count);
+        Assert.Equal(["b@x"], Spool().Load().Select(e => e.Change.Attribute!.AddedValues.Single()));
     }
 
     [Fact]
-    public void A_folder_name_never_contains_path_characters() =>
-        Assert.Equal("a_b_c", EventSpool.FolderName("a/b\\c"));
+    public void Concurrent_saves_are_batched_and_all_kept_in_order_per_thread()
+    {
+        var spool = Spool();
+        var saved = new System.Collections.Concurrent.ConcurrentDictionary<int, List<long>>();
+        Parallel.For(0, 8, t =>
+        {
+            var mine = saved.GetOrAdd(t, _ => []);
+            for (int i = 0; i < 200; i++)
+                mine.Add(spool.Add(Pending($"{t}-{i}@x")).Sequence);
+        });
+
+        Assert.Equal(1600, spool.Count);
+        Assert.All(saved.Values, seqs => Assert.Equal(seqs.Order(), seqs));
+        var loaded = spool.Load();
+        Assert.Equal(loaded.Select(e => e.Sequence).Order(), loaded.Select(e => e.Sequence));
+    }
+
+    [Fact]
+    public void Each_filter_sees_only_its_own_events()
+    {
+        using var store = new SpoolStore(_dir, NullLogger.Instance);
+        var users = store.For("users");
+        var groups = store.For("groups");
+        users.Add(Pending("u@x"));
+        groups.Add(Pending("g@x"));
+        groups.Add(Pending("g2@x"));
+
+        Assert.Equal(["u@x"], users.Load().Select(e => e.Change.Attribute!.AddedValues.Single()));
+        Assert.Equal(2, groups.Count);
+        Assert.Equal((1, 0), store.Counts()["users"]);
+        Assert.Equal((2, 0), store.Counts()["groups"]);
+    }
+
+    [Fact]
+    public void Unreadable_and_poisoned_events_move_to_poison_events()
+    {
+        PendingEvent b;
+        using (var spool = Spool())
+        {
+            var a = spool.Add(Pending("a@x"));
+            b = spool.Add(Pending("b@x"));
+            spool.Add(Pending("c@x"));
+            spool.Poison(a, "test reason");
+        }
+        Execute($"UPDATE events SET body = 'not json' WHERE seq = {b.Sequence}");
+
+        var reopened = Spool();
+        Assert.Equal(["c@x"], reopened.Load().Select(e => e.Change.Attribute!.AddedValues.Single()));
+        Assert.Equal(1, reopened.Count);
+        reopened.Dispose();
+        Assert.Equal(2, Rows("SELECT COUNT(*) FROM poison_events"));
+        Assert.Equal(1, Rows("SELECT COUNT(*) FROM poison_events WHERE reason = 'test reason' AND body LIKE '%a@x%'"));
+        Assert.Equal((1, 2), SpoolStore.CountsOf(_dir)![""]); // c@x still pending
+    }
+
+    [Fact]
+    public void Counts_can_be_read_while_the_service_has_the_store_open()
+    {
+        var spool = Spool();
+        spool.Add(Pending("a@x"));
+        Assert.Equal((1, 0), SpoolStore.CountsOf(_dir)![""]);
+        Assert.Null(SpoolStore.CountsOf(Path.Combine(_dir, "none")));
+    }
+
+    [Fact]
+    public void A_damaged_database_is_reported_and_releases_the_folder()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(Path.Combine(_dir, SpoolStore.DatabaseName), new string('x', 4096));
+
+        var ex = Assert.Throws<InvalidOperationException>(() => new EventSpool(_dir, NullLogger.Instance));
+        Assert.Contains("cannot be opened", ex.Message);
+        File.Delete(Path.Combine(_dir, SpoolStore.DatabaseName)); // moved aside: the folder is usable again
+        Spool().Add(Pending("a@x"));
+    }
+
+    [Fact]
+    public void A_closed_store_refuses_saves_with_an_IO_error()
+    {
+        var spool = Spool();
+        spool.Dispose();
+        Assert.Throws<IOException>(() => spool.Add(Pending("a@x")));
+        spool.Remove(Pending("a@x") with { Sequence = 1 }); // ignored
+    }
+
+    private long Rows(string sql)
+    {
+        using var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(_dir, SpoolStore.DatabaseName)};Pooling=False");
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = sql;
+        return (long)cmd.ExecuteScalar()!;
+    }
+
+    private void Execute(string sql)
+    {
+        using var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(_dir, SpoolStore.DatabaseName)};Pooling=False");
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
 
     [Fact]
     public void A_relative_folder_is_taken_from_the_program_folder()

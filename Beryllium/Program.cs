@@ -14,11 +14,20 @@ public static class Program
     /// <summary>The command that encrypts a password for Credentials:Password.</summary>
     public const string ProtectCommand = "--protect";
 
+    /// <summary>The command that lists the events waiting in the pending-events database.</summary>
+    public const string PendingCommand = "--pending";
+
     public static void Main(string[] args)
     {
         if (args is [ProtectCommand, .. var protectArgs])
         {
             System.Environment.ExitCode = RunProtect(protectArgs, Console.In, Console.Out, Console.Error, interactive: !Console.IsInputRedirected);
+            return;
+        }
+
+        if (args is [PendingCommand])
+        {
+            System.Environment.ExitCode = RunPending(ProtectConfiguration(), Console.Out, Console.Error);
             return;
         }
 
@@ -114,6 +123,41 @@ public static class Program
         finally
         {
             certificates.ForEach(c => c.Dispose());
+        }
+    }
+
+    /// <summary>
+    /// <c>Beryllium.exe --pending</c>: events waiting per filter, and events set aside (poison_events), read from the
+    /// pending-events database of the configured folder. Works while the service runs. Returns the exit code.
+    /// </summary>
+    public static int RunPending(IConfiguration configuration, TextWriter output, TextWriter error)
+    {
+        var options = new Options.BerylliumOptions();
+        configuration.GetSection(Options.BerylliumOptions.SectionName).Bind(options);
+        string directory = options.EffectivePendingEventsDirectory;
+        try
+        {
+            var counts = Monitoring.SpoolStore.CountsOf(directory);
+            if (counts is null)
+            {
+                error.WriteLine($"No pending-events database in {directory}.");
+                return 1;
+            }
+            output.WriteLine($"{System.IO.Path.Combine(directory, Monitoring.SpoolStore.DatabaseName)}");
+            output.WriteLine($"{"Filter",-24} {"Pending",8} {"Poison",8}");
+            var names = options.Filters.Select(f => f.Name).Union(counts.Keys).ToList();
+            foreach (var name in names)
+            {
+                var (pending, poison) = counts.GetValueOrDefault(name);
+                bool configured = options.Filters.Any(f => f.Name == name);
+                output.WriteLine($"{name,-24} {pending,8} {poison,8}{(configured ? "" : "  (not configured)")}");
+            }
+            return 0;
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException)
+        {
+            error.WriteLine($"Cannot read the pending-events database in {directory}: {ex.Message}");
+            return 2;
         }
     }
 

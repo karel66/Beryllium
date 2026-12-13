@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Text.Json.Nodes;
 using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Monitoring;
@@ -132,10 +131,10 @@ public sealed class CheckStageTests : IDisposable
         pipeline.Checks.Post(pipeline.Group, Mail("cn=nicole,ou=users,o=x", "yes"));
         Assert.True(receiver.Entered.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
 
-        // The rejected event never got a file: the delivered one is the spool's first.
-        var file = Assert.Single(Directory.EnumerateFiles(_dir, "*.json"));
-        Assert.Equal(1L, long.Parse(Path.GetFileNameWithoutExtension(file)));
-        Assert.True((bool)JsonNode.Parse(File.ReadAllText(file))!["Checked"]!);
+        // The rejected event was never saved: the delivered one is the spool's first row.
+        var saved = Assert.Single(spool.Load());
+        Assert.Equal(1L, saved.Sequence);
+        Assert.True(saved.Checked);
 
         receiver.Open.Set();
         pipeline.Finish();
@@ -144,7 +143,7 @@ public sealed class CheckStageTests : IDisposable
     }
 
     [Fact]
-    public void Events_saved_unchecked_or_by_an_older_version_are_checked_when_read_back()
+    public void Events_saved_unchecked_are_checked_when_read_back()
     {
         using (var spool = new EventSpool(_dir, NullLogger.Instance))
         {
@@ -152,17 +151,6 @@ public sealed class CheckStageTests : IDisposable
             spool.Add(Mail("cn=other,ou=users,o=x", "skipped"));
             spool.Add(Mail("cn=checked,ou=users,o=x", "checked") with { Checked = true });
         }
-        // Files written before the check stage existed have no Checked field at all.
-        foreach (var file in Directory.EnumerateFiles(_dir, "*.json"))
-        {
-            var json = JsonNode.Parse(File.ReadAllText(file))!.AsObject();
-            if (!(bool)json["Checked"]!)
-            {
-                json.Remove("Checked");
-                File.WriteAllText(file, json.ToJsonString());
-            }
-        }
-
         var directory = new FakeDirectory();
         directory.Entries["cn=kept,ou=users,o=x"] = true;
         directory.Entries["cn=other,ou=users,o=x"] = false;

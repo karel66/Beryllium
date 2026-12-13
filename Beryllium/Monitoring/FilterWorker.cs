@@ -26,7 +26,7 @@ internal sealed class FilterWorker : IDisposable
     private readonly BlockingCollection<PendingEvent> _queue = new();
     private readonly Thread _thread;
     private volatile bool _started;
-    private bool _spoolFailing;
+    private volatile bool _spoolFailing; // set on the spool's writer thread
 
     /// <param name="session">Cancelled to stop the worker; also cancelled on fault when <paramref name="onFault"/> is null.</param>
     /// <param name="spool">Keeps the filter's events on disk until handled (null: in memory only).</param>
@@ -78,35 +78,49 @@ internal sealed class FilterWorker : IDisposable
     public void Post(EdirEvent e, ClassifiedEvent change) => Post(PendingEvent.From(e, change, DateTimeOffset.UtcNow));
 
     /// <summary>
-    /// Queues an event that passed the filter check, saving it (as checked) first: a new event gets a file, one read
-    /// back unchecked has its file marked checked. Runs on a filter checker.
+    /// Queues an event that passed the filter check once it is saved (as checked): a new event gets a row, one read
+    /// back unchecked has its row marked checked. Runs on a filter checker and does not wait for the disk: the spool's
+    /// writer queues the event when its batch is committed, so events keep their order and a burst costs one flush.
     /// </summary>
     public void Post(PendingEvent e)
     {
-        if (_spool is not null)
+        if (_spool is null || e.Sequence > 0 && e.Checked)
         {
-            try
-            {
-                if (e.Sequence == 0)
-                    e = _spool.Add(e with { Checked = true });
-                else if (!e.Checked)
-                    e = _spool.Update(e with { Checked = true });
-                if (_spoolFailing)
-                {
-                    _spoolFailing = false;
-                    _logger.LogInformation("[{Filter}] Pending events are saved to {Path} again", _filter.Name, _spool.Path);
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // Still handled, but lost if the service stops first (or checked again, if it was on disk). Logged once
-                // until saving works again.
-                if (!_spoolFailing)
-                    _logger.LogError(ex, "[{Filter}] Cannot save events to {Path}; they are kept in memory only until saving works again",
-                        _filter.Name, _spool.Path);
-                _spoolFailing = true;
-            }
+            Enqueue(e);
+            return;
         }
+        if (e.Sequence == 0)
+            _spool.Add(e with { Checked = true }, Saved, ex => NotSaved(e, ex));
+        else
+            _spool.Update(e with { Checked = true }, Saved, ex => NotSaved(e, ex));
+    }
+
+    /// <summary>Waits until every event posted so far is saved and queued.</summary>
+    private void FlushSaves() => _spool?.Flush();
+
+    private void Saved(PendingEvent e)
+    {
+        if (_spoolFailing)
+        {
+            _spoolFailing = false;
+            _logger.LogInformation("[{Filter}] Pending events are saved to {Path} again", _filter.Name, _spool!.Path);
+        }
+        Enqueue(e);
+    }
+
+    private void NotSaved(PendingEvent e, Exception ex)
+    {
+        // Still handled, but lost if the service stops first (or checked again, if it was on disk). Logged once
+        // until saving works again.
+        if (!_spoolFailing)
+            _logger.LogError(ex, "[{Filter}] Cannot save events to {Path}; they are kept in memory only until saving works again",
+                _filter.Name, _spool!.Path);
+        _spoolFailing = true;
+        Enqueue(e);
+    }
+
+    private void Enqueue(PendingEvent e)
+    {
         try
         {
             _queue.Add(e);
@@ -149,8 +163,15 @@ internal sealed class FilterWorker : IDisposable
         _started = true;
     }
 
-    /// <summary>No more events; the worker finishes the queued ones and stops.</summary>
-    public void Complete() => _queue.CompleteAdding();
+    /// <summary>
+    /// No more events; the worker finishes the queued ones and stops. Events posted before still waiting for their
+    /// commit are queued first.
+    /// </summary>
+    public void Complete()
+    {
+        FlushSaves();
+        _queue.CompleteAdding();
+    }
 
     /// <summary>Waits for the thread to finish. True at once for a worker that was never started.</summary>
     public bool Join(TimeSpan timeout) => !_started || _thread.Join(timeout);

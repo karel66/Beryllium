@@ -42,19 +42,19 @@ public sealed class MonitorStartupTests : IDisposable
     }
 
     [Fact]
-    public async Task Filters_that_would_share_a_spool_folder_are_refused()
+    public async Task Filters_with_the_same_name_are_refused()
     {
         var options = new BerylliumOptions
         {
             Host = "localhost",
             PendingEventsDirectory = _dir,
-            Filters = [new() { Name = "hr:users", BaseDn = "o=x" }, new() { Name = "hr_users", BaseDn = "o=x" }],
+            Filters = [new() { Name = "users", BaseDn = "o=x" }, new() { Name = "users", BaseDn = "ou=y,o=x" }],
         };
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             Monitor(options, new Factory(_ => new DisposableHandler())).RunAsync(TestContext.Current.CancellationToken));
 
-        Assert.Contains("would share the pending-events folder hr_users", ex.Message);
+        Assert.Contains("More than one filter is named \"users\"", ex.Message);
         Assert.False(Directory.Exists(_dir));
     }
 
@@ -130,7 +130,7 @@ public sealed class MonitorStartupTests : IDisposable
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(3), $"Shutdown took {sw.Elapsed}, expected immediate cancellation.");
 
         // Both the in-flight event and the buffered second event remain on disk for the next run.
-        using var spool = new EventSpool(Path.Combine(_dir, "users"), NullLogger.Instance);
+        using var spool = new EventSpool(_dir, NullLogger.Instance, "users");
         Assert.Equal(["cn=first,ou=users,o=x", "cn=second,ou=users,o=x"], spool.Load().Select(e => e.Change.Dn));
     }
 

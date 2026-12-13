@@ -4,6 +4,7 @@ using System.Security.Principal;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Beryllium.Ldap;
+using Microsoft.Data.Sqlite;
 
 namespace Beryllium.Monitoring;
 
@@ -25,17 +26,16 @@ internal sealed record PendingEvent(
     /// Identifies this event for this filter, made when the event is queued and saved with it, so a replay after a
     /// restart or reconnect carries the same id. Unlike the eDirectory timestamp it is never shared by two events
     /// (DeleteValue, RenameEntry and MoveSourceEntry carry the timestamp of the value or entry, not of the change).
-    /// A file saved before ids existed gets one derived from its name and contents, so it too keeps its id on every load.
     /// </summary>
     public Guid DeliveryId { get; init; }
 
     /// <summary>
-    /// The filter check passed: the event only waits for delivery. False for an event saved before it was checked (the
-    /// service stopped first, or a file written by a version that saved events on arrival); it is checked when read back.
+    /// The filter check passed: the event only waits for delivery. False for an event saved before it was checked
+    /// (the service stopped first); it is checked when read back.
     /// </summary>
     public bool Checked { get; init; }
 
-    /// <summary>Position in the filter's spool (its file name); 0 when the event is not on disk.</summary>
+    /// <summary>Position in the spool (its row number); 0 when the event is not on disk.</summary>
     [JsonIgnore]
     public long Sequence { get; init; }
 
@@ -53,44 +53,162 @@ internal sealed record PendingEvent(
 }
 
 /// <summary>
-/// One filter's events that its handler has not finished yet, one JSON file per event, named by sequence
-/// number so they are read back in event order. A file is written (and flushed to disk) before the event is
-/// queued and deleted after the handler returns, so events queued when the service stops, crashes or loses its
-/// connection are handled when the filter's next worker starts.
+/// One filter's events that its handler has not finished yet: its rows in the shared <see cref="SpoolStore"/>,
+/// read back in the order they were saved. An event is saved (committed to disk) before it is queued and removed after
+/// the handler returns, so events queued when the service stops, crashes or loses its connection are handled when the
+/// filter's next worker starts.
 ///
 /// Delivery is at least once: an event whose handler was running when the service stopped is handled again.
-///
-/// The folder is locked while the spool is open, so a second Beryllium process (a console run next to the service)
-/// cannot replay or delete this one's events.
 /// </summary>
 internal sealed class EventSpool : IDisposable
 {
-    private const string Extension = ".json";
-    private const string TempExtension = ".tmp";
-    private const string BadExtension = ".bad";
+    private readonly SpoolStore _store;
+    private readonly bool _ownsStore;
+    private readonly ConcurrentDictionary<long, int> _failures = new();
+
+    public EventSpool(SpoolStore store, string filter)
+    {
+        _store = store;
+        Filter = filter;
+    }
+
+    /// <summary>A spool with a store of its own in <paramref name="directory"/> (one filter; for tests and tools).</summary>
+    /// <exception cref="InvalidOperationException">The folder cannot be written, or another process has it open.</exception>
+    public EventSpool(string directory, ILogger logger, string filter = "")
+        : this(new SpoolStore(directory, logger), filter) => _ownsStore = true;
+
+    public void Dispose()
+    {
+        if (_ownsStore)
+            _store.Dispose();
+    }
+
+    /// <summary>The filter whose events these are.</summary>
+    public string Filter { get; }
+
+    /// <summary>The database file.</summary>
+    public string Path => _store.DatabasePath;
+
+    /// <summary>Events on disk.</summary>
+    public int Count => _store.Count(Filter);
+
+    /// <summary>Saves an event and waits until it is on disk; returns it with its sequence number. Throws IOException on failure.</summary>
+    public PendingEvent Add(PendingEvent e)
+    {
+        long sequence = _store.Insert(Filter, SpoolStore.Serialize(e));
+        return e with { Sequence = sequence };
+    }
+
+    /// <summary>
+    /// Saves an event without waiting: <paramref name="saved"/> gets it with its sequence number once it is committed,
+    /// <paramref name="failed"/> the error if it could not be. Both run on the writer thread, in the order the events
+    /// were saved, and must not block.
+    /// </summary>
+    public void Add(PendingEvent e, Action<PendingEvent> saved, Action<Exception> failed) =>
+        _store.Insert(Filter, SpoolStore.Serialize(e), sequence => saved(e with { Sequence = sequence }), failed);
+
+    /// <summary>Like <see cref="Update(PendingEvent)"/>, then calls <paramref name="saved"/> once committed (or failed).</summary>
+    public void Update(PendingEvent e, Action<PendingEvent> saved, Action<Exception> failed) =>
+        _store.Update(e.Sequence, SpoolStore.Serialize(e), () => saved(e), failed);
+
+    /// <summary>Waits until everything saved, updated or removed so far is committed.</summary>
+    public void Flush() => _store.Flush();
+
+    /// <summary>Rewrites an event already on disk, keeping its place. Does not wait for the disk.</summary>
+    public PendingEvent Update(PendingEvent e)
+    {
+        if (e.Sequence > 0)
+            _store.Update(e.Sequence, SpoolStore.Serialize(e));
+        return e;
+    }
+
+    /// <summary>Forgets an event the handler is done with. Does not wait: if it never reaches the disk, the event is handled again.</summary>
+    public void Remove(PendingEvent e)
+    {
+        if (e.Sequence <= 0)
+            return;
+        _failures.TryRemove(e.Sequence, out _);
+        _store.Delete(e.Sequence);
+    }
+
+    /// <summary>Moves an event that will not be handled to the poison_events table, with the reason.</summary>
+    public void Poison(PendingEvent e, string reason)
+    {
+        if (e.Sequence <= 0)
+            return;
+        _failures.TryRemove(e.Sequence, out _);
+        _store.Poison(e.Sequence, reason);
+    }
+
+    /// <summary>Counts a session that an event ended (kept in memory only); returns the count so far.</summary>
+    public int RecordFailure(PendingEvent e) => _failures.AddOrUpdate(e.Sequence, 1, (_, n) => n + 1);
+
+    /// <summary>
+    /// The events on disk, oldest first. A row that cannot be read is moved to poison_events, with an error logged, so
+    /// it is not retried on every start.
+    /// </summary>
+    public List<PendingEvent> Load()
+    {
+        var events = new List<PendingEvent>();
+        foreach (var (sequence, body) in _store.Load(Filter))
+        {
+            try
+            {
+                var e = JsonSerializer.Deserialize<PendingEvent>(body, SpoolStore.Json)
+                        ?? throw new JsonException("The row holds null.");
+                if (e.Change is null)
+                    throw new JsonException("The row holds no change.");
+                events.Add(e with { Sequence = sequence, Replayed = true });
+            }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException)
+            {
+                _store.Logger.LogError(ex, "[{Filter}] Pending event {Sequence} cannot be read; moved to poison_events", Filter, sequence);
+                _store.Poison(sequence, $"Cannot be read: {ex.Message}");
+            }
+        }
+        return events;
+    }
+}
+
+/// <summary>
+/// The pending events of all filters, in one SQLite database (pending.db, WAL, full sync) in the pending-events folder.
+/// One writer thread does all database work: it takes whatever is queued and commits it in one transaction, so a burst
+/// of events costs one flush to disk rather than one per event. A save waits for its commit; removes and updates do not.
+///
+/// The folder is locked while the store is open, so a second Beryllium process (a console run next to the service)
+/// cannot replay or delete this one's events. Events that will not be handled (unreadable, or dropped after repeated
+/// failures) move to the poison_events table.
+/// </summary>
+internal sealed class SpoolStore : IDisposable
+{
+    public const string DatabaseName = "pending.db";
     private const string LockFile = ".lock";
 
-    private static readonly JsonSerializerOptions Json = new() { Converters = { new JsonStringEnumConverter() } };
+    /// <summary>Most operations committed in one transaction.</summary>
+    private const int MaxBatch = 1000;
 
-    private readonly ILogger _logger;
-    private long _last;
-    private readonly ConcurrentDictionary<long, int> _failures = new();
+    internal static readonly JsonSerializerOptions Json = new() { Converters = { new JsonStringEnumConverter() } };
+
     private readonly FileStream _lock;
+    private readonly SqliteConnection _db;
+    private readonly BlockingCollection<Op> _ops = new();
+    private readonly Thread _writer;
 
     /// <exception cref="InvalidOperationException">The folder cannot be written, or another process has it open.</exception>
-    public EventSpool(string directory, ILogger logger)
+    public SpoolStore(string directory, ILogger logger)
     {
-        Path = directory;
-        _logger = logger;
+        Directory = directory;
+        Logger = logger;
+        DatabasePath = System.IO.Path.Combine(directory, DatabaseName);
         try
         {
-            Directory.CreateDirectory(directory);
+            System.IO.Directory.CreateDirectory(directory);
             _lock = new FileStream(System.IO.Path.Combine(directory, LockFile), FileMode.OpenOrCreate, FileAccess.ReadWrite,
                 FileShare.None, 1, FileOptions.DeleteOnClose);
         }
         catch (UnauthorizedAccessException ex)
         {
-            throw NotWritable(directory, System.IO.Path.GetDirectoryName(directory)!, ex);
+            throw NotWritable(directory, System.IO.Path.GetDirectoryName(System.IO.Path.TrimEndingDirectorySeparator(directory))!, ex);
         }
         catch (IOException ex)
         {
@@ -101,27 +219,307 @@ internal sealed class EventSpool : IDisposable
 
         try
         {
-            // A .tmp file is a write that never completed: its event was never queued.
-            foreach (var tmp in Directory.EnumerateFiles(directory, "*" + TempExtension))
-            {
-                try { File.Delete(tmp); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    // Held open (antivirus, backup): harmless, it is never read. Its number is skipped below.
-                    _logger.LogWarning(ex, "Cannot delete unfinished write {File}; it is ignored", tmp);
-                }
-            }
-
-            // Count set-aside .bad and .tmp files too, so a new event never reuses (and later overwrites) their number.
-            _last = Directory.EnumerateFiles(directory)
-                .Select(f => long.TryParse(System.IO.Path.GetFileName(f).Split('.')[0], out long n) ? n : 0)
-                .DefaultIfEmpty(0).Max();
+            _db = Open(DatabasePath);
+            Execute(_db, """
+                PRAGMA journal_mode = WAL;
+                PRAGMA synchronous = FULL;
+                CREATE TABLE IF NOT EXISTS events (
+                    seq    INTEGER PRIMARY KEY AUTOINCREMENT,
+                    filter TEXT NOT NULL,
+                    body   TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS events_filter ON events (filter, seq);
+                CREATE TABLE IF NOT EXISTS poison_events (
+                    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+                    seq    INTEGER NOT NULL,
+                    filter TEXT NOT NULL,
+                    body   TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    at     TEXT NOT NULL);
+                """);
         }
-        catch
+        catch (SqliteException ex)
         {
+            _db?.Dispose();
             _lock.Dispose(); // releases the folder for the next attempt
-            throw;
+            throw new InvalidOperationException(
+                $"Pending-events database '{DatabasePath}' cannot be opened (SQLite error {ex.SqliteErrorCode}: {ex.Message}). " +
+                "If it is damaged, stop the service, move it aside and start again; its events are then not handled.", ex);
         }
+
+        _writer = new Thread(Write) { IsBackground = true, Name = "Pending events" };
+        _writer.Start();
+    }
+
+    public string Directory { get; }
+
+    public string DatabasePath { get; }
+
+    internal ILogger Logger { get; }
+
+    public EventSpool For(string filter) => new(this, filter);
+
+    internal static string Serialize(PendingEvent e) => JsonSerializer.Serialize(e, Json);
+
+    // ---- operations (all run on the writer thread) ----
+
+    private abstract class Op
+    {
+        public abstract void Run(SqliteConnection db, SqliteTransaction tx);
+        public virtual void Committed() { }
+        public virtual void Failed(Exception ex) { }
+    }
+
+    /// <summary>An operation the caller waits for, with its result.</summary>
+    private sealed class Waited<T>(Func<SqliteConnection, SqliteTransaction, T> run) : Op
+    {
+        private readonly TaskCompletionSource<T> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private T _result = default!;
+        public override void Run(SqliteConnection db, SqliteTransaction tx) => _result = run(db, tx);
+        public override void Committed() => _done.TrySetResult(_result);
+        public override void Failed(Exception ex) => _done.TrySetException(ex);
+        public T Wait() => _done.Task.GetAwaiter().GetResult();
+    }
+
+    /// <summary>An operation whose caller is called back when it is committed or fails (on the writer thread).</summary>
+    private sealed class Callback<T>(Func<SqliteConnection, SqliteTransaction, T> run, Action<T> committed, Action<Exception> failed, ILogger logger) : Op
+    {
+        private T _result = default!;
+        public override void Run(SqliteConnection db, SqliteTransaction tx) => _result = run(db, tx);
+        public override void Committed() => Call(() => committed(_result));
+        public override void Failed(Exception ex) =>
+            Call(() => failed(ex is SqliteException sql ? new IOException($"SQLite error {sql.SqliteErrorCode}: {sql.Message}", sql) : ex));
+
+        private void Call(Action callback)
+        {
+            try { callback(); }
+            catch (Exception ex) { logger.LogError(ex, "A pending-events callback failed"); } // never stops the writer
+        }
+    }
+
+    /// <summary>An operation nobody waits for; a failure is logged.</summary>
+    private sealed class Queued(Action<SqliteConnection, SqliteTransaction> run, string what, ILogger logger) : Op
+    {
+        public override void Run(SqliteConnection db, SqliteTransaction tx) => run(db, tx);
+        public override void Failed(Exception ex) =>
+            logger.LogError(ex, "Cannot {What} in the pending-events database; the event may be handled again", what);
+    }
+
+    private T Wait<T>(Func<SqliteConnection, SqliteTransaction, T> run)
+    {
+        var op = new Waited<T>(run);
+        try
+        {
+            _ops.Add(op);
+        }
+        catch (InvalidOperationException ex) // completed or disposed: the store is closed
+        {
+            throw new IOException($"The pending-events database {DatabasePath} is closed.", ex);
+        }
+        try
+        {
+            return op.Wait();
+        }
+        catch (SqliteException ex)
+        {
+            throw new IOException($"Cannot write the pending-events database {DatabasePath} (SQLite error {ex.SqliteErrorCode}: {ex.Message}).", ex);
+        }
+    }
+
+    private void Enqueue(Action<SqliteConnection, SqliteTransaction> run, string what)
+    {
+        try { _ops.Add(new Queued(run, what, Logger)); }
+        catch (InvalidOperationException) { /* closed: the event stays on disk and is handled again */ }
+    }
+
+    internal long Insert(string filter, string body) => Wait((db, tx) => InsertRow(db, tx, filter, body));
+
+    internal void Insert(string filter, string body, Action<long> committed, Action<Exception> failed) =>
+        Then((db, tx) => InsertRow(db, tx, filter, body), committed, failed);
+
+    internal void Update(long sequence, string body, Action committed, Action<Exception> failed) =>
+        Then((db, tx) =>
+        {
+            Run(db, tx, "UPDATE events SET body = $b WHERE seq = $s", ("$b", body), ("$s", sequence));
+            return true;
+        }, _ => committed(), failed);
+
+    internal void Flush()
+    {
+        try { Wait((_, _) => true); }
+        catch (IOException) { /* closed: nothing more will be committed */ }
+    }
+
+    private void Then<T>(Func<SqliteConnection, SqliteTransaction, T> run, Action<T> committed, Action<Exception> failed)
+    {
+        try
+        {
+            _ops.Add(new Callback<T>(run, committed, failed, Logger));
+        }
+        catch (InvalidOperationException ex)
+        {
+            failed(new IOException($"The pending-events database {DatabasePath} is closed.", ex));
+        }
+    }
+
+    private static long InsertRow(SqliteConnection db, SqliteTransaction tx, string filter, string body)
+    {
+        using var cmd = Command(db, tx, "INSERT INTO events (filter, body) VALUES ($f, $b) RETURNING seq", ("$f", filter), ("$b", body));
+        return (long)cmd.ExecuteScalar()!;
+    }
+
+    internal void Update(long sequence, string body) =>
+        Enqueue((db, tx) => Run(db, tx, "UPDATE events SET body = $b WHERE seq = $s", ("$b", body), ("$s", sequence)), "update an event");
+
+    internal void Delete(long sequence) =>
+        Enqueue((db, tx) => Run(db, tx, "DELETE FROM events WHERE seq = $s", ("$s", sequence)), "remove a handled event");
+
+    internal void Poison(long sequence, string reason) =>
+        Enqueue((db, tx) =>
+        {
+            Run(db, tx, """
+                INSERT INTO poison_events (seq, filter, body, reason, at)
+                SELECT seq, filter, body, $r, $t FROM events WHERE seq = $s
+                """, ("$s", sequence), ("$r", reason), ("$t", DateTimeOffset.UtcNow.ToString("O")));
+            Run(db, tx, "DELETE FROM events WHERE seq = $s", ("$s", sequence));
+        }, "set aside an event");
+
+    /// <summary>A filter's events, oldest first. Waits for every earlier write, so it sees them.</summary>
+    internal List<(long Sequence, string Body)> Load(string filter) => Wait((db, tx) =>
+    {
+        using var cmd = Command(db, tx, "SELECT seq, body FROM events WHERE filter = $f ORDER BY seq", ("$f", filter));
+        using var reader = cmd.ExecuteReader();
+        var rows = new List<(long, string)>();
+        while (reader.Read())
+            rows.Add((reader.GetInt64(0), reader.GetString(1)));
+        return rows;
+    });
+
+    internal int Count(string filter) => Wait((db, tx) =>
+    {
+        using var cmd = Command(db, tx, "SELECT COUNT(*) FROM events WHERE filter = $f", ("$f", filter));
+        return Convert.ToInt32(cmd.ExecuteScalar());
+    });
+
+    /// <summary>Events per filter (pending, poison), for every filter that has any.</summary>
+    public Dictionary<string, (int Pending, int Poison)> Counts() => Wait((db, tx) => ReadCounts(db, tx));
+
+    /// <summary>
+    /// The counts of the database in <paramref name="directory"/>, read next to a running service (SQLite lets readers
+    /// share it); null when there is no database.
+    /// </summary>
+    public static Dictionary<string, (int Pending, int Poison)>? CountsOf(string directory)
+    {
+        string path = System.IO.Path.Combine(directory, DatabaseName);
+        if (!File.Exists(path))
+            return null;
+        using var db = Open(path);
+        return ReadCounts(db, null);
+    }
+
+    private static Dictionary<string, (int Pending, int Poison)> ReadCounts(SqliteConnection db, SqliteTransaction? tx)
+    {
+        var counts = new Dictionary<string, (int Pending, int Poison)>(StringComparer.Ordinal);
+        foreach (var (table, poison) in new[] { ("events", false), ("poison_events", true) })
+        {
+            using var cmd = Command(db, tx, $"SELECT filter, COUNT(*) FROM {table} GROUP BY filter");
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var (pending, poisoned) = counts.GetValueOrDefault(reader.GetString(0));
+                int n = reader.GetInt32(1);
+                counts[reader.GetString(0)] = poison ? (pending, n) : (n, poisoned);
+            }
+        }
+        return counts;
+    }
+
+    private void Write()
+    {
+        var batch = new List<Op>(MaxBatch);
+        foreach (var first in _ops.GetConsumingEnumerable())
+        {
+            batch.Clear();
+            batch.Add(first);
+            while (batch.Count < MaxBatch && _ops.TryTake(out var more))
+                batch.Add(more);
+
+            var failed = new Dictionary<Op, Exception>();
+            try
+            {
+                using var tx = _db.BeginTransaction();
+                foreach (var op in batch)
+                {
+                    try { op.Run(_db, tx); }
+                    catch (SqliteException ex) { failed[op] = ex; } // that statement only; the others still commit
+                }
+                tx.Commit();
+            }
+            catch (Exception ex)
+            {
+                // The commit itself failed (disk full, I/O error): nothing in the batch is on disk.
+                foreach (var op in batch)
+                    op.Failed(ex);
+                continue;
+            }
+            foreach (var op in batch)
+            {
+                if (failed.TryGetValue(op, out var ex))
+                    op.Failed(ex);
+                else
+                    op.Committed();
+            }
+        }
+    }
+
+    private int _disposed;
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1)
+            return;
+        _ops.CompleteAdding();
+        _writer.Join(); // commits what is queued
+        try { Execute(_db, "PRAGMA wal_checkpoint(TRUNCATE);"); }
+        catch (SqliteException ex) { Logger.LogWarning(ex, "Cannot checkpoint {Path}", DatabasePath); }
+        _db.Dispose();
+        _ops.Dispose();
+        _lock.Dispose();
+    }
+
+    private static SqliteConnection Open(string path)
+    {
+        var db = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            Pooling = false, // the file is released on Dispose (the folder lock and tests rely on it)
+            DefaultTimeout = 30,
+        }.ToString());
+        db.Open();
+        Execute(db, "PRAGMA busy_timeout = 30000;");
+        return db;
+    }
+
+    private static void Execute(SqliteConnection db, string sql)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
+
+    private static void Run(SqliteConnection db, SqliteTransaction? tx, string sql, params (string Name, object Value)[] parameters)
+    {
+        using var cmd = Command(db, tx, sql, parameters);
+        cmd.ExecuteNonQuery();
+    }
+
+    private static SqliteCommand Command(SqliteConnection db, SqliteTransaction? tx, string sql, params (string Name, object Value)[] parameters)
+    {
+        var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = sql;
+        foreach (var (name, value) in parameters)
+            cmd.Parameters.AddWithValue(name, value);
+        return cmd;
     }
 
     private static InvalidOperationException NotWritable(string directory, string grantOn, Exception ex) => new(
@@ -129,122 +527,17 @@ internal sealed class EventSpool : IDisposable
         $"icacls.exe \"{grantOn}\" /grant \"NT SERVICE\\Beryllium:(OI)(CI)M\", " +
         $"or set Beryllium:PendingEventsDirectory. {ex.Message}", ex);
 
-    public void Dispose() => _lock.Dispose();
-
-    public string Path { get; }
-
-    /// <summary>Events on disk.</summary>
-    public int Count => Files().Count();
-
-    /// <summary>Saves an event; returns it with its sequence number. Throws on an I/O error.</summary>
-    public PendingEvent Add(PendingEvent e)
-    {
-        long sequence = Interlocked.Increment(ref _last);
-        string file = FileOf(sequence);
-        string tmp = file + TempExtension;
-        using (var stream = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-        {
-            JsonSerializer.Serialize(stream, e, Json);
-            stream.Flush(flushToDisk: true);
-        }
-        File.Move(tmp, file);
-        return e with { Sequence = sequence };
-    }
-
-    /// <summary>Rewrites an event already on disk (keeping its place in the order). Throws on an I/O error.</summary>
-    public PendingEvent Update(PendingEvent e)
-    {
-        string file = FileOf(e.Sequence);
-        string tmp = file + TempExtension;
-        using (var stream = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
-        {
-            JsonSerializer.Serialize(stream, e, Json);
-            stream.Flush(flushToDisk: true);
-        }
-        File.Move(tmp, file, overwrite: true);
-        return e;
-    }
-
-    /// <summary>Forgets an event the handler is done with. An error is logged: the event would be handled again.</summary>
-    public void Remove(PendingEvent e)
-    {
-        if (e.Sequence <= 0)
-            return;
-        _failures.TryRemove(e.Sequence, out _);
-        try
-        {
-            File.Delete(FileOf(e.Sequence));
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            _logger.LogError(ex, "Cannot delete handled event {File}; it will be handled again when the filter's next session starts", FileOf(e.Sequence));
-        }
-    }
-
-    /// <summary>Counts a session that an event ended (kept in memory only); returns the count so far.</summary>
-    public int RecordFailure(PendingEvent e) => _failures.AddOrUpdate(e.Sequence, 1, (_, n) => n + 1);
-
     /// <summary>
-    /// The events on disk, oldest first. A file that cannot be read is renamed to .bad, with an error logged,
-    /// so it is not retried on every start.
-    /// </summary>
-    public List<PendingEvent> Load()
-    {
-        var events = new List<PendingEvent>();
-        foreach (var (file, sequence) in Files().OrderBy(f => f.Sequence))
-        {
-            try
-            {
-                byte[] bytes = File.ReadAllBytes(file);
-                var e = JsonSerializer.Deserialize<PendingEvent>(bytes, Json)
-                        ?? throw new JsonException("The file holds null.");
-                if (e.Change is null)
-                    throw new JsonException("The file holds no change.");
-                if (e.DeliveryId == Guid.Empty)
-                    e = e with { DeliveryId = StableId(System.IO.Path.GetFileName(file), bytes) };
-                events.Add(e with { Sequence = sequence, Replayed = true });
-            }
-            catch (Exception ex) when (ex is JsonException or NotSupportedException)
-            {
-                _logger.LogError(ex, "Pending event {File} cannot be read; renamed to {Extension} and skipped", file, BadExtension);
-                try { File.Move(file, file + BadExtension); }
-                catch (Exception moveEx) when (moveEx is IOException or UnauthorizedAccessException)
-                {
-                    _logger.LogError(moveEx, "Cannot rename {File}; it will be tried again next session", file);
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // Locked (antivirus, backup) or no rights: try again next session rather than fail this one.
-                _logger.LogWarning(ex, "Pending event {File} cannot be opened now; it is skipped this session", file);
-            }
-        }
-        return events;
-    }
-
-    /// <summary>
-    /// Id for a file saved before delivery ids existed: the same for the same file on every load, so a receiver can
-    /// still recognise a repeat, and different for files with different names or contents.
-    /// </summary>
-    private static Guid StableId(string fileName, byte[] contents)
-    {
-        using var sha = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
-        sha.AppendData(System.Text.Encoding.UTF8.GetBytes(fileName));
-        sha.AppendData(contents);
-        return new Guid(sha.GetHashAndReset().AsSpan(0, 16));
-    }
-
-    /// <summary>
-    /// Creates the root folder readable only by SYSTEM, Administrators and the service account, since the files hold
+    /// Creates the folder readable only by SYSTEM, Administrators and the service account, since the database holds
     /// attribute values. A folder that already exists keeps its permissions.
     /// </summary>
     public static void CreateRoot(string root)
     {
-        if (Directory.Exists(root))
+        if (System.IO.Directory.Exists(root))
             return;
         if (!OperatingSystem.IsWindows())
         {
-            Directory.CreateDirectory(root);
+            System.IO.Directory.CreateDirectory(root);
             return;
         }
 
@@ -264,7 +557,7 @@ internal sealed class EventSpool : IDisposable
         string parent = System.IO.Path.GetDirectoryName(System.IO.Path.TrimEndingDirectorySeparator(root))!;
         try
         {
-            Directory.CreateDirectory(parent);
+            System.IO.Directory.CreateDirectory(parent);
             new DirectoryInfo(root).Create(security);
         }
         catch (UnauthorizedAccessException ex)
@@ -272,22 +565,4 @@ internal sealed class EventSpool : IDisposable
             throw NotWritable(root, parent, ex);
         }
     }
-
-    /// <summary>
-    /// Folder name for a filter: its name, with characters a file name cannot hold replaced. Names that differ only in
-    /// those characters would share a folder; filter names containing them are rejected at startup.
-    /// </summary>
-    public static string FolderName(string filterName)
-    {
-        var invalid = System.IO.Path.GetInvalidFileNameChars();
-        return new string(filterName.Select(c => invalid.Contains(c) ? '_' : c).ToArray());
-    }
-
-    private string FileOf(long sequence) => System.IO.Path.Combine(Path, sequence.ToString("D19") + Extension);
-
-    private IEnumerable<(string File, long Sequence)> Files() =>
-        Directory.EnumerateFiles(Path, "*" + Extension)
-            .Select(f => (File: f, Ok: long.TryParse(System.IO.Path.GetFileNameWithoutExtension(f), out long s), Sequence: s))
-            .Where(f => f.Ok && f.Sequence > 0)
-            .Select(f => (f.File, f.Sequence));
 }

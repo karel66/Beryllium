@@ -81,6 +81,7 @@ internal sealed class FilterChecker : IDisposable
     private volatile bool _started;
     private volatile CheckItem? _current;
     private bool _reconnectFailed;
+    private string? _lastError;
 
     /// <param name="reader">Connection for the filter check (null: every change is taken as matching, for tests).</param>
     /// <param name="connect">Opens a new connection when the current one has dropped (idle timeout, firewall).</param>
@@ -210,6 +211,7 @@ internal sealed class FilterChecker : IDisposable
             Fault = ex;
             _logger.LogError(ex, "Filter check {Checker} failed; ending the session", Name);
             _queue.CompleteAdding(); // an event reader waiting on a full queue moves on
+            _lastError = ex.Message;
             if (_current is { } failed && !_reconnectFailed && CountsAgainstEvent(ex))
                 CountFailure(failed);
             if (_onFault is not null)
@@ -244,9 +246,9 @@ internal sealed class FilterChecker : IDisposable
         }
         if (spool.RecordFailure(e) < MaxAttempts)
             return;
-        _logger.LogError("[{Filter}] Dropping {EventType} on {Dn} ({EventId}): its filter check failed {Attempts} times",
-            item.Group.Name, e.TypeName, e.Change.Dn, e.Timestamp, MaxAttempts);
-        spool.Remove(e);
+        _logger.LogError("[{Filter}] Dropping {EventType} on {Dn} ({EventId}): its filter check failed {Attempts} times; " +
+                         "moved to poison_events", item.Group.Name, e.TypeName, e.Change.Dn, e.Timestamp, MaxAttempts);
+        spool.Poison(e, $"Filter check failed {MaxAttempts} times; last error: {_lastError}");
         _current = null;
     }
 
