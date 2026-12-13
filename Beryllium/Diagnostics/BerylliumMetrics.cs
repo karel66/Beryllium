@@ -23,7 +23,7 @@ namespace Beryllium.Diagnostics;
 /// <item><c>beryllium.rest.request.duration</c> (s, per filter, outcome, status): one POST attempt. Outcomes:
 /// <c>success</c>, <c>retry</c> (408, 429, 5xx), <c>refused</c> (other statuses), <c>timeout</c>, <c>error</c>
 /// (no connection).</item>
-/// <item><c>beryllium.rest.retries</c> (per filter): attempts that failed and will be tried again.</item>
+/// <item><c>beryllium.rest.retries</c> (per filter): attempts made again after a failure, counted when the wait ends.</item>
 /// <item><c>beryllium.rest.dropped</c> (per filter, status): events dropped because the receiver refused them.</item>
 /// <item><c>beryllium.delivery.lag</c> (s, per filter): from the moment the service read the event to its delivery,
 /// including any time it spent pending across restarts.</item>
@@ -33,14 +33,20 @@ public sealed class BerylliumMetrics : IDisposable
 {
     public const string MeterName = "Beryllium";
 
-    /// <summary>How long the pending.db counts are reused before the database is read again.</summary>
+    /// <summary>
+    /// How long the pending.db counts (or a failure to read them) are reused before the database is read again.
+    /// </summary>
     internal static readonly TimeSpan SpoolCacheTime = TimeSpan.FromSeconds(5);
+
+    /// <summary>Longest wait for a lock on pending.db while collecting, so a busy database never holds up the other metrics.</summary>
+    internal static readonly TimeSpan SpoolBusyTimeout = TimeSpan.FromSeconds(1);
 
     private static readonly double[] DurationBuckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60];
     private static readonly double[] LagBuckets = [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 900, 3600, 14400, 86400];
 
     private readonly Meter _meter;
     private readonly bool _ownsMeter;
+    private readonly TimeProvider _time;
     private readonly Counter<long> _events;
     private readonly Counter<long> _sessions;
     private readonly Counter<long> _failures;
@@ -53,19 +59,21 @@ public sealed class BerylliumMetrics : IDisposable
     private volatile SpoolSource? _spool;
     private long _lastActivity; // Stopwatch timestamp of the last event read, or of the stream opening
 
-    public BerylliumMetrics(IMeterFactory meterFactory) : this(meterFactory.Create(MeterName), ownsMeter: false)
+    public BerylliumMetrics(IMeterFactory meterFactory) : this(meterFactory.Create(MeterName), ownsMeter: false, TimeProvider.System)
     {
     }
 
     /// <summary>A meter of its own (tests, or use without dependency injection); disposed with this.</summary>
-    internal BerylliumMetrics() : this(new Meter(MeterName), ownsMeter: true)
+    /// <param name="time">Clock of the pending.db cache (tests).</param>
+    internal BerylliumMetrics(TimeProvider? time = null) : this(new Meter(MeterName), ownsMeter: true, time ?? TimeProvider.System)
     {
     }
 
-    private BerylliumMetrics(Meter meter, bool ownsMeter)
+    private BerylliumMetrics(Meter meter, bool ownsMeter, TimeProvider time)
     {
         _meter = meter;
         _ownsMeter = ownsMeter;
+        _time = time;
 
         _meter.CreateObservableGauge("beryllium.stream.connected", () => _session is { Connected: true } ? 1 : 0, "{stream}",
             "1 while an eDirectory event stream is open, 0 while reconnecting or stopped.");
@@ -87,7 +95,7 @@ public sealed class BerylliumMetrics : IDisposable
         _requestDuration = _meter.CreateHistogram("beryllium.rest.request.duration", "s",
             "Duration of one POST attempt, per filter and outcome.", tags: null,
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = DurationBuckets });
-        _retries = _meter.CreateCounter<long>("beryllium.rest.retries", "{attempt}", "POST attempts that failed and will be tried again.");
+        _retries = _meter.CreateCounter<long>("beryllium.rest.retries", "{attempt}", "POST attempts made again after a failed one.");
         _dropped = _meter.CreateCounter<long>("beryllium.rest.dropped", "{event}", "Events dropped because the receiver refused them.");
         _lag = _meter.CreateHistogram("beryllium.delivery.lag", "s",
             "Time from reading an event to delivering it, per filter.", tags: null,
@@ -112,6 +120,7 @@ public sealed class BerylliumMetrics : IDisposable
         public IReadOnlyList<string> Filters { get; } = filters;
         public readonly Lock Gate = new();
         public long ReadAt;
+        public bool Read; // ReadAt is set: Counts holds the counts, or null when the read failed
         public Dictionary<string, (int Pending, int Poison)>? Counts;
     }
 
@@ -184,24 +193,26 @@ public sealed class BerylliumMetrics : IDisposable
         Dictionary<string, (int Pending, int Poison)>? counts;
         lock (spool.Gate)
         {
-            long now = Stopwatch.GetTimestamp();
-            if (spool.Counts is null || Stopwatch.GetElapsedTime(spool.ReadAt, now) >= SpoolCacheTime)
+            long now = _time.GetTimestamp();
+            if (!spool.Read || _time.GetElapsedTime(spool.ReadAt, now) >= SpoolCacheTime)
             {
                 try
                 {
-                    spool.Counts = SpoolStore.CountsOf(spool.Directory) ?? [];
-                    spool.ReadAt = now;
+                    spool.Counts = SpoolStore.CountsOf(spool.Directory, SpoolBusyTimeout) ?? [];
                 }
                 catch (Exception)
                 {
-                    // The database cannot be read just now (the service logs its own errors); report nothing rather
-                    // than stale or zero counts, so a gap shows in the data.
+                    // Busy or unreadable just now (the service logs its own errors). Report nothing rather than stale
+                    // or zero counts, so a gap shows in the data, and do not try again before the cache time.
                     spool.Counts = null;
-                    return [];
                 }
+                spool.ReadAt = now;
+                spool.Read = true;
             }
             counts = spool.Counts;
         }
+        if (counts is null)
+            return [];
         return spool.Filters.Concat(counts.Keys).Distinct(StringComparer.Ordinal)
             .Select(f => new Measurement<int>(poison ? counts.GetValueOrDefault(f).Poison : counts.GetValueOrDefault(f).Pending, Filter(f)))
             .ToList();

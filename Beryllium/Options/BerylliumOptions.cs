@@ -291,35 +291,47 @@ public sealed class RestOptions
 /// </summary>
 public sealed class MetricsOptions
 {
+    /// <summary>Path an OTLP/HTTP collector takes metrics on; added when the endpoint has no path.</summary>
+    public const string HttpMetricsPath = "/v1/metrics";
+
+    /// <summary>Longest <see cref="ExportIntervalSeconds"/> accepted (one day).</summary>
+    public const int MaxExportIntervalSeconds = 86_400;
+
     /// <summary>
-    /// OTLP endpoint to push metrics to, e.g. <c>http://collector:4317</c> (gRPC) or <c>http://collector:4318/v1/metrics</c>
-    /// (HTTP). Empty = no export. Headers such as an API key go in the standard <c>OTEL_EXPORTER_OTLP_HEADERS</c>
-    /// environment variable, not here.
+    /// OTLP endpoint to push metrics to, e.g. <c>http://collector:4317</c> (gRPC) or <c>http://collector:4318</c> (HTTP;
+    /// <c>/v1/metrics</c> is added when no path is given). Empty = no export. Headers such as an API key go in the
+    /// standard <c>OTEL_EXPORTER_OTLP_HEADERS</c> environment variable, not here.
     /// </summary>
     public string? OtlpEndpoint { get; set; }
 
-    /// <summary><c>Grpc</c> (default) or <c>HttpProtobuf</c>.</summary>
-    public OtlpProtocol OtlpProtocol { get; set; } = OtlpProtocol.Grpc;
+    /// <summary><c>Grpc</c> (default) or <c>HttpProtobuf</c>, either case. Read as text so a wrong value is reported
+    /// with the other settings problems instead of failing the configuration binding.</summary>
+    public string OtlpProtocol { get; set; } = "Grpc";
 
-    /// <summary>How often metrics are pushed.</summary>
+    /// <summary>How often metrics are pushed, 1 to <see cref="MaxExportIntervalSeconds"/>.</summary>
     public int ExportIntervalSeconds { get; set; } = 60;
 
-    /// <summary>Why the endpoint cannot be used, or null (also when it is not set).</summary>
+    /// <summary>True for <c>HttpProtobuf</c>, false for <c>Grpc</c> (or a value <see cref="Problem"/> refuses).</summary>
+    public bool UsesHttp => string.Equals(OtlpProtocol?.Trim(), "HttpProtobuf", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The endpoint the exporter is given: for HTTP, with <see cref="HttpMetricsPath"/> when it has no path.</summary>
+    public Uri EffectiveEndpoint()
+    {
+        var uri = new Uri(OtlpEndpoint!.Trim());
+        return UsesHttp && uri.AbsolutePath == "/" ? new Uri(uri, HttpMetricsPath) : uri;
+    }
+
+    /// <summary>Why the settings cannot be used, or null (also when no endpoint is set).</summary>
     public string? Problem()
     {
         if (string.IsNullOrWhiteSpace(OtlpEndpoint))
             return null;
         if (!Uri.TryCreate(OtlpEndpoint.Trim(), UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
             return "OtlpEndpoint must be an absolute http:// or https:// URL.";
-        if (ExportIntervalSeconds < 1)
-            return $"ExportIntervalSeconds must be at least 1 (it is {ExportIntervalSeconds}).";
+        if (!UsesHttp && !string.Equals(OtlpProtocol?.Trim(), "Grpc", StringComparison.OrdinalIgnoreCase))
+            return $"OtlpProtocol must be Grpc or HttpProtobuf (it is \"{OtlpProtocol}\").";
+        if (ExportIntervalSeconds is < 1 or > MaxExportIntervalSeconds)
+            return $"ExportIntervalSeconds must be between 1 and {MaxExportIntervalSeconds} (it is {ExportIntervalSeconds}).";
         return null;
     }
-}
-
-/// <summary>Transport of the OTLP metrics export.</summary>
-public enum OtlpProtocol
-{
-    Grpc,
-    HttpProtobuf,
 }

@@ -405,14 +405,15 @@ internal sealed class SpoolStore : IDisposable
 
     /// <summary>
     /// The counts of the database in <paramref name="directory"/>, read next to a running service (SQLite lets readers
-    /// share it); null when there is no database.
+    /// share it); null when there is no database. <paramref name="busyTimeout"/> is how long to wait for a lock
+    /// (30 s by default; the metrics use a short one so collection is never held up).
     /// </summary>
-    public static Dictionary<string, (int Pending, int Poison)>? CountsOf(string directory)
+    public static Dictionary<string, (int Pending, int Poison)>? CountsOf(string directory, TimeSpan? busyTimeout = null)
     {
         string path = System.IO.Path.Combine(directory, DatabaseName);
         if (!File.Exists(path))
             return null;
-        using var db = Open(path);
+        using var db = Open(path, busyTimeout);
         return ReadCounts(db, null);
     }
 
@@ -486,16 +487,17 @@ internal sealed class SpoolStore : IDisposable
         _lock.Dispose();
     }
 
-    private static SqliteConnection Open(string path)
+    private static SqliteConnection Open(string path, TimeSpan? busyTimeout = null)
     {
+        int timeoutMs = (int)(busyTimeout ?? TimeSpan.FromSeconds(30)).TotalMilliseconds;
         var db = new SqliteConnection(new SqliteConnectionStringBuilder
         {
             DataSource = path,
             Pooling = false, // the file is released on Dispose (the folder lock and tests rely on it)
-            DefaultTimeout = 30,
+            DefaultTimeout = Math.Max(1, timeoutMs / 1000),
         }.ToString());
         db.Open();
-        Execute(db, "PRAGMA busy_timeout = 30000;");
+        Execute(db, $"PRAGMA busy_timeout = {timeoutMs};");
         return db;
     }
 

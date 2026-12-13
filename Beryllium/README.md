@@ -188,12 +188,14 @@ watched and alerted on without reading the log or running `--pending`:
 | `beryllium.spool.pending` | up-down counter | `filter` | events in `pending.db` (as `--pending` shows; read at most every 5 s) |
 | `beryllium.spool.poison` | up-down counter | `filter` | events in the `poison_events` table |
 | `beryllium.rest.request.duration` | histogram (s) | `filter`, `outcome`, `http.response.status_code` | one POST attempt; outcome `success`, `retry` (408, 429, 5xx), `refused`, `timeout` or `error` (no connection) |
-| `beryllium.rest.retries` | counter | `filter` | attempts that failed and are tried again |
+| `beryllium.rest.retries` | counter | `filter` | attempts made again after a failure (counted when the wait ends) |
 | `beryllium.rest.dropped` | counter | `filter`, `http.response.status_code` | events dropped because the receiver refused them |
 | `beryllium.delivery.lag` | histogram (s) | `filter` | from reading an event to delivering it, including time pending across restarts |
 
-Every filter configured gets a `spool.pending` and `spool.poison` value, 0 when it has none, so an alert sees 0 rather
-than no data. Gauges for queues and the stream are reported only while the monitor runs.
+With `PersistPendingEvents` on (the default), every filter configured gets a `spool.pending` and `spool.poison` value,
+0 when it has none, so an alert sees 0 rather than no data; with it off there is no spool and these two are not reported
+at all. When `pending.db` cannot be read (busy for over a second, or damaged) they are left out of that collection
+rather than reported as 0. Gauges for queues and the stream are reported only while the monitor runs.
 
 Ways to read them:
 
@@ -204,12 +206,14 @@ Ways to read them:
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `Metrics:OtlpEndpoint` | empty (no export) | e.g. `http://collector:4317` for gRPC, or `http://collector:4318/v1/metrics` for HTTP |
+| `Metrics:OtlpEndpoint` | empty (no export) | e.g. `http://collector:4317` for gRPC, or `http://collector:4318` for HTTP (`/v1/metrics` is added when the URL has no path) |
 | `Metrics:OtlpProtocol` | `Grpc` | `Grpc` or `HttpProtobuf` |
-| `Metrics:ExportIntervalSeconds` | `60` | how often metrics are pushed |
+| `Metrics:ExportIntervalSeconds` | `60` | how often metrics are pushed, 1 to 86400 |
 
 Headers such as an API key go in the standard `OTEL_EXPORTER_OTLP_HEADERS` environment variable of the service, not in
-the settings file. A malformed endpoint stops the service at startup. Windows Performance Monitor does not show .NET
+the settings file. A malformed endpoint, an unknown protocol or an interval out of range stops the service at startup
+with the other settings problems. A push that fails (collector unreachable, export refused) is logged as an
+`OpenTelemetry:` warning or error, the same problem at most once every 10 minutes with the number of repeats. Windows Performance Monitor does not show .NET
 metrics; use dotnet-counters on the server, or the collector's backend for charts and alerts.
 
 Alerts worth setting: `stream.connected` = 0 for more than a few minutes; `stream.idle` above what is normal for the

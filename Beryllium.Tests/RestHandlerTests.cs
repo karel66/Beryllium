@@ -288,6 +288,86 @@ public class RestHandlerTests
     }
 
     [Fact]
+    public async Task A_stop_during_the_wait_is_not_counted_as_a_retry()
+    {
+        using var metrics = new BerylliumMetrics();
+        using var capture = new MetricCapture(metrics);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var http = new FakeHttp([Answer(HttpStatusCode.ServiceUnavailable)]);
+        var filter = new MonitoredSearch { Name = "users", BaseDn = "o=org", Url = Url };
+        var handler = new RestHandler(filter, http, Signer, new BerylliumOptions(), NullLogger<RestHandler>.Instance, metrics)
+        {
+            Delay = async (_, ct) =>
+            {
+                await stop.CancelAsync();
+                ct.ThrowIfCancellationRequested();
+            },
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handler.HandleAsync(Change, stop.Token));
+
+        Assert.Equal("retry", Assert.Single(capture.Recorded("beryllium.rest.request.duration")).Tags["outcome"]);
+        Assert.Equal(0, capture.Sum("beryllium.rest.retries"));
+    }
+
+    [Fact]
+    public async Task Reading_the_error_body_is_not_part_of_the_measured_duration()
+    {
+        using var metrics = new BerylliumMetrics();
+        using var capture = new MetricCapture(metrics);
+        var http = new FakeHttp([_ => new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new SlowContent(TimeSpan.FromSeconds(1)) }]);
+        var filter = new MonitoredSearch { Name = "users", BaseDn = "o=org", Url = Url };
+        var handler = new RestHandler(filter, http, Signer, new BerylliumOptions(), NullLogger<RestHandler>.Instance, metrics);
+
+        await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+        var attempt = Assert.Single(capture.Recorded("beryllium.rest.request.duration"));
+        Assert.Equal("refused", attempt.Tags["outcome"]);
+        Assert.InRange(attempt.Value, 0, 0.5);
+    }
+
+    /// <summary>An answer body that takes a while to arrive.</summary>
+    private sealed class SlowContent(TimeSpan delay) : HttpContent
+    {
+        protected override async Task SerializeToStreamAsync(Stream stream, System.Net.TransportContext? context)
+        {
+            await Task.Delay(delay);
+            await stream.WriteAsync("too slow"u8.ToArray());
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+    }
+
+    [Fact]
+    public async Task The_rest_handler_the_service_builds_records_metrics()
+    {
+        var services = new ServiceCollection().AddLogging();
+        new Startup(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Beryllium:Host"] = "xiam.local",
+            ["Beryllium:Rest:Seed"] = RequestSignerTests.TestSeed,
+            ["Beryllium:Filters:0:Name"] = "users",
+            ["Beryllium:Filters:0:BaseDn"] = "o=org",
+            ["Beryllium:Filters:0:Url"] = Url,
+        }).Build(), new Microsoft.Extensions.Hosting.Internal.HostingEnvironment(), AppContext.BaseDirectory)
+            .ConfigureBeryllium(services);
+        var http = new FakeHttp([Answer(HttpStatusCode.OK)]);
+        services.AddSingleton<IHttpClientFactory>(http); // replaces the real one: the last registration wins
+        using var provider = services.BuildServiceProvider();
+        using var capture = new MetricCapture(provider.GetRequiredService<BerylliumMetrics>());
+        var filter = new MonitoredSearch { Name = "users", BaseDn = "o=org", Url = Url };
+
+        var handler = provider.GetRequiredService<IFilterHandlerFactory>().Create(filter);
+        await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+        Assert.Equal("success", Assert.Single(capture.Recorded("beryllium.rest.request.duration")).Tags["outcome"]);
+    }
+
+    [Fact]
     public void Every_filter_gets_the_rest_handler()
     {
         var filter = new MonitoredSearch { Name = "1st-floor", BaseDn = "o=org", Account = Account, Url = Url };

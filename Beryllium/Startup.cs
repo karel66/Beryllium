@@ -106,7 +106,8 @@ public sealed class Startup(IConfiguration configuration, IHostEnvironment envir
 
     /// <summary>
     /// The <c>Beryllium</c> meter, always (dotnet-counters and dotnet-monitor read it from the running process), and an
-    /// OTLP push when <c>Beryllium:Metrics:OtlpEndpoint</c> is set. A bad endpoint fails the settings validation.
+    /// OTLP push when <c>Beryllium:Metrics:OtlpEndpoint</c> is set, whose failures go to the log. Bad metrics settings
+    /// fail the settings validation.
     /// </summary>
     private void ConfigureMetrics(IServiceCollection services)
     {
@@ -120,11 +121,13 @@ public sealed class Startup(IConfiguration configuration, IHostEnvironment envir
             .AddMeter(BerylliumMetrics.MeterName, "System.Runtime")
             .AddOtlpExporter((exporter, reader) =>
             {
-                exporter.Endpoint = new Uri(options.OtlpEndpoint.Trim());
-                exporter.Protocol = options.OtlpProtocol == Options.OtlpProtocol.HttpProtobuf
-                    ? OtlpExportProtocol.HttpProtobuf
-                    : OtlpExportProtocol.Grpc;
+                // Set in code, the endpoint is used as given (the SDK adds /v1/metrics only to its environment variable).
+                exporter.Endpoint = options.EffectiveEndpoint();
+                exporter.Protocol = options.UsesHttp ? OtlpExportProtocol.HttpProtobuf : OtlpExportProtocol.Grpc;
                 reader.PeriodicExportingMetricReaderOptions.ExportIntervalMilliseconds = options.ExportIntervalSeconds * 1000;
             }));
+        // The SDK reports a failed export only through its EventSources; this puts it in the service log.
+        services.AddHostedService(sp => new TelemetryErrorLog(
+            sp.GetRequiredService<ILogger<TelemetryErrorLog>>(), sp.GetRequiredService<TimeProvider>()));
     }
 }

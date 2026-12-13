@@ -107,8 +107,9 @@ public sealed class RestHandler : LoggingFilterHandler
                     return;
                 }
 
-                string answer = await ReadStartAsync(response, timeout.Token, cancellationToken);
+                // Measured up to the answer's headers, like a success; reading the error body for the log is not part of it.
                 _metrics?.RequestEnded(_filter.Name, IsTransient(response.StatusCode) ? "retry" : "refused", status, Stopwatch.GetElapsedTime(startedAt));
+                string answer = await ReadStartAsync(response, timeout.Token, cancellationToken);
                 if (!IsTransient(response.StatusCode))
                 {
                     _metrics?.Dropped(_filter.Name, status);
@@ -131,12 +132,12 @@ public sealed class RestHandler : LoggingFilterHandler
                 failure = ex.Message;
             }
 
-            _metrics?.Retrying(_filter.Name);
             var wait = retryAfter is { } ra ? TimeSpan.FromTicks(Math.Clamp(ra.Ticks, delay.Ticks, _maxDelay.Ticks)) : delay;
             Logger.Log(attempt == 1 ? LogLevel.Warning : LogLevel.Error,
                 "[{Filter}] Sending {ChangeType} {Dn} to {Url} failed (attempt {Attempt}): {Failure}. Trying again in {Wait}.",
                 _filter.Name, change.ChangeType, change.Dn, _url, attempt, failure, wait);
             await Delay(wait, cancellationToken);
+            _metrics?.Retrying(_filter.Name); // after the wait: a stop during it means no retry
             delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, _maxDelay.Ticks));
         }
     }

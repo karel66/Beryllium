@@ -6,6 +6,7 @@ using Beryllium.Options;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Beryllium.Tests;
 
@@ -14,10 +15,15 @@ public sealed class MetricsTests : IDisposable
     private static readonly MonitoredSearch Users = new() { Name = "users", BaseDn = "ou=users,o=x" };
 
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "beryllium-metrics-" + Guid.NewGuid().ToString("N"));
-    private readonly BerylliumMetrics _metrics = new();
+    private readonly FakeTimeProvider _time = new();
+    private readonly BerylliumMetrics _metrics;
     private readonly MetricCapture _capture;
 
-    public MetricsTests() => _capture = new MetricCapture(_metrics);
+    public MetricsTests()
+    {
+        _metrics = new BerylliumMetrics(_time);
+        _capture = new MetricCapture(_metrics);
+    }
 
     public void Dispose()
     {
@@ -69,7 +75,30 @@ public sealed class MetricsTests : IDisposable
 
         users.Add(Mail("cn=b,ou=users,o=x", "2"));
 
+        _time.Advance(BerylliumMetrics.SpoolCacheTime - TimeSpan.FromMilliseconds(1));
         Assert.Equal(1, _capture.Value("beryllium.spool.pending", "filter", "users")); // within the cache time
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.Equal(2, _capture.Value("beryllium.spool.pending", "filter", "users"));
+    }
+
+    [Fact]
+    public void An_unreadable_spool_reports_nothing_and_is_not_read_again_within_the_cache_time()
+    {
+        Directory.CreateDirectory(_dir);
+        string path = Path.Combine(_dir, SpoolStore.DatabaseName);
+        File.WriteAllText(path, "this is not a SQLite database, just text long enough to have a header of 100 bytes and more........");
+        _metrics.TrackSpool(_dir, ["users"]);
+
+        Assert.Empty(_capture.Observe("beryllium.spool.pending"));
+        Assert.Empty(_capture.Observe("beryllium.spool.poison"));
+
+        File.Delete(path);
+        using (var store = new SpoolStore(_dir, NullLogger.Instance))
+            store.For("users").Add(Mail("cn=a,ou=users,o=x", "1"));
+
+        Assert.Empty(_capture.Observe("beryllium.spool.pending")); // the failure is cached too
+        _time.Advance(BerylliumMetrics.SpoolCacheTime);
+        Assert.Equal(1, _capture.Value("beryllium.spool.pending", "filter", "users"));
     }
 
     [Fact]
@@ -168,12 +197,61 @@ public sealed class MetricsTests : IDisposable
         Assert.StartsWith("Beryllium:Metrics: OtlpEndpoint must be", failure);
     }
 
-    [Fact]
-    public void A_zero_export_interval_fails_the_settings_check()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5)]
+    [InlineData(MetricsOptions.MaxExportIntervalSeconds + 1)]
+    [InlineData(3_000_000)] // * 1000 would overflow an int
+    public void An_export_interval_out_of_range_fails_the_settings_check(int seconds)
     {
-        var metrics = new MetricsOptions { OtlpEndpoint = "http://collector:4318/v1/metrics", ExportIntervalSeconds = 0 };
-        Assert.Contains("ExportIntervalSeconds", metrics.Problem());
+        var metrics = new MetricsOptions { OtlpEndpoint = "http://collector:4318", ExportIntervalSeconds = seconds };
+        Assert.Contains("ExportIntervalSeconds must be between 1 and 86400", metrics.Problem());
         Assert.Null(new MetricsOptions().Problem());
+        Assert.Null(new MetricsOptions { OtlpEndpoint = "http://c:4317", ExportIntervalSeconds = MetricsOptions.MaxExportIntervalSeconds }.Problem());
+    }
+
+    [Theory]
+    [InlineData("Grpc", null)]
+    [InlineData("grpc", null)]
+    [InlineData(" HttpProtobuf ", null)]
+    [InlineData("httpprotobuf", null)]
+    [InlineData("http", "OtlpProtocol must be Grpc or HttpProtobuf")]
+    [InlineData("", "OtlpProtocol must be Grpc or HttpProtobuf")]
+    public void The_protocol_is_checked_as_text(string protocol, string? problem)
+    {
+        var metrics = new MetricsOptions { OtlpEndpoint = "http://collector:4317", OtlpProtocol = protocol };
+        if (problem is null)
+            Assert.Null(metrics.Problem());
+        else
+            Assert.StartsWith(problem, metrics.Problem());
+    }
+
+    [Fact]
+    public void An_unknown_protocol_is_reported_with_the_other_settings_problems_instead_of_failing_the_binding()
+    {
+        var services = new ServiceCollection().AddLogging();
+        StartupWith(new()
+        {
+            ["Beryllium:Metrics:OtlpEndpoint"] = "http://127.0.0.1:4317",
+            ["Beryllium:Metrics:OtlpProtocol"] = "grpc-web",
+        }).ConfigureBeryllium(services); // does not throw
+        using var provider = services.BuildServiceProvider();
+
+        Assert.Null(provider.GetService<OpenTelemetry.Metrics.MeterProvider>());
+        var ex = Assert.Throws<Microsoft.Extensions.Options.OptionsValidationException>(
+            () => provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<BerylliumOptions>>().Value);
+        Assert.Contains(ex.Failures, f => f.StartsWith("Beryllium:Metrics: OtlpProtocol must be Grpc or HttpProtobuf", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("http://collector:4318", "HttpProtobuf", "http://collector:4318/v1/metrics")]
+    [InlineData("http://collector:4318/", "HttpProtobuf", "http://collector:4318/v1/metrics")]
+    [InlineData("https://otel.example/custom/metrics", "HttpProtobuf", "https://otel.example/custom/metrics")]
+    [InlineData("http://collector:4317", "Grpc", "http://collector:4317/")]
+    public void An_http_endpoint_without_a_path_gets_the_metrics_path(string endpoint, string protocol, string expected)
+    {
+        var metrics = new MetricsOptions { OtlpEndpoint = endpoint, OtlpProtocol = protocol };
+        Assert.Equal(new Uri(expected), metrics.EffectiveEndpoint());
     }
 
     private sealed class NoHandler : IDirectoryChangeHandler
