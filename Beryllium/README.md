@@ -19,7 +19,7 @@ A .NET 10 Windows service that watches NetIQ/OpenText eDirectory and reports obj
 - **More workers per filter**: set a filter's `"Workers": 4` (1 to 32) to handle different entries in parallel. Each event goes to a worker (`Filter <name> #2`, ...) chosen by its entry's DN, so changes to one entry are still handled one at a time and in event order; changes to different entries are not ordered against each other. A rename or move goes to the worker of the new DN, where the entry's later changes go too; changes still queued under the old DN may be sent alongside it. Events replayed after a restart go to the same worker as before. The filter's handler is shared, so with `Workers` above 1 the receiver gets up to that many requests at once (never two for the same entry), and when the receiver is down each worker retries on its own: a 503 holds only the entries of that worker. The service refuses to start if `Workers` is outside 1 to 32. When a session ends on its own, the check threads finish what is queued and then the workers do, within 30 seconds in all; a thread still busy then is cancelled (a check thread's LDAP connection is dropped; queued events stay on disk for the next session). Stopping the service, also during that wait, cancels check threads and workers at once, without waiting on retries, and leaves in-flight and queued events on disk (with `PersistPendingEvents` off they are dropped, with a warning naming how many); if a handler ignores cancellation, shutdown waits up to 10 seconds (the host allows 25 seconds in all) and the next session waits for it to return (logging a warning once a minute), so an entry's changes are never handled by two threads at once.
 - **Loopback prevention**: a filter can name an `Account`, the DN of the account that acts on its changes (for example the one a REST receiver writes back to eDirectory with). Changes whose perpetrator is that DN are not reported to that filter (compared case-insensitively, ignoring spaces around `,` and `=`), so whatever handles the filter never reacts to its own writes. They are dropped on the reader side, before they are queued or saved, and logged at `Debug`. Other filters still see them. Beryllium itself never binds as that account and needs no password for it. The service refuses to start if an `Account` is not an LDAP DN. Verified live by the loopback integration test: two filters watch a temporary container, one with the monitor's own account (`Beryllium:Credentials:User`) as its `Account` and one with the first configured filter account (a1); the monitor account changes an entry there, and the change reaches only the other filter.
 - **Handlers**: every filter sends its changes to its `Url` (see *REST*); the service refuses to start if a filter has none. One handler per filter lives as long as the monitoring session. Exceptions thrown by a handler are logged and the worker carries on.
-- **REST**: `RestHandler` writes each change to the log file (and to the console in a console run) and sends it to the filter's `"Url": "https://…"` with an HTTP `POST` as JSON (camelCase, enums as strings, times ISO 8601): `filter` (its name), `account` (its `Account`, or `null`), `deliveryId`, then the change: `changeType`, `eventType`, `dn`, `previousDn`, `attributeChanges` (`attribute`, `kind`, `addedValues`, `removedValues`), `perpetrator`, `objectClass`, `changeTime`, `replayed`. The change's `EventId`, `EventTime`, `Syntax` and `DetectedAt` are not sent (they are in the log); `changeTime` is the time of the change where eDirectory gives it, otherwise when the service received the event. The header `X-Beryllium-Delivery-Id` carries `deliveryId`: a GUID made when the event is queued for the filter and saved with it, so it is the same on every attempt and after a restart, and never shared by two changes. A 2xx answer means done. No answer within `Beryllium:Rest:TimeoutSeconds` (30), 408, 429 or 5xx is tried again after 1 s, doubling up to `Rest:MaxRetryDelaySeconds` (300), or after the server's `Retry-After`, until it succeeds; the filter's later events wait (with more than one worker, only those on the same worker), keeping the order, and stay in the pending-events folder. Any other answer (400, 401, 404, ...) is logged as an error with the start of the answer and the event is dropped. Since delivery is at least once (a stop or reconnect during a retry sends the event again later), the receiver should ignore a `deliveryId` it has seen. The URL is required and must be `https`, or `http` to localhost; the service refuses to start otherwise. The shipped `appsettings.json` has placeholder `http://127.0.0.1:5080/...` URLs; set the real ones in the server settings file. Every request carries a TOTP code (see *Authorization (TOTP)*).
+- **REST**: `RestHandler` writes each change to the log file (and to the console in a console run) and sends it to the filter's `"Url": "https://…"` with an HTTP `POST` as JSON (camelCase, enums as strings, times ISO 8601): `filter` (its name), `account` (its `Account`, or `null`), `deliveryId`, then the change: `changeType`, `eventType`, `dn`, `previousDn`, `attributeChanges` (`attribute`, `kind`, `addedValues`, `removedValues`), `perpetrator`, `objectClass`, `changeTime`, `replayed`. The change's `EventId`, `EventTime`, `Syntax` and `DetectedAt` are not sent (they are in the log); `changeTime` is the time of the change where eDirectory gives it, otherwise when the service received the event. The header `X-Beryllium-Delivery-Id` carries `deliveryId`: a GUID made when the event is queued for the filter and saved with it, so it is the same on every attempt and after a restart, and never shared by two changes. A 2xx answer means done. No answer within `Beryllium:Rest:TimeoutSeconds` (30), 408, 429 or 5xx is tried again after 1 s, doubling up to `Rest:MaxRetryDelaySeconds` (300), or after the server's `Retry-After`, until it succeeds; the filter's later events wait (with more than one worker, only those on the same worker), keeping the order, and stay in the pending-events folder. Any other answer (400, 401, 404, ...) is logged as an error with the start of the answer and the event is dropped. Since delivery is at least once (a stop or reconnect during a retry sends the event again later), the receiver should ignore a `deliveryId` it has seen. The URL is required and must be `https`, or `http` to localhost; the service refuses to start otherwise. The shipped `appsettings.json` has placeholder `http://127.0.0.1:5080/...` URLs; set the real ones in the server settings file. Every request is signed (see *Request signing*).
 
 ## eDirectory prerequisites
 
@@ -108,25 +108,37 @@ To replace the certificate, list both thumbprints in `Certificates` (a value mad
 
 The values can also be set as environment variables, e.g. `Beryllium__Credentials__Password`, and a filter's settings by its position in `Filters` (0 = first), e.g. `Beryllium__Filters__0__Url`. Without `Beryllium:Credentials` the monitor binds anonymously, which eDirectory refuses for event monitoring.
 
-For development, `appsettings.Development.json` holds the lab host, credentials, sample TOTP seed and a certificate thumbprint in `CurrentUser\My` (no elevation needed to make one: use `-CertStoreLocation Cert:\CurrentUser\My` and skip the icacls step), and `--protect` reads it when `DOTNET_ENVIRONMENT=Development`. Those encrypted credentials decrypt only on the computer that has that certificate.
+For development, `appsettings.Development.json` holds the lab host, credentials, sample signing seed and a certificate thumbprint in `CurrentUser\My` (no elevation needed to make one: use `-CertStoreLocation Cert:\CurrentUser\My` and skip the icacls step), and `--protect` reads it when `DOTNET_ENVIRONMENT=Development`. Those encrypted credentials decrypt only on the computer that has that certificate.
 
-### Authorization (TOTP)
+### Request signing
 
-Every POST carries a time-based one-time password (RFC 6238) in the `Authorization` header, the same way Rubidium does:
+Every POST carries two headers that let the receiver check who sent it, that the body is unchanged and that it is recent:
 
 ```
-Authorization: TOTP 12345678
+X-Beryllium-Timestamp: 1765526401
+X-Beryllium-Signature: sha256=3f0a…(64 lowercase hex digits)
 ```
 
 | Setting | Required | Meaning |
 |---|---|---|
 | `Beryllium:Rest:Seed` | yes | Shared secret: exactly 32 base32 characters (`A`–`Z`, `2`–`7`, no `=`), which is 20 bytes, or that seed encrypted with `Beryllium.exe --protect` (`cms:…`, recommended). All filters use it. Never written to the log. |
 
-The code is 8 digits, made with HMAC-SHA1 from the seed and the Unix time in **1-second steps**, just before each
-attempt is sent (a retry gets a new code). The receiver must use the same seed, digit count and step. Because a code
-changes every second, the receiver should also accept a few steps either side of its own time, to allow for clock drift
-and the time the request takes; keep both machines synchronised with NTP. A receiver that answers `401` makes the event
-dropped like any other refusal, and the error in the log says to check the seed and the clocks.
+`X-Beryllium-Timestamp` is the Unix time in seconds when the attempt is sent. The signature is HMAC-SHA256, keyed with
+the 20 bytes the seed decodes to, over the UTF-8 bytes of `{timestamp}.{deliveryId}.{rawBody}`: the timestamp header as
+sent, the `X-Beryllium-Delivery-Id` header (lowercase GUID with hyphens) and the request body exactly as received. Each
+attempt is signed just before it is sent, so a retry has a new timestamp and signature; the body and delivery id stay the
+same. There is no `Authorization` header.
+
+A receiver that verifies it should:
+
+1. Read the raw body before parsing it (JSON parsed and written again would not match).
+2. Compute the signature and compare it with the header in constant time (e.g. `CryptographicOperations.FixedTimeEquals`).
+3. Refuse a timestamp more than a few minutes from its own clock (5 minutes is usual), and a signature it has already
+   accepted within that window: that is a replay. Keep the clocks synchronised with NTP, but a few seconds of drift do not matter.
+4. As before, ignore a `deliveryId` it has already handled: a retry is a new, valid request for the same change.
+
+A receiver that answers `401` makes the event dropped like any other refusal, and the error in the log says to check the
+seed and the clocks. `Beryllium.Tests.Receiver` checks the headers this way.
 
 `appsettings.Development.json` contains the sample seed from Rubidium's README for local development; the shipped
 `appsettings.json` leaves `Rest:Seed` empty. Set a new random seed for each
@@ -140,7 +152,7 @@ $seed | C:\Services\Beryllium\Beryllium.exe --protect
 ```
 
 Put the printed `cms:…` value in `Rest:Seed` and hand `$seed` to the receivers over a safe channel. The seed is a secret:
-anyone who has it can make valid codes. Prefer `https://` URLs so codes can't be read off the network. Redirects (`3xx`)
+anyone who has it can sign requests. The signature does not hide the body; use `https://` URLs so changes can't be read off the network. Redirects (`3xx`)
 are not followed; set `Url` to the final endpoint.
 
 ### Logging

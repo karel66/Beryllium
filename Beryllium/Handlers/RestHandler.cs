@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Beryllium.Http;
@@ -20,9 +19,9 @@ namespace Beryllium.Handlers;
 /// <item>Any other answer (400, 401, 404, ...): logged as an error with the start of the answer, and the event is dropped,
 /// so one event the receiver refuses cannot stop the filter.</item>
 /// </list>
-/// Each attempt carries "Authorization: TOTP &lt;code&gt;" (<see cref="Totp"/>, from <see cref="RestOptions.Seed"/>), made
-/// just before it is sent, since a code is valid for one second only. A receiver that refuses the code with 401 makes
-/// the event dropped like any other refusal.
+/// Each attempt carries <c>X-Beryllium-Timestamp</c> and <c>X-Beryllium-Signature</c> (<see cref="RequestSigner"/>, keyed
+/// with <see cref="RestOptions.Seed"/>), made just before it is sent over the exact body bytes, so a retry is signed with
+/// a new timestamp. A receiver that refuses the signature with 401 makes the event dropped like any other refusal.
 /// When the service stops (or the filter's session restarts) during the wait, the event stays pending and is sent again
 /// later, so the receiver may get an event twice; the <c>X-Beryllium-Delivery-Id</c> header (and <c>deliveryId</c> in the
 /// body) lets it recognise repeats.
@@ -31,9 +30,6 @@ public sealed class RestHandler : LoggingFilterHandler
 {
     /// <summary>Name of the HttpClient (IHttpClientFactory) the handler posts with.</summary>
     public const string HttpClientName = "Beryllium.Rest";
-
-    /// <summary>Scheme of the Authorization header, as Rubidium sends it.</summary>
-    public const string AuthorizationScheme = "TOTP";
 
     /// <summary>Header with the change's <see cref="DirectoryChangeEvent.DeliveryId"/>, the same on every attempt and replay.</summary>
     public const string DeliveryIdHeader = "X-Beryllium-Delivery-Id";
@@ -48,11 +44,11 @@ public sealed class RestHandler : LoggingFilterHandler
     private readonly MonitoredSearch _filter;
     private readonly Uri _url;
     private readonly IHttpClientFactory _clients;
-    private readonly Totp _totp;
+    private readonly RequestSigner _signer;
     private readonly TimeSpan _timeout;
     private readonly TimeSpan _maxDelay;
 
-    public RestHandler(MonitoredSearch filter, IHttpClientFactory clients, Totp totp, BerylliumOptions options, ILogger<RestHandler> logger)
+    public RestHandler(MonitoredSearch filter, IHttpClientFactory clients, RequestSigner signer, BerylliumOptions options, ILogger<RestHandler> logger)
         : base(logger)
     {
         if (MonitoredSearch.UrlProblem(filter.Url) is { } problem)
@@ -60,7 +56,7 @@ public sealed class RestHandler : LoggingFilterHandler
         _filter = filter;
         _url = new Uri(filter.Url!.Trim());
         _clients = clients;
-        _totp = totp;
+        _signer = signer;
         _timeout = TimeSpan.FromSeconds(Math.Max(1, options.Rest.TimeoutSeconds));
         _maxDelay = TimeSpan.FromSeconds(Math.Max(1, options.Rest.MaxRetryDelaySeconds));
     }
@@ -72,7 +68,9 @@ public sealed class RestHandler : LoggingFilterHandler
     {
         await base.HandleAsync(change, cancellationToken);
 
-        var payload = RestEventPayload.From(change, _filter.ServiceAccountDn);
+        // Serialized once: the signature covers these exact bytes, and every attempt sends the same body.
+        byte[] body = JsonSerializer.SerializeToUtf8Bytes(RestEventPayload.From(change, _filter.ServiceAccountDn), JsonOptions);
+        string deliveryId = change.DeliveryId.ToString("D");
         var delay = TimeSpan.FromSeconds(1);
         for (int attempt = 1; ; attempt++)
         {
@@ -83,12 +81,13 @@ public sealed class RestHandler : LoggingFilterHandler
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeout.CancelAfter(_timeout);
-                using var request = new HttpRequestMessage(HttpMethod.Post, _url)
-                {
-                    Content = JsonContent.Create(payload, options: JsonOptions),
-                };
-                request.Headers.Authorization = new AuthenticationHeaderValue(AuthorizationScheme, _totp.Current());
-                request.Headers.TryAddWithoutValidation(DeliveryIdHeader, change.DeliveryId.ToString());
+                var content = new ByteArrayContent(body);
+                content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+                using var request = new HttpRequestMessage(HttpMethod.Post, _url) { Content = content };
+                var (timestamp, signature) = _signer.Sign(change.DeliveryId, body);
+                request.Headers.TryAddWithoutValidation(DeliveryIdHeader, deliveryId);
+                request.Headers.TryAddWithoutValidation(RequestSigner.TimestampHeader, timestamp);
+                request.Headers.TryAddWithoutValidation(RequestSigner.SignatureHeader, signature);
 
                 using var response = await _clients.CreateClient(HttpClientName).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
                 if (response.IsSuccessStatusCode)
@@ -99,16 +98,16 @@ public sealed class RestHandler : LoggingFilterHandler
                     return;
                 }
 
-                string body = await ReadStartAsync(response, timeout.Token, cancellationToken);
+                string answer = await ReadStartAsync(response, timeout.Token, cancellationToken);
                 if (!IsTransient(response.StatusCode))
                 {
                     Logger.LogError("[{Filter}] {Url} refused {ChangeType} {Dn} ({EventId}) with {Status} {Reason}: {Body}. The event is dropped.{Hint}",
-                        _filter.Name, _url, change.ChangeType, change.Dn, change.EventId, (int)response.StatusCode, response.ReasonPhrase, body,
+                        _filter.Name, _url, change.ChangeType, change.Dn, change.EventId, (int)response.StatusCode, response.ReasonPhrase, answer,
                         RefusalHint(response));
                     return;
                 }
                 retryAfter = RetryAfter(response);
-                failure = $"{(int)response.StatusCode} {response.ReasonPhrase}: {body}";
+                failure = $"{(int)response.StatusCode} {response.ReasonPhrase}: {answer}";
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
@@ -142,7 +141,7 @@ public sealed class RestHandler : LoggingFilterHandler
     private static string RefusalHint(HttpResponseMessage response)
     {
         if (response.StatusCode == HttpStatusCode.Unauthorized)
-            return " Check that the receiver has the same Rest:Seed and that both clocks are right (a code is valid for one second).";
+            return " Check that the receiver has the same Rest:Seed, checks the signature over the raw body, and that both clocks agree.";
         if ((int)response.StatusCode is >= 300 and < 400)
             return response.Headers.Location is { } location
                 ? $" Redirects are not followed (Location: {location}); set Url to the final endpoint."

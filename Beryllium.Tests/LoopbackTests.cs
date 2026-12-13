@@ -101,7 +101,7 @@ public class LoopbackTests
     [Fact]
     public void The_validator_reports_every_filter()
     {
-        var options = new BerylliumOptions { Filters = [Users(dn: "not a dn"), Users(url: "http://idm.example/")], Rest = { Seed = TotpTests.TestSeed } };
+        var options = new BerylliumOptions { Filters = [Users(dn: "not a dn"), Users(url: "http://idm.example/")], Rest = { Seed = RequestSignerTests.TestSeed } };
         var result = new SettingsValidator().Validate(null, options);
         Assert.True(result.Failed);
         Assert.Equal(2, result.Failures!.Count());
@@ -114,7 +114,7 @@ public class LoopbackTests
         {
             Credentials = new Credentials { User = "cn=admin,ou=users,o=sys", Password = "plain" },
             Filters = [Users()],
-            Rest = { Seed = TotpTests.TestSeed },
+            Rest = { Seed = RequestSignerTests.TestSeed },
         };
         var problem = Assert.Single(new SettingsValidator().Validate(null, options).Failures!);
         Assert.StartsWith("Beryllium:Credentials (monitor account): Password cannot be decrypted", problem);

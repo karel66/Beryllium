@@ -81,8 +81,8 @@ public sealed class Startup(IConfiguration configuration, IHostEnvironment envir
         // RestHandler sets its own timeout per attempt; the client's per-request log lines would repeat every event.
         services.TryAddSingleton(TimeProvider.System);
         // Reading Value runs the options validation first, so a bad seed fails with the usual configuration error.
-        services.AddSingleton(sp => new Totp(
-            Totp.DecodeSeed(sp.GetRequiredService<IOptions<BerylliumOptions>>().Value.Rest.Seed),
+        services.AddSingleton(sp => new RequestSigner(
+            RequestSigner.DecodeSeed(sp.GetRequiredService<IOptions<BerylliumOptions>>().Value.Rest.Seed),
             sp.GetRequiredService<TimeProvider>()));
         services.AddHttpClient(RestHandler.HttpClientName, client => client.Timeout = Timeout.InfiniteTimeSpan)
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })

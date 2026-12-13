@@ -1,11 +1,12 @@
 // Local test receiver for Beryllium's RestHandler.
 // Usage: dotnet run --project Beryllium.Tests.Receiver -- <seed> <log file> [failFirst|down]
-//   Checks "Authorization: TOTP <code>" against the seed (+-2 one-second steps), answers 401 when it does not match.
+//   Checks X-Beryllium-Signature (HMAC-SHA256 with the seed over "{timestamp}.{deliveryId}.{raw body}") and answers 401
+//   when it does not match, when X-Beryllium-Timestamp is more than 5 minutes from this clock, or when the same
+//   signature was already accepted (a replay).
 //   With failFirst, the first attempt of every delivery id gets 503, so the retry is exercised; with down, every request gets 503.
 // Also: dotnet run --project Beryllium.Tests.Receiver -- touch <dn> set <value> | clear  (see Touch.cs)
 // Building this project also builds Beryllium. While the service runs from Beryllium\bin, build this project once
 // with the service stopped, then use "dotnet run --no-build --project ..." so the locked service exe is not rebuilt.
-using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using Beryllium.Tests.Receiver;
@@ -27,6 +28,8 @@ bool failFirst = args.Length > 2 && args[2] == "failFirst";
 bool down = args.Length > 2 && args[2] == "down";
 byte[] key = Base32(seed);
 var seen = new ConcurrentDictionary<string, int>();
+var accepted = new ConcurrentDictionary<string, long>(); // signature -> timestamp, kept for the tolerance window
+const long ToleranceSeconds = 300;
 var logLock = new SemaphoreSlim(1, 1); // requests arrive in parallel when a filter has more than one worker
 
 var builder = WebApplication.CreateSlimBuilder();
@@ -36,18 +39,33 @@ var app = builder.Build();
 
 app.MapPost("/beryllium/{filter}", async (string filter, HttpRequest request) =>
 {
-    string body = await new StreamReader(request.Body).ReadToEndAsync();
-    string auth = request.Headers.Authorization.ToString();
+    // Verify over the raw bytes, before parsing: re-serialized JSON would not match.
+    using var buffer = new MemoryStream();
+    await request.Body.CopyToAsync(buffer);
+    byte[] raw = buffer.ToArray();
+    string body = System.Text.Encoding.UTF8.GetString(raw);
     string deliveryId = request.Headers["X-Beryllium-Delivery-Id"].ToString();
+    string timestamp = request.Headers["X-Beryllium-Timestamp"].ToString();
+    string signature = request.Headers["X-Beryllium-Signature"].ToString();
     int attempt = seen.AddOrUpdate(deliveryId, 1, (_, n) => n + 1);
     long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-    int? drift = null;
-    if (auth.StartsWith("TOTP ") && auth.Length == 13)
-        for (int d = -2; d <= 2 && drift is null; d++)
-            if (CryptographicOperations.FixedTimeEquals(System.Text.Encoding.ASCII.GetBytes(Code(key, now + d)), System.Text.Encoding.ASCII.GetBytes(auth[5..])))
-                drift = d;
-    int status = drift is null ? 401 : down || (failFirst && attempt == 1) ? 503 : 200;
-    string line = $"{DateTime.Now:HH:mm:ss.fff} {filter} delivery={deliveryId} attempt={attempt} auth={(drift is null ? "INVALID" : $"ok(step {drift:+0;-0;0})")} -> {status}\n  {body}\n";
+    foreach (var old in accepted.Where(a => a.Value < now - ToleranceSeconds))
+        accepted.TryRemove(old.Key, out _);
+
+    string auth;
+    if (!long.TryParse(timestamp, out long ts))
+        auth = "INVALID(no timestamp)";
+    else if (Math.Abs(now - ts) > ToleranceSeconds)
+        auth = $"INVALID(skew {now - ts}s)";
+    else if (!CryptographicOperations.FixedTimeEquals(System.Text.Encoding.ASCII.GetBytes(Sign(key, timestamp, deliveryId, raw)),
+                 System.Text.Encoding.ASCII.GetBytes(signature)))
+        auth = "INVALID(signature)";
+    else if (!accepted.TryAdd(signature, ts))
+        auth = "INVALID(replay)";
+    else
+        auth = $"ok(skew {now - ts:+0;-0;0}s)";
+    int status = !auth.StartsWith("ok") ? 401 : down || (failFirst && attempt == 1) ? 503 : 200;
+    string line = $"{DateTime.Now:HH:mm:ss.fff} {filter} delivery={deliveryId} attempt={attempt} auth={auth} -> {status}\n  {body}\n";
     await logLock.WaitAsync();
     try
     {
@@ -62,14 +80,10 @@ app.MapPost("/beryllium/{filter}", async (string filter, HttpRequest request) =>
 });
 app.Run();
 
-static string Code(byte[] key, long counter)
+static string Sign(byte[] key, string timestamp, string deliveryId, byte[] body)
 {
-    Span<byte> message = stackalloc byte[8];
-    BinaryPrimitives.WriteInt64BigEndian(message, counter);
-    var hash = HMACSHA1.HashData(key, message.ToArray());
-    int offset = hash[^1] & 0x0F;
-    int value = BinaryPrimitives.ReadInt32BigEndian(hash.AsSpan(offset, 4)) & 0x7FFF_FFFF;
-    return (value % 100_000_000).ToString("D8");
+    byte[] prefix = System.Text.Encoding.UTF8.GetBytes($"{timestamp}.{deliveryId}.");
+    return "sha256=" + Convert.ToHexStringLower(HMACSHA256.HashData(key, (byte[])[.. prefix, .. body]));
 }
 
 static byte[] Base32(string text)

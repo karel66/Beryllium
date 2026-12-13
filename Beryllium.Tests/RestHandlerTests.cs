@@ -33,7 +33,7 @@ public class RestHandlerTests
 
     private static readonly FakeTimeProvider Clock = new(DateTimeOffset.FromUnixTimeSeconds(1111111109));
 
-    private static Totp Totp => new(Base32.Decode(TotpTests.TestSeed), Clock);
+    private static RequestSigner Signer => new(Base32.Decode(RequestSignerTests.TestSeed), Clock);
 
     private static (RestHandler Handler, FakeHttp Http, List<TimeSpan> Waits) Create(
         string? account = Account, int maxRetryDelaySeconds = 300, params Func<HttpRequestMessage, HttpResponseMessage>[] answers)
@@ -42,7 +42,7 @@ public class RestHandlerTests
         var options = new BerylliumOptions { Rest = { MaxRetryDelaySeconds = maxRetryDelaySeconds } };
         var filter = new MonitoredSearch { Name = "users", BaseDn = "ou=users,o=org", Account = account, Url = Url };
         var waits = new List<TimeSpan>();
-        var handler = new RestHandler(filter, http, Totp, options, NullLogger<RestHandler>.Instance)
+        var handler = new RestHandler(filter, http, Signer, options, NullLogger<RestHandler>.Instance)
         {
             Delay = (wait, ct) => { waits.Add(wait); return Task.CompletedTask; },
         };
@@ -64,8 +64,11 @@ public class RestHandlerTests
         Assert.Equal(Url, request.Uri);
         Assert.Equal("application/json", request.ContentType);
         Assert.Equal("6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b", request.DeliveryId);
-        // RFC 6238 test key at Unix time 1111111109 with 1-second steps.
-        Assert.Equal($"TOTP {Totp.Compute(System.Text.Encoding.ASCII.GetBytes("12345678901234567890"), 1111111109)}", request.Authorization);
+        Assert.Equal("utf-8", request.CharSet);
+        Assert.Null(request.Authorization);
+        Assert.Equal("1111111109", request.Timestamp);
+        Assert.Equal(RequestSigner.Compute(Base32.Decode(RequestSignerTests.TestSeed), 1111111109, Change.DeliveryId,
+            System.Text.Encoding.UTF8.GetBytes(request.Body)), request.Signature);
 
         var json = JsonDocument.Parse(request.Body).RootElement;
         Assert.Equal("users", json.GetProperty("filter").GetString());
@@ -122,19 +125,20 @@ public class RestHandlerTests
     }
 
     [Fact]
-    public async Task Every_attempt_gets_a_fresh_code()
+    public async Task Every_attempt_is_signed_with_a_fresh_timestamp()
     {
         var clock = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1111111109));
         var http = new FakeHttp([Answer(HttpStatusCode.ServiceUnavailable), Answer(HttpStatusCode.OK)]);
         var filter = new MonitoredSearch { Name = "users", BaseDn = "o=org", Url = Url };
-        var handler = new RestHandler(filter, http, new Totp(Base32.Decode(TotpTests.TestSeed), clock), new BerylliumOptions(),
+        var handler = new RestHandler(filter, http, new RequestSigner(Base32.Decode(RequestSignerTests.TestSeed), clock), new BerylliumOptions(),
             NullLogger<RestHandler>.Instance) { Delay = (wait, _) => { clock.Advance(wait); return Task.CompletedTask; } };
 
         await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
         Assert.Equal(2, http.Requests.Count);
-        Assert.NotEqual(http.Requests[0].Authorization, http.Requests[1].Authorization);
-        Assert.All(http.Requests, r => Assert.Matches("^TOTP [0-9]{8}$", r.Authorization!));
+        Assert.Equal(["1111111109", "1111111110"], http.Requests.Select(r => r.Timestamp));
+        Assert.NotEqual(http.Requests[0].Signature, http.Requests[1].Signature);
+        Assert.All(http.Requests, r => Assert.Matches("^sha256=[0-9a-f]{64}$", r.Signature!));
     }
 
     [Fact]
@@ -220,7 +224,7 @@ public class RestHandlerTests
         };
         var options = new BerylliumOptions { Rest = { TimeoutSeconds = 1 } };
         var filter = new MonitoredSearch { Name = "users", BaseDn = "o=org", Url = Url };
-        var handler = new RestHandler(filter, http, Totp, options, NullLogger<RestHandler>.Instance) { Delay = (_, _) => Task.CompletedTask };
+        var handler = new RestHandler(filter, http, Signer, options, NullLogger<RestHandler>.Instance) { Delay = (_, _) => Task.CompletedTask };
 
         await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -231,7 +235,7 @@ public class RestHandlerTests
     public void Every_filter_gets_the_rest_handler()
     {
         var filter = new MonitoredSearch { Name = "1st-floor", BaseDn = "o=org", Account = Account, Url = Url };
-        var services = new ServiceCollection().AddLogging().AddSingleton(new BerylliumOptions()).AddSingleton(Totp);
+        var services = new ServiceCollection().AddLogging().AddSingleton(new BerylliumOptions()).AddSingleton(Signer);
         services.AddHttpClient(RestHandler.HttpClientName);
         using var provider = services.BuildServiceProvider();
 
@@ -274,7 +278,7 @@ public class RestHandlerTests
         var configuration = new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Beryllium:Host"] = "xiam.local",
-            ["Beryllium:Rest:Seed"] = TotpTests.TestSeed,
+            ["Beryllium:Rest:Seed"] = RequestSignerTests.TestSeed,
             ["Beryllium:Filters:0:Name"] = "users",
             ["Beryllium:Filters:0:BaseDn"] = "o=org",
             ["Beryllium:Filters:0:Url"] = Url,
@@ -286,7 +290,7 @@ public class RestHandlerTests
 
         var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient(RestHandler.HttpClientName);
         Assert.Equal(Timeout.InfiniteTimeSpan, client.Timeout);
-        Assert.Matches("^[0-9]{8}$", provider.GetRequiredService<Totp>().Current());
+        Assert.Matches("^sha256=[0-9a-f]{64}$", provider.GetRequiredService<RequestSigner>().Sign(Guid.NewGuid(), "{}"u8).Signature);
 
         var factoryOptions = provider.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.Extensions.Http.HttpClientFactoryOptions>>()
             .Get(RestHandler.HttpClientName);
@@ -300,7 +304,8 @@ public class RestHandlerTests
         Assert.Equal(TimeSpan.FromSeconds(25), hostOptions.ShutdownTimeout);
     }
 
-    private sealed record Sent(HttpMethod Method, string Uri, string? ContentType, string? DeliveryId, string? Authorization, string Body);
+    private sealed record Sent(HttpMethod Method, string Uri, string? ContentType, string? CharSet, string? DeliveryId,
+        string? Authorization, string? Timestamp, string? Signature, string Body);
 
     /// <summary>An IHttpClientFactory whose clients answer from a list instead of the network, and record what was sent.</summary>
     private sealed class FakeHttp(Func<HttpRequestMessage, HttpResponseMessage>[] answers) : HttpMessageHandler, IHttpClientFactory
@@ -319,11 +324,15 @@ public class RestHandlerTests
         {
             string body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(ct);
             Requests.Add(new Sent(request.Method, request.RequestUri!.ToString(), request.Content?.Headers.ContentType?.MediaType,
-                request.Headers.TryGetValues(RestHandler.DeliveryIdHeader, out var ids) ? ids.Single() : null,
-                request.Headers.Authorization?.ToString(), body));
+                request.Content?.Headers.ContentType?.CharSet, Header(request, RestHandler.DeliveryIdHeader),
+                request.Headers.Authorization?.ToString(), Header(request, RequestSigner.TimestampHeader),
+                Header(request, RequestSigner.SignatureHeader), body));
             if (Respond is not null)
                 return await Respond(request, ct);
             return answers[Math.Min(Requests.Count, answers.Length) - 1](request);
         }
+
+        private static string? Header(HttpRequestMessage request, string name) =>
+            request.Headers.TryGetValues(name, out var values) ? values.Single() : null;
     }
 }

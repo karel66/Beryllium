@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using Beryllium.Http;
 using Beryllium.Options;
@@ -5,40 +6,51 @@ using Microsoft.Extensions.Time.Testing;
 
 namespace Beryllium.Tests;
 
-public class TotpTests
+public class RequestSignerTests
 {
-    /// <summary>The RFC 6238 test key "12345678901234567890" in base32.</summary>
+    /// <summary>The key "12345678901234567890" (RFC 6238's test key) in base32.</summary>
     internal const string TestSeed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 
     private static readonly byte[] RfcKey = Encoding.ASCII.GetBytes("12345678901234567890");
 
-    [Theory]
-    // RFC 6238 appendix B, SHA1 column. The RFC uses 30-second steps, so the counter is time / 30.
-    [InlineData(59L, "94287082")]
-    [InlineData(1111111109L, "07081804")]
-    [InlineData(1111111111L, "14050471")]
-    [InlineData(1234567890L, "89005924")]
-    [InlineData(2000000000L, "69279037")]
-    [InlineData(20000000000L, "65353130")]
-    public void Matches_the_rfc_6238_test_vectors(long unixSeconds, string expected) =>
-        Assert.Equal(expected, Totp.Compute(RfcKey, unixSeconds / 30));
+    private static readonly Guid DeliveryId = Guid.Parse("6F1C2B3A-4D5E-4F60-8A7B-9C0D1E2F3A4B");
 
     [Fact]
-    public void Uses_one_second_steps()
+    public void Signs_timestamp_delivery_id_and_raw_body_with_hmac_sha256()
     {
-        var time = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1111111109));
-        var totp = new Totp(RfcKey, time);
+        byte[] body = Encoding.UTF8.GetBytes("{\"dn\":\"cn=jürgen,o=org\"}");
 
-        var first = totp.Current();
-        time.Advance(TimeSpan.FromMilliseconds(999));
-        Assert.Equal(first, totp.Current());
-        time.Advance(TimeSpan.FromMilliseconds(1));
-        var second = totp.Current();
+        string signature = RequestSigner.Compute(RfcKey, 1111111109, DeliveryId, body);
 
-        Assert.Equal(Totp.Compute(RfcKey, 1111111109), first);
-        Assert.Equal(Totp.Compute(RfcKey, 1111111110), second);
-        Assert.NotEqual(first, second);
-        Assert.Matches("^[0-9]{8}$", second);
+        // What a receiver computes: HMAC-SHA256 over "{timestamp}.{deliveryId}.{rawBody}" as UTF-8, lowercase hex.
+        string message = "1111111109.6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b." + Encoding.UTF8.GetString(body);
+        string expected = "sha256=" + Convert.ToHexStringLower(HMACSHA256.HashData(RfcKey, Encoding.UTF8.GetBytes(message)));
+        Assert.Equal(expected, signature);
+        Assert.Matches("^sha256=[0-9a-f]{64}$", signature);
+    }
+
+    [Fact]
+    public void Any_change_to_timestamp_id_or_body_changes_the_signature()
+    {
+        byte[] body = "{\"a\":1}"u8.ToArray();
+        string signature = RequestSigner.Compute(RfcKey, 1000, DeliveryId, body);
+
+        Assert.NotEqual(signature, RequestSigner.Compute(RfcKey, 1001, DeliveryId, body));
+        Assert.NotEqual(signature, RequestSigner.Compute(RfcKey, 1000, Guid.NewGuid(), body));
+        Assert.NotEqual(signature, RequestSigner.Compute(RfcKey, 1000, DeliveryId, "{\"a\":2}"u8.ToArray()));
+        Assert.NotEqual(signature, RequestSigner.Compute(Encoding.ASCII.GetBytes("another key 12345678"), 1000, DeliveryId, body));
+    }
+
+    [Fact]
+    public void Signs_with_the_current_unix_time_in_seconds()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1111111109).AddMilliseconds(999));
+        var signer = new RequestSigner(RfcKey, time);
+
+        var (timestamp, signature) = signer.Sign(DeliveryId, "{}"u8);
+
+        Assert.Equal("1111111109", timestamp);
+        Assert.Equal(RequestSigner.Compute(RfcKey, 1111111109, DeliveryId, "{}"u8), signature);
     }
 
     [Theory]
@@ -64,9 +76,9 @@ public class TotpTests
     [Fact]
     public void A_seed_is_taken_plain_or_protected()
     {
-        Assert.Equal(RfcKey, Totp.DecodeSeed(TestSeed));
-        Assert.Equal(RfcKey, Totp.DecodeSeed($" {TestSeed} "));
-        Assert.Equal(RfcKey, Totp.DecodeSeed(ProtectedPassword.Protect(TestSeed, [TestCertificates.Default])));
+        Assert.Equal(RfcKey, RequestSigner.DecodeSeed(TestSeed));
+        Assert.Equal(RfcKey, RequestSigner.DecodeSeed($" {TestSeed} "));
+        Assert.Equal(RfcKey, RequestSigner.DecodeSeed(ProtectedPassword.Protect(TestSeed, [TestCertificates.Default])));
     }
 
     [Theory]
@@ -77,7 +89,7 @@ public class TotpTests
     [InlineData("cms:bm90IGEgdmFsdWU=", "it cannot be decrypted")]
     public void A_bad_seed_is_rejected_without_showing_it(string? seed, string problem)
     {
-        var message = Totp.SeedProblem(seed);
+        var message = RequestSigner.SeedProblem(seed);
         Assert.NotNull(message);
         Assert.Contains(problem, message);
         if (!string.IsNullOrWhiteSpace(seed))
@@ -87,7 +99,7 @@ public class TotpTests
     [Fact]
     public void A_protected_seed_that_is_not_a_seed_is_rejected()
     {
-        var message = Totp.SeedProblem(ProtectedPassword.Protect("not a seed", [TestCertificates.Default]));
+        var message = RequestSigner.SeedProblem(ProtectedPassword.Protect("not a seed", [TestCertificates.Default]));
         Assert.Contains("exactly 32 base32 characters", message);
         Assert.DoesNotContain("not a seed", message);
     }

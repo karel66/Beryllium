@@ -241,7 +241,7 @@ public sealed class SettingsValidator : Microsoft.Extensions.Options.IValidateOp
     {
         var problems = (options.Credentials?.Problems($"{BerylliumOptions.SectionName}:Credentials", "monitor account") ?? [])
             .Concat(options.Filters.SelectMany((f, i) => f.Problems(i)))
-            .Concat(Http.Totp.SeedProblem(options.Rest.Seed) is { } seed ? [$"{BerylliumOptions.SectionName}:Rest:Seed: {seed}"] : [])
+            .Concat(Http.RequestSigner.SeedProblem(options.Rest.Seed) is { } seed ? [$"{BerylliumOptions.SectionName}:Rest:Seed: {seed}"] : [])
             .Concat(options.FilterCheckWorkers is < 1 or > MonitoredSearch.MaxWorkers
                 ? [$"{BerylliumOptions.SectionName}:FilterCheckWorkers: {options.FilterCheckWorkers} is not between 1 and {MonitoredSearch.MaxWorkers}."]
                 : [])
@@ -267,9 +267,9 @@ public sealed class EncryptionOptions
 public sealed class RestOptions
 {
     /// <summary>
-    /// TOTP secret shared with the receivers: <see cref="Http.Totp.SeedLength"/> base32 characters (A-Z, 2-7), or that
-    /// seed encrypted with <c>Beryllium.exe --protect</c> (<c>cms:…</c>, recommended). Every POST carries
-    /// "Authorization: TOTP &lt;8-digit code&gt;" made from it. Required. Never logged.
+    /// Signing key shared with the receivers: <see cref="Http.RequestSigner.SeedLength"/> base32 characters (A-Z, 2-7), or
+    /// that seed encrypted with <c>Beryllium.exe --protect</c> (<c>cms:…</c>, recommended). Every POST carries an
+    /// HMAC-SHA256 signature made with it (<see cref="Http.RequestSigner"/>). Required. Never logged.
     /// </summary>
     public string? Seed { get; set; }
 
