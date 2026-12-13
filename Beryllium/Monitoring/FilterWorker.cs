@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+using System.Threading.Channels;
 using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Options;
@@ -6,12 +6,15 @@ using Beryllium.Options;
 namespace Beryllium.Monitoring;
 
 /// <summary>
-/// One of a filter's delivery workers: a dedicated thread with its own queue, sharing the filter's handler. It gets
+/// One of a filter's delivery workers: an async loop with its own queue, sharing the filter's handler. It gets
 /// events that have passed the filter check (<see cref="FilterChecker"/>), builds the change and calls the handler, one
 /// event at a time and in event order. It holds no LDAP connection, so a handler retrying for hours costs nothing on
 /// the directory side. A slow handler only delays its own filter (with more workers, its own lane). With a
 /// <see cref="EventSpool"/>, each event is saved before it is queued and deleted once the handler has returned, so
 /// events not handled yet survive a restart or reconnect.
+///
+/// Unlike <see cref="FilterChecker"/> it needs no thread of its own: handlers are async all the way (HTTP), so a worker
+/// waiting on a slow receiver holds no thread.
 /// </summary>
 internal sealed class FilterWorker : IDisposable
 {
@@ -23,9 +26,9 @@ internal sealed class FilterWorker : IDisposable
     private readonly CancellationTokenSource _session;
     private readonly Action? _onFault;
     private readonly EventSpool? _spool;
-    private readonly BlockingCollection<PendingEvent> _queue = new();
-    private readonly Thread _thread;
-    private volatile bool _started;
+    private readonly Channel<PendingEvent> _queue = Channel.CreateUnbounded<PendingEvent>(new UnboundedChannelOptions { SingleReader = true });
+    private int _pending; // the single-reader channel cannot count its items
+    private Task? _run;
     private volatile bool _spoolFailing; // set on the spool's writer thread
 
     /// <param name="session">Cancelled to stop the worker; also cancelled on fault when <paramref name="onFault"/> is null.</param>
@@ -46,7 +49,6 @@ internal sealed class FilterWorker : IDisposable
         _handler = handler;
         _logger = logger;
         _session = session;
-        _thread = new Thread(Run) { IsBackground = true, Name = $"Filter {Name}" };
     }
 
     /// <summary>The filter's name, with the lane number (users #2) when the filter has more than one worker.</summary>
@@ -57,8 +59,11 @@ internal sealed class FilterWorker : IDisposable
     /// <summary>The error that stopped the worker, if any (handler errors are logged and do not stop it).</summary>
     public Exception? Fault { get; private set; }
 
-    /// <summary>True while the worker thread runs (started and not finished yet).</summary>
-    public bool IsAlive => _started && _thread.IsAlive;
+    /// <summary>Completes when the worker has stopped; completed at once for a worker that was never started. Never faults.</summary>
+    public Task Completion => _run ?? Task.CompletedTask;
+
+    /// <summary>True while the worker runs (started and not finished yet).</summary>
+    public bool IsAlive => _run is { IsCompleted: false };
 
     /// <summary>Cheap checks done on the reader side: base DN and scope, change type and attribute.</summary>
     public bool Accepts(ClassifiedEvent change) =>
@@ -121,18 +126,13 @@ internal sealed class FilterWorker : IDisposable
 
     private void Enqueue(PendingEvent e)
     {
-        try
-        {
-            _queue.Add(e);
-        }
-        catch (InvalidOperationException)
-        {
-            // The worker is stopping (a check finished after the session's workers were told to finish).
-            if (e.Sequence > 0)
-                _logger.LogDebug("[{Filter}] {Type} on {Dn} is kept on disk for the next session", Name, e.TypeName, e.Change.Dn);
-            else
-                _logger.LogWarning("[{Filter}] {Type} on {Dn} is dropped: the worker is stopping and it could not be saved", Name, e.TypeName, e.Change.Dn);
-        }
+        if (Write(e))
+            return;
+        // The worker is stopping (a check finished after the session's workers were told to finish).
+        if (e.Sequence > 0)
+            _logger.LogDebug("[{Filter}] {Type} on {Dn} is kept on disk for the next session", Name, e.TypeName, e.Change.Dn);
+        else
+            _logger.LogWarning("[{Filter}] {Type} on {Dn} is dropped: the worker is stopping and it could not be saved", Name, e.TypeName, e.Change.Dn);
     }
 
     /// <summary>
@@ -152,16 +152,21 @@ internal sealed class FilterWorker : IDisposable
     internal void RestorePending(IEnumerable<PendingEvent> events)
     {
         foreach (var e in events)
-            _queue.TryAdd(e);
+            Write(e);
     }
 
-    public int Pending => _queue.Count;
+    public int Pending => Volatile.Read(ref _pending);
 
-    public void Start()
+    private bool Write(PendingEvent e)
     {
-        _thread.Start();
-        _started = true;
+        Interlocked.Increment(ref _pending);
+        if (_queue.Writer.TryWrite(e))
+            return true;
+        Interlocked.Decrement(ref _pending);
+        return false;
     }
+
+    public void Start() => _run = Task.Run(RunAsync);
 
     /// <summary>
     /// No more events; the worker finishes the queued ones and stops. Events posted before still waiting for their
@@ -170,20 +175,18 @@ internal sealed class FilterWorker : IDisposable
     public void Complete()
     {
         FlushSaves();
-        _queue.CompleteAdding();
+        _queue.Writer.TryComplete();
     }
 
-    /// <summary>Waits for the thread to finish. True at once for a worker that was never started.</summary>
-    public bool Join(TimeSpan timeout) => !_started || _thread.Join(timeout);
-
-    private void Run()
+    private async Task RunAsync()
     {
         var ct = _session.Token;
         try
         {
-            foreach (var e in _queue.GetConsumingEnumerable(ct))
+            await foreach (var e in _queue.Reader.ReadAllAsync(ct))
             {
-                ProcessAsync(e, ct).GetAwaiter().GetResult();
+                Interlocked.Decrement(ref _pending);
+                await ProcessAsync(e, ct);
                 // Not reached when the session is cancelled: the event stays for the next worker.
                 _spool?.Remove(e);
             }
@@ -243,5 +246,5 @@ internal sealed class FilterWorker : IDisposable
         _ => ChangeTypes.Modify,
     };
 
-    public void Dispose() => _queue.Dispose();
+    public void Dispose() => _queue.Writer.TryComplete();
 }

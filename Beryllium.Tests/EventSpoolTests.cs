@@ -97,7 +97,7 @@ public sealed class EventSpoolTests : IDisposable
         worker.Post(ValueEvent("b@x"), Mail("b@x"));
         worker.Complete();
 
-        Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
+        Assert.True(worker.Completion.Within(TimeSpan.FromSeconds(10)));
         Assert.Equal(2, handler.Changes.Count);
         Assert.All(handler.Changes, c => Assert.False(c.Replayed));
         Assert.Equal(0, spool.Count);
@@ -116,7 +116,7 @@ public sealed class EventSpoolTests : IDisposable
             worker.Post(ValueEvent("b@x"), Mail("b@x")); // still queued
             Assert.True(blocking.Entered.Wait(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
             session.Cancel();
-            Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
+            Assert.True(worker.Completion.Within(TimeSpan.FromSeconds(10)));
         }
         Assert.Equal(2, spool.Count);
         var savedIds = spool.Load().Select(e => e.DeliveryId).ToList();
@@ -129,7 +129,7 @@ public sealed class EventSpoolTests : IDisposable
         nextWorker.Post(ValueEvent("c@x"), Mail("c@x"));
         nextWorker.Complete();
 
-        Assert.True(nextWorker.Join(TimeSpan.FromSeconds(10)));
+        Assert.True(nextWorker.Completion.Within(TimeSpan.FromSeconds(10)));
         Assert.Equal(["a@x", "b@x", "c@x"], handler.Changes.Select(c => c.AttributeChanges.Single().AddedValues.Single()));
         Assert.Equal([true, true, false], handler.Changes.Select(c => c.Replayed));
         // A replayed change keeps the id it was queued with; every change has its own.

@@ -168,7 +168,7 @@ public class FilterWorkerTests
         using var session = new CancellationTokenSource();
         using var worker = new FilterWorker(AllUsers, new ThrowingHandler(), NullLogger.Instance, session);
         worker.Complete();
-        Assert.True(worker.Join(TimeSpan.Zero));
+        Assert.True(worker.Completion.Within(TimeSpan.Zero));
         Assert.False(worker.IsAlive);
     }
 
@@ -184,7 +184,7 @@ public class FilterWorkerTests
         worker.Post(e, Change(DirectoryChangeType.Add));
         worker.Complete();
 
-        Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
+        Assert.True(worker.Completion.Within(TimeSpan.FromSeconds(10)));
         Assert.Null(worker.Fault);
         Assert.False(session.IsCancellationRequested);
         Assert.Equal(2, handler.Calls);

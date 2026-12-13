@@ -277,7 +277,7 @@ public sealed class EventMonitor
                 while (channel.Reader.TryRead(out var e))
                     Dispatch(e, groups, checks);
             }
-            StopWorkers(checkers, workers, workerStop);
+            await StopWorkersAsync(checkers, workers, workerStop);
         }
 
         if (Faults(checkers, workers).FirstOrDefault() is { } fault)
@@ -292,10 +292,10 @@ public sealed class EventMonitor
     /// then the delivery workers. When a session ends on its own, both finish what is queued within one
     /// <see cref="StopTimeout"/>; when the service stops (also during that wait), they are cancelled at once. Events
     /// not checked by then are saved unchecked for the next session. A worker that still runs after cancellation (a
-    /// handler ignoring its token) is kept, not disposed under its thread, and the next session waits for it, so a
-    /// filter's handler is never called by two threads at once.
+    /// handler ignoring its token) is kept, not disposed under it, and the next session waits for it, so a filter's
+    /// handler is never called by two sessions at once.
     /// </summary>
-    private void StopWorkers(List<FilterChecker> checkers, List<FilterWorker> workers, CancellationTokenSource workerStop)
+    private async Task StopWorkersAsync(List<FilterChecker> checkers, List<FilterWorker> workers, CancellationTokenSource workerStop)
     {
         using var abortOnStop = workerStop.Token.Register(() =>
         {
@@ -303,12 +303,12 @@ public sealed class EventMonitor
                 checker.Abort(); // unblocks a filter check stuck on a dead connection
         });
 
-        // One deadline for both stages and all threads, so slow filters do not add up their timeouts.
+        // One deadline for both stages and all of their threads and loops, so slow filters do not add up their timeouts.
         var deadline = DateTimeOffset.UtcNow + StopTimeout;
 
         foreach (var checker in checkers)
             checker.Complete();
-        var stillChecking = Drain(checkers.Select(c => new StageThread($"Filter check {c.Name}", c.Pending, c.Join)).ToList(),
+        var stillChecking = await DrainAsync(checkers.Select(c => new Stage($"Filter check {c.Name}", () => c.Pending, c.Completion)).ToList(),
             deadline, workerStop, "{Name} still running {TimeoutSeconds} s after cancellation; the events it had queued are lost");
         foreach (var checker in checkers)
         {
@@ -325,7 +325,7 @@ public sealed class EventMonitor
             foreach (var worker in workers.Where(w => w.Pending > 0))
                 _logger.LogWarning("[{Filter}] Service stopping: {Pending} queued events are dropped (PersistPendingEvents is off)",
                     worker.Name, worker.Pending);
-        var stillRunning = Drain(workers.Select(w => new StageThread($"[{w.Name}] Worker", w.Pending, w.Join)).ToList(),
+        var stillRunning = await DrainAsync(workers.Select(w => new Stage($"[{w.Name}] Worker", () => w.Pending, w.Completion)).ToList(),
             deadline, workerStop, "{Name} still running {TimeoutSeconds} s after cancellation; its handler ignores the cancellation token. " +
                                   "Monitoring resumes when it returns.");
         foreach (var worker in workers)
@@ -337,40 +337,48 @@ public sealed class EventMonitor
         }
     }
 
-    private sealed record StageThread(string Name, int Pending, Func<TimeSpan, bool> Join);
+    /// <summary>A checker or worker being stopped: its name for logs, its queue length, and a task that completes (never faults) when it has stopped.</summary>
+    private sealed record Stage(string Name, Func<int> Pending, Task Completion);
 
     /// <summary>
-    /// Waits for threads until the deadline (not at all once <paramref name="stop"/> is cancelled), then cancels the
-    /// late ones and waits <see cref="CancelTimeout"/> more. Returns the names of those still running.
+    /// Waits for the stages until the deadline (not at all once <paramref name="stop"/> is cancelled; a stop during
+    /// the wait ends it at once), then cancels the late ones and waits <see cref="CancelTimeout"/> more. Returns the
+    /// names of those still running.
     /// </summary>
-    private HashSet<string> Drain(List<StageThread> threads, DateTimeOffset deadline, CancellationTokenSource stop,
+    private async Task<HashSet<string>> DrainAsync(List<Stage> stages, DateTimeOffset deadline, CancellationTokenSource stop,
         string stillRunningMessage)
     {
-        var late = new List<StageThread>();
-        foreach (var thread in threads)
-        {
-            // A service stop during the wait ends it at once; the cancelled threads then get CancelTimeout below.
-            if (stop.IsCancellationRequested ? thread.Join(TimeSpan.Zero) : JoinUnlessCancelled(thread.Join, deadline, stop.Token))
-                continue;
-            if (!stop.IsCancellationRequested)
-                _logger.LogWarning("{Name} did not stop within {TimeoutSeconds} s ({Pending} events queued{Kept}); cancelling it",
-                    thread.Name, StopTimeout.TotalSeconds, thread.Pending, _options.PersistPendingEvents ? ", kept for the next session" : "");
-            late.Add(thread);
-        }
-
-        var still = new HashSet<string>();
+        if (!stop.IsCancellationRequested)
+            await WaitAsync(stages, Remaining(deadline), stop.Token);
+        var late = stages.Where(s => !s.Completion.IsCompleted).ToList();
         if (late.Count == 0)
-            return still;
+            return [];
+        if (!stop.IsCancellationRequested)
+            foreach (var stage in late)
+                _logger.LogWarning("{Name} did not stop within {TimeoutSeconds} s ({Pending} events queued{Kept}); cancelling it",
+                    stage.Name, StopTimeout.TotalSeconds, stage.Pending(), _options.PersistPendingEvents ? ", kept for the next session" : "");
+
         try { stop.Cancel(); } catch (ObjectDisposedException) { }
-        var cancelDeadline = DateTimeOffset.UtcNow + CancelTimeout;
-        foreach (var thread in late)
+        await WaitAsync(late, CancelTimeout, CancellationToken.None);
+        var still = new HashSet<string>();
+        foreach (var stage in late.Where(s => !s.Completion.IsCompleted))
         {
-            if (thread.Join(Remaining(cancelDeadline)))
-                continue;
-            _logger.LogError(stillRunningMessage, thread.Name, CancelTimeout.TotalSeconds);
-            still.Add(thread.Name);
+            _logger.LogError(stillRunningMessage, stage.Name, CancelTimeout.TotalSeconds);
+            still.Add(stage.Name);
         }
         return still;
+    }
+
+    /// <summary>Waits until all stages have stopped, the timeout passes or <paramref name="ct"/> is cancelled, whichever is first.</summary>
+    private static async Task WaitAsync(List<Stage> stages, TimeSpan timeout, CancellationToken ct)
+    {
+        try
+        {
+            await Task.WhenAll(stages.Select(s => s.Completion)).WaitAsync(timeout, ct);
+        }
+        catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
+        {
+        }
     }
 
     /// <summary>
@@ -392,19 +400,6 @@ public sealed class EventMonitor
         }
     }
 
-    /// <summary>Joins a thread until the deadline, checking every 100 ms whether the service is stopping.</summary>
-    private static bool JoinUnlessCancelled(Func<TimeSpan, bool> join, DateTimeOffset deadline, CancellationToken stop)
-    {
-        while (true)
-        {
-            var left = Remaining(deadline);
-            if (join(left < TimeSpan.FromMilliseconds(100) ? left : TimeSpan.FromMilliseconds(100)))
-                return true;
-            if (stop.IsCancellationRequested || Remaining(deadline) == TimeSpan.Zero)
-                return false;
-        }
-    }
-
     private static TimeSpan Remaining(DateTimeOffset deadline)
     {
         var left = deadline - DateTimeOffset.UtcNow;
@@ -414,16 +409,13 @@ public sealed class EventMonitor
     /// <summary>Before a new session: wait for workers of the last one that had not stopped, so handlers are never shared.</summary>
     private async Task WaitForStuckWorkersAsync(CancellationToken ct)
     {
-        var lastLog = DateTimeOffset.MinValue;
-        while (_stuck.Any(w => w.IsAlive))
+        var all = Task.WhenAll(_stuck.Select(w => w.Completion));
+        while (!all.IsCompleted)
         {
-            if (DateTimeOffset.UtcNow - lastLog >= TimeSpan.FromMinutes(1))
-            {
-                lastLog = DateTimeOffset.UtcNow;
-                _logger.LogWarning("Waiting for the handler of {Filters} to return before reconnecting",
-                    string.Join(", ", _stuck.Where(w => w.IsAlive).Select(w => w.Name)));
-            }
-            await Task.Delay(TimeSpan.FromSeconds(1), ct);
+            _logger.LogWarning("Waiting for the handler of {Filters} to return before reconnecting",
+                string.Join(", ", _stuck.Where(w => w.IsAlive).Select(w => w.Name)));
+            try { await all.WaitAsync(TimeSpan.FromMinutes(1), ct); }
+            catch (TimeoutException) { } // logged again
         }
         foreach (var worker in _stuck)
             worker.Dispose();

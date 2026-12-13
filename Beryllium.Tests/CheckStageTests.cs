@@ -66,9 +66,9 @@ public sealed class CheckStageTests : IDisposable
         public void Finish()
         {
             Checker.Complete();
-            Assert.True(Checker.Join(TimeSpan.FromSeconds(10)));
+            Assert.True(Checker.Completion.Within(TimeSpan.FromSeconds(10)));
             Group.Lanes[0].Complete();
-            Assert.True(Group.Lanes[0].Join(TimeSpan.FromSeconds(10)));
+            Assert.True(Group.Lanes[0].Completion.Within(TimeSpan.FromSeconds(10)));
         }
 
         public void Dispose()
@@ -191,7 +191,7 @@ public sealed class CheckStageTests : IDisposable
         Assert.True(entered.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
 
         pipeline.Session.Cancel();
-        Assert.True(checker.Join(TimeSpan.FromSeconds(5)));
+        Assert.True(checker.Completion.Within(TimeSpan.FromSeconds(5)));
         checker.Post(new CheckItem(pipeline.Group, Mail("cn=nicole,ou=users,o=x", "4"))); // arrives after the stop
 
         var left = checker.TakeLeftovers();

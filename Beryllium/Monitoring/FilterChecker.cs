@@ -77,6 +77,7 @@ internal sealed class FilterChecker : IDisposable
     private readonly ConcurrentQueue<CheckItem> _restored = new();
     private readonly List<CheckItem> _overflow = [];
     private readonly Thread _thread;
+    private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile LdapConnection? _reader;
     private volatile bool _started;
     private volatile CheckItem? _current;
@@ -162,8 +163,12 @@ internal sealed class FilterChecker : IDisposable
     /// <summary>No more events; the checker finishes the queued ones and stops.</summary>
     public void Complete() => _queue.CompleteAdding();
 
-    /// <summary>Waits for the thread to finish. True at once for a checker that was never started.</summary>
-    public bool Join(TimeSpan timeout) => !_started || _thread.Join(timeout);
+    /// <summary>
+    /// Completes when the thread has finished; completed at once for a checker that was never started. Never faults.
+    /// The checker keeps a thread of its own because Novell's SearchAsync is not async underneath: it waits for the
+    /// server's answer in Monitor.Wait, which on the thread pool would hold a pool thread for every check.
+    /// </summary>
+    public Task Completion => _started ? _done.Task : Task.CompletedTask;
 
     /// <summary>Drops the connection, so a check blocked on a dead connection fails at once.</summary>
     public void Abort()
@@ -194,6 +199,18 @@ internal sealed class FilterChecker : IDisposable
     }
 
     private void Run()
+    {
+        try
+        {
+            RunChecks();
+        }
+        finally
+        {
+            _done.TrySetResult();
+        }
+    }
+
+    private void RunChecks()
     {
         var ct = _session.Token;
         try

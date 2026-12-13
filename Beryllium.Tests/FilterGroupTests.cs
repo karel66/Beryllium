@@ -57,7 +57,7 @@ public sealed class FilterGroupTests : IDisposable
         foreach (var lane in group.Lanes)
             lane.Complete();
         foreach (var lane in group.Lanes)
-            Assert.True(lane.Join(TimeSpan.FromSeconds(10)));
+            Assert.True(lane.Completion.Within(TimeSpan.FromSeconds(10)));
     }
 
     [Fact]
@@ -127,23 +127,24 @@ public sealed class FilterGroupTests : IDisposable
         }
 
         using var reopened = new EventSpool(_dir, NullLogger.Instance);
-        var handled = new ConcurrentQueue<(string Lane, string Dn, string Value, bool Replayed)>();
+        var handled = new ConcurrentQueue<(string Dn, string Value, bool Replayed)>();
         var handler = new DelegateHandler((change, _) =>
         {
-            handled.Enqueue((Thread.CurrentThread.Name!, change.Dn, change.AttributeChanges[0].AddedValues[0], change.Replayed));
+            handled.Enqueue((change.Dn, change.AttributeChanges[0].AddedValues[0], change.Replayed));
             return Task.CompletedTask;
         });
         using var next = new CancellationTokenSource();
         var nextGroup = Group(handler, next, reopened);
         Assert.Equal(3, nextGroup.RestorePending());
+        // Each entry's events wait on its own lane.
+        Assert.Equal(2, nextGroup.Lanes[FilterGroup.LaneOf(a, Users.Workers)].Pending);
+        Assert.Equal(1, nextGroup.Lanes[FilterGroup.LaneOf(b, Users.Workers)].Pending);
         StartAll(nextGroup);
         nextGroup.Post(ValueEvent(a, "3"), Mail(a, "3"));
         CompleteAndJoin(nextGroup);
 
         Assert.Equal(["1", "2", "3"], handled.Where(h => h.Dn == a).Select(h => h.Value));
         Assert.Equal([true, true, false], handled.Where(h => h.Dn == a).Select(h => h.Replayed));
-        Assert.Single(handled.Where(h => h.Dn == a).Select(h => h.Lane).Distinct());
-        Assert.Equal($"Filter users #{FilterGroup.LaneOf(a, Users.Workers) + 1}", handled.First(h => h.Dn == a).Lane);
         Assert.Equal(0, reopened.Count);
         foreach (var lane in nextGroup.Lanes)
             lane.Dispose();
