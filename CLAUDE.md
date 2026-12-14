@@ -7,10 +7,11 @@ Beryllium is a .NET 10 Windows service. It watches NetIQ/OpenText eDirectory thr
 - `Beryllium/`: the service (`Microsoft.NET.Sdk.Worker`, `net10.0-windows`)
   - `Program.cs`: entry point, plus the `--protect` (encrypt a password or seed) and `--pending` (list spooled events) commands. `Startup.cs`: settings, logging, DI.
   - `Ldap/`: connections and TLS (`LdapConnectionFactory`), the Monitor Events stream (`EdirEventStream`), the BER decoder (`Ber`, `EdirEvents`)
-  - `Monitoring/`: `EventMonitor` (session and reconnect), `FilterGroup`/`EventClassifier` (scope matching), `FilterChecker` (LDAP filter check threads), `FilterWorker` (delivery workers), `EventSpool` (SQLite `pending.db`), `DN` helpers
-  - `Handlers/`: `RestHandler` (POST, retries), `ReceiverGate` (one retry gate per filter), `FilterHandlerFactory`
+  - `Monitoring/`: `EventMonitor` (session and reconnect), `FilterGroup`/`EventClassifier` (scope matching), `FilterChecker` (LDAP filter check threads), `FilterWorker` (delivery workers), `EventSpool` (SQLite `pending.db`), `DN` helpers. The change types themselves are in `Beryllium.API`.
+  - `Handlers/`: `RestHandler` (POST, retries; the body is `Beryllium.API.RestEventPayload`), `ReceiverGate` (one retry gate per filter), `FilterHandlerFactory`
   - `Http/`: `RequestSigner` (HMAC-SHA256), `Base32`
   - `Options/`, `Diagnostics/` (metrics, telemetry error log), `Logging/` (Serilog rolling files)
+- `Beryllium.API/`: class library (`net10.0`, no Windows dependency) with the public types a change is reported as: `DirectoryChangeEvent` (with `DirectoryChangeType`, `AttributeChange`, `AttributeChangeKind`) and `RestEventPayload`, the JSON body posted to receivers. Namespace `Beryllium.API`. Changing these types changes what receivers get. Keep the project free of service dependencies so that receivers can reference it.
 - `Beryllium.Tests/`: xUnit v3 on Microsoft.Testing.Platform (set in `global.json`). `Integration/` holds the live-directory tests.
 - `Beryllium.Tests.Receiver/`: a local test receiver on `http://localhost:5080` that checks signatures. It also has a `touch` command that makes a directory change.
 - `config/appsettings.json`: template for the server settings file. `dotnet run` picks it up too.
@@ -20,6 +21,8 @@ Beryllium is a .NET 10 Windows service. It watches NetIQ/OpenText eDirectory thr
 ```
 dotnet build Beryllium.slnx
 dotnet test --solution Beryllium.slnx
+dotnet format Beryllium.slnx --severity info            # apply the .editorconfig style
+dotnet format Beryllium.slnx --severity info --verify-no-changes   # check it, as before a commit
 ```
 
 The projects target `net10.0-windows`, so building and running need Windows (or the Windows targeting pack).
@@ -30,7 +33,7 @@ While the service runs from `Beryllium\bin`, building the receiver rebuilds the 
 
 ## C# coding style
 
-Taken from the project's `.editorconfig`. Apply it to new and changed code. Existing code doesn't follow all of it (it uses file-scoped namespaces, `_camelCase` fields without `this.`, and `var`), so don't reformat lines you are not otherwise changing.
+The project's `.editorconfig` defines the style, and all code follows it. This section summarizes it. Write new code this way, and run `dotnet format Beryllium.slnx --severity info` after changing code. The `dotnet_diagnostic.*.severity` lines at the end of `.editorconfig` raise the rules that are silent by default (`var`, `this.`, namespaces, braces, formatting) to suggestions, so that `dotnet format` applies them. Keep those lines.
 
 Formatting
 - 4 spaces, no tabs. CRLF line endings, no final newline.

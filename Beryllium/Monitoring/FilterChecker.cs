@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Beryllium.API;
 using Novell.Directory.Ldap;
 
 namespace Beryllium.Monitoring;

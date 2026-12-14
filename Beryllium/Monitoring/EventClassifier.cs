@@ -1,4 +1,5 @@
 using System.Text;
+using Beryllium.API;
 using Beryllium.Ldap;
 
 namespace Beryllium.Monitoring;

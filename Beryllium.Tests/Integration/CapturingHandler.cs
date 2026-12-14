@@ -1,6 +1,6 @@
 using System.Threading.Channels;
+using Beryllium.API;
 using Beryllium.Handlers;
-using Beryllium.Monitoring;
 
 namespace Beryllium.Tests.Integration;
 

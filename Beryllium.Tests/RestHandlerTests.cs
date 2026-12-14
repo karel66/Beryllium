@@ -1,9 +1,9 @@
 using System.Net;
 using System.Text.Json;
+using Beryllium.API;
 using Beryllium.Diagnostics;
 using Beryllium.Handlers;
 using Beryllium.Http;
-using Beryllium.Monitoring;
 using Beryllium.Options;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
