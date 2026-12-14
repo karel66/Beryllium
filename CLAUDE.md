@@ -1,0 +1,88 @@
+# CLAUDE.md
+
+Beryllium is a .NET 10 Windows service. It watches NetIQ/OpenText eDirectory through LDAP Event Services and POSTs each change, signed, to a REST receiver per filter. The full design (event flow, delivery guarantees, settings, install steps) is in `Beryllium/README.md`, with a diagram in `Beryllium/docs/event-flow.d2`/`.svg`. Read the relevant README section before changing behaviour, and update it in the same change when behaviour or settings change.
+
+## Layout
+
+- `Beryllium/`: the service (`Microsoft.NET.Sdk.Worker`, `net10.0-windows`)
+  - `Program.cs`: entry point, plus the `--protect` (encrypt a password or seed) and `--pending` (list spooled events) commands. `Startup.cs`: settings, logging, DI.
+  - `Ldap/`: connections and TLS (`LdapConnectionFactory`), the Monitor Events stream (`EdirEventStream`), the BER decoder (`Ber`, `EdirEvents`)
+  - `Monitoring/`: `EventMonitor` (session and reconnect), `FilterGroup`/`EventClassifier` (scope matching), `FilterChecker` (LDAP filter check threads), `FilterWorker` (delivery workers), `EventSpool` (SQLite `pending.db`), `DN` helpers
+  - `Handlers/`: `RestHandler` (POST, retries), `ReceiverGate` (one retry gate per filter), `FilterHandlerFactory`
+  - `Http/`: `RequestSigner` (HMAC-SHA256), `Base32`
+  - `Options/`, `Diagnostics/` (metrics, telemetry error log), `Logging/` (Serilog rolling files)
+- `Beryllium.Tests/`: xUnit v3 on Microsoft.Testing.Platform (set in `global.json`). `Integration/` holds the live-directory tests.
+- `Beryllium.Tests.Receiver/`: a local test receiver on `http://localhost:5080` that checks signatures. It also has a `touch` command that makes a directory change.
+- `config/appsettings.json`: template for the server settings file. `dotnet run` picks it up too.
+
+## Build and test
+
+```
+dotnet build Beryllium.slnx
+dotnet test --solution Beryllium.slnx
+```
+
+The projects target `net10.0-windows`, so building and running need Windows (or the Windows targeting pack).
+
+**Integration tests write to a live eDirectory.** `Beryllium/appsettings.Development.json` (copied next to the test exe) has `IntegrationTest:Enabled`, `CreateObjects` and `CleanupLeftovers` set to `true`, and points at the lab directory (xiam.local). Those tests create and delete `ou=beryllium-test-*` containers under `IntegrationTest:TempParentDn`. To run unit tests only, set `IntegrationTest__Enabled=false` and `IntegrationTest__CleanupLeftovers=false` in the environment. Without the lab and its certificate (the dev credentials are `cms:` values that decrypt only on the dev machine), the integration tests cannot pass.
+
+While the service runs from `Beryllium\bin`, building the receiver rebuilds the locked service exe. Build it once with the service stopped, then use `dotnet run --no-build --project Beryllium.Tests.Receiver -- ...`.
+
+## C# coding style
+
+Taken from the project's `.editorconfig`. Apply it to new and changed code. Existing code doesn't follow all of it (it uses file-scoped namespaces, `_camelCase` fields without `this.`, and `var`), so don't reformat lines you are not otherwise changing.
+
+Formatting
+- 4 spaces, no tabs. CRLF line endings, no final newline.
+- Allman braces: the opening brace goes on its own line for every construct. `else`, `catch` and `finally` start on a new line.
+- Always use braces, even for single-statement `if`/`for`/`while` bodies. Single-line blocks and statements that are already on one line may stay so.
+- Indent `case` labels and their contents. Labels are one level less than the current indentation.
+- Spaces: after keywords in control flow (`if (`), after commas, after `;` in `for`, around binary operators, and around `:` in inheritance clauses. No space after a cast, and none inside parentheses or square brackets.
+- When wrapping, put operators at the beginning of the line.
+
+Namespaces and usings
+- Block-scoped namespaces (`namespace X { ... }`). The namespace matches the folder.
+- `using` directives go outside the namespace, `System.*` first, with a blank line between groups. Prefer the simple `using var x = ...;` statement.
+- No file header.
+
+Types and members
+- Explicit types instead of `var`, also for built-in types and when the type is apparent. Use target-typed `new()` where the type is apparent.
+- Use language keywords (`int`, `string`), not BCL names (`Int32`, `String`), including for member access (`string.Empty`).
+- Qualify fields and properties with `this.`. Don't qualify methods or events.
+- Always write accessibility modifiers, except on interface members. Modifier order: `public private protected internal file static extern new virtual abstract sealed override readonly unsafe required volatile async`.
+- Prefer primary constructors, `readonly` fields, readonly structs and struct members, `static` lambdas and local functions, and `System.Threading.Lock` for locks.
+- Expression bodies (`=>`) for properties, indexers, accessors and lambdas. Block bodies for methods, constructors, operators and local functions.
+- Prefer top-level statements in program entry files.
+
+Expressions
+- Pattern matching over `as` + null check or `is` + cast. Use `is null`/`is not null`, `not` patterns, extended property patterns and switch expressions.
+- Collection expressions (`[a, b]`), object and collection initializers, `??`, `?.`, `?.Invoke` for delegates, throw expressions, compound assignment, index and range operators (`^1`, `a[1..]`), and `"..."u8` UTF-8 literals.
+- Conditional expressions over `if` for simple assignments and returns. Simplify boolean expressions and interpolations.
+- Use `default`, not `default(T)`, and inline `out` variable declarations. Deconstruct tuples, use named tuple elements, and swap with tuples.
+- Parentheses for clarity around arithmetic, relational and other binary operators. Avoid unnecessary ones elsewhere.
+- Discard unused values with `_`. Remove unused parameters.
+- Use `HashCode.Combine` for hash codes, and method groups instead of lambdas that only forward their arguments.
+
+Naming
+- PascalCase for types, methods, properties and events. Interfaces begin with `I`.
+
+## Conventions
+
+- Nullable on, implicit usings. Classes and records are `sealed`. Internal types are reached by tests through `InternalsVisibleTo`.
+- XML doc comments explain *why* in plain sentences (what eDirectory actually does, what fails otherwise). Keep that style, and keep comments accurate when code changes.
+- Test names are sentences with underscores (`Parent_and_FirstRdn_preserve_escaped_commas_and_trailing_spaces`). Time-dependent code takes a `TimeProvider`, and tests use `FakeTimeProvider`.
+- Settings are validated at startup: an invalid value stops the service with a message naming it, rather than falling back silently. New settings follow that pattern, get a default in `Beryllium/appsettings.json`, and are documented in the README.
+- Facts about eDirectory's wire format are verified against a real server and recorded under "What was verified" in the README. Don't assume they match Novell's documentation or source.
+
+## Invariants to preserve
+
+- Delivery is at least once. An event is committed to `pending.db` before it is queued and deleted only after the handler returns. `DeliveryId` is stable across retries and restarts. `EventId` is not unique.
+- An entry's events are always checked and delivered in order: one check thread and one worker per entry DN (a rename or move follows the new DN). Filters never block each other.
+- Values of password attributes (`PasswordAttributes`) are never reported, logged or spooled. The seed and passwords are never logged.
+- Changes made by a filter's `Account` are dropped for that filter only (loopback prevention).
+- REST URLs must be `https`, or `http` to localhost. Redirects are not followed. Every attempt is re-signed over `{timestamp}.{deliveryId}.{rawBody}`.
+- All LDAP traffic uses `Novell.Directory.Ldap.NETStandard`, not `System.DirectoryServices.Protocols`, which cannot receive Monitor Events' intermediate responses.
+
+## Secrets
+
+Never commit real hosts, passwords, seeds or certificate thumbprints for production. Per-server values belong in the server settings file (`C:\Services\config\appsettings.json`), which is not in the repo. Passwords and the seed are stored as `cms:` values from `Beryllium.exe --protect`.
