@@ -16,8 +16,10 @@ namespace Beryllium.Handlers;
 /// <list type="bullet">
 /// <item>Any 2xx answer: done.</item>
 /// <item>No answer, a timeout, 408, 429 or 5xx: tried again, waiting 1 second, then twice as long each time up to
-/// <see cref="RestOptions.MaxRetryDelaySeconds"/> (or as long as the server's Retry-After says), for as long as it
-/// takes. The filter's later events wait meanwhile, so the order is kept; they are kept in the pending-events folder.</item>
+/// <see cref="RestOptions.MaxRetryDelaySeconds"/> (or as long as the server's Retry-After says), randomized by ±25 %,
+/// for as long as it takes. The filter's later events wait meanwhile, so the order is kept; they are kept in the
+/// pending-events folder. One handler serves all workers of a filter, and the wait holds them all
+/// (<see cref="ReceiverGate"/>): when it is over, one worker sends a probe and the others go on once it gets through.</item>
 /// <item>Any other answer (400, 401, 404, ...): logged as an error with the start of the answer, and the event is dropped,
 /// so one event the receiver refuses cannot stop the filter.</item>
 /// </list>
@@ -50,6 +52,7 @@ public sealed class RestHandler : LoggingFilterHandler
     private readonly TimeSpan _timeout;
     private readonly TimeSpan _maxDelay;
     private readonly BerylliumMetrics? _metrics;
+    private readonly ReceiverGate _gate;
 
     public RestHandler(MonitoredSearch filter, IHttpClientFactory clients, RequestSigner signer, BerylliumOptions options, ILogger<RestHandler> logger,
         BerylliumMetrics? metrics = null)
@@ -64,10 +67,14 @@ public sealed class RestHandler : LoggingFilterHandler
         _metrics = metrics;
         _timeout = TimeSpan.FromSeconds(Math.Max(1, options.Rest.TimeoutSeconds));
         _maxDelay = TimeSpan.FromSeconds(Math.Max(1, options.Rest.MaxRetryDelaySeconds));
+        _gate = new ReceiverGate(_maxDelay);
     }
 
     /// <summary>Waits between attempts; the tests replace it so they need not wait.</summary>
     internal Func<TimeSpan, CancellationToken, Task> Delay { get; set; } = Task.Delay;
+
+    /// <summary>The filter's circuit breaker, shared by its workers (tests set its clock and randomness).</summary>
+    internal ReceiverGate Gate => _gate;
 
     public override async Task HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken)
     {
@@ -76,12 +83,16 @@ public sealed class RestHandler : LoggingFilterHandler
         // Serialized once: the signature covers these exact bytes, and every attempt sends the same body.
         byte[] body = JsonSerializer.SerializeToUtf8Bytes(RestEventPayload.From(change, _filter.ServiceAccountDn), JsonOptions);
         string deliveryId = change.DeliveryId.ToString("D");
-        var delay = TimeSpan.FromSeconds(1);
         for (int attempt = 1; ; attempt++)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            var pass = await _gate.EnterAsync(Delay, cancellationToken);
+            if (attempt > 1)
+                _metrics?.Retrying(_filter.Name); // after the wait: a stop during it means no retry
+            if (pass.IsProbe)
+                Logger.LogDebug("[{Filter}] Probing {Url} with {ChangeType} {Dn}", _filter.Name, _url, change.ChangeType, change.Dn);
             TimeSpan? retryAfter = null;
             string failure;
+            bool judged = false; // the answer told whether the receiver is up (or down: transient)
             long startedAt = Stopwatch.GetTimestamp();
             try
             {
@@ -97,6 +108,13 @@ public sealed class RestHandler : LoggingFilterHandler
 
                 using var response = await _clients.CreateClient(HttpClientName).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
                 int status = (int)response.StatusCode;
+                if (!IsTransient(response.StatusCode))
+                {
+                    judged = true;
+                    if (_gate.Succeeded())
+                        Logger.LogInformation("[{Filter}] {Url} answers again with {Status}; the filter's workers go on",
+                            _filter.Name, _url, status);
+                }
                 if (response.IsSuccessStatusCode)
                 {
                     _metrics?.RequestEnded(_filter.Name, "success", status, Stopwatch.GetElapsedTime(startedAt));
@@ -119,26 +137,32 @@ public sealed class RestHandler : LoggingFilterHandler
                     return;
                 }
                 retryAfter = RetryAfter(response);
+                judged = true;
                 failure = $"{(int)response.StatusCode} {response.ReasonPhrase}: {answer}";
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
                 _metrics?.RequestEnded(_filter.Name, "timeout", null, Stopwatch.GetElapsedTime(startedAt));
+                judged = true;
                 failure = $"no answer within {_timeout.TotalSeconds:0} seconds";
             }
             catch (HttpRequestException ex)
             {
                 _metrics?.RequestEnded(_filter.Name, "error", null, Stopwatch.GetElapsedTime(startedAt));
+                judged = true;
                 failure = ex.Message;
             }
+            finally
+            {
+                // Stopped, or an unexpected error, before the answer could be judged: a probe hands over to another worker.
+                if (!judged)
+                    _gate.Abandoned(pass);
+            }
 
-            var wait = retryAfter is { } ra ? TimeSpan.FromTicks(Math.Clamp(ra.Ticks, delay.Ticks, _maxDelay.Ticks)) : delay;
+            var wait = _gate.Failed(pass, retryAfter);
             Logger.Log(attempt == 1 ? LogLevel.Warning : LogLevel.Error,
                 "[{Filter}] Sending {ChangeType} {Dn} to {Url} failed (attempt {Attempt}): {Failure}. Trying again in {Wait}.",
                 _filter.Name, change.ChangeType, change.Dn, _url, attempt, failure, wait);
-            await Delay(wait, cancellationToken);
-            _metrics?.Retrying(_filter.Name); // after the wait: a stop during it means no retry
-            delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, _maxDelay.Ticks));
         }
     }
 

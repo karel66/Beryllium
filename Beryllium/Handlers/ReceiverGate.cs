@@ -1,0 +1,176 @@
+namespace Beryllium.Handlers;
+
+/// <summary>
+/// Circuit breaker of one <see cref="RestHandler"/>, shared by all workers (lanes) of its filter, so a receiver that is
+/// down or asks to slow down sees one request at a time instead of every worker retrying on its own.
+/// <list type="bullet">
+/// <item><b>Closed</b>: every worker sends.</item>
+/// <item><b>Open</b>: after a transient failure (408, 429, 5xx, no answer, no connection) no worker sends until the wait
+/// is over: 1 second, doubling up to <c>Rest:MaxRetryDelaySeconds</c>, randomized by ±25 % (or the receiver's
+/// Retry-After, plus up to 25 %, never earlier). Workers whose requests were already under way when it opened do not
+/// make the wait longer.</item>
+/// <item><b>Probing</b>: when the wait is over, one worker sends its event as a probe while the others keep waiting.
+/// Any answer that is not transient (2xx, or a refusal such as 400) closes the gate and lets them all go on; another
+/// transient failure opens it again with twice the wait.</item>
+/// </list>
+/// </summary>
+internal sealed class ReceiverGate(TimeSpan maxDelay)
+{
+    private enum State { Closed, Open, Probing }
+
+    /// <summary>The right to send one request; <see cref="IsProbe"/> when it tests whether the receiver is back.</summary>
+    internal readonly record struct Pass(long Generation, bool IsProbe);
+
+    private static readonly TimeSpan FirstDelay = TimeSpan.FromSeconds(1);
+
+    private readonly Lock _lock = new();
+    private State _state;
+    private long _generation; // changes on every state change, so a late answer can tell it is out of date
+    private long _openUntil; // TimeProvider timestamp
+    private TimeSpan _delay = FirstDelay;
+    private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Clock of the open wait (tests).</summary>
+    internal TimeProvider Time { get; set; } = TimeProvider.System;
+
+    /// <summary>Random number in [0, 1) for the jitter (tests).</summary>
+    internal Func<double> Random { get; set; } = System.Random.Shared.NextDouble;
+
+    /// <summary>
+    /// Waits until this worker may send: at once while the gate is closed; otherwise until the wait is over and this
+    /// worker is the probe, or until the probe has closed the gate. Each wait goes through <paramref name="delay"/>.
+    /// </summary>
+    public async Task<Pass> EnterAsync(Func<TimeSpan, CancellationToken, Task> delay, CancellationToken cancellationToken)
+    {
+        long waitedFor = -1; // generation whose open wait this worker has already waited out
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Task wait;
+            lock (_lock)
+            {
+                switch (_state)
+                {
+                    case State.Closed:
+                        return new Pass(_generation, IsProbe: false);
+                    case State.Open:
+                        var remaining = Time.GetElapsedTime(Time.GetTimestamp(), _openUntil);
+                        if (remaining <= TimeSpan.Zero || waitedFor == _generation)
+                        {
+                            _state = State.Probing;
+                            Changed();
+                            return new Pass(_generation, IsProbe: true);
+                        }
+                        long generation = _generation;
+                        var changed = _changed.Task;
+                        wait = WaitOpenAsync(delay(remaining, cancellationToken), changed, () => waitedFor = generation);
+                        break;
+                    default: // Probing: wait for its answer
+                        wait = _changed.Task.WaitAsync(cancellationToken);
+                        break;
+                }
+            }
+            await wait;
+        }
+    }
+
+    private static async Task WaitOpenAsync(Task delay, Task changed, Action waitedOut)
+    {
+        if (await Task.WhenAny(delay, changed) == delay)
+        {
+            await delay; // throws when cancelled
+            waitedOut();
+        }
+    }
+
+    /// <summary>
+    /// The receiver answered with something other than a transient failure, so it is up: closes the gate.
+    /// Returns true when it was not closed (the outage is over).
+    /// </summary>
+    public bool Succeeded()
+    {
+        lock (_lock)
+        {
+            _delay = FirstDelay;
+            if (_state == State.Closed)
+                return false;
+            _state = State.Closed;
+            Changed();
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// A transient failure of a request sent with <paramref name="pass"/>: opens the gate, unless another worker has
+    /// already done so since that request was sent. Returns how long the gate stays open from now.
+    /// </summary>
+    public TimeSpan Failed(Pass pass, TimeSpan? retryAfter)
+    {
+        lock (_lock)
+        {
+            if (pass.Generation != _generation)
+                return _state == State.Open ? Remaining() : TimeSpan.Zero; // already opened (or closed) since
+
+            var wait = Jittered(_delay, retryAfter);
+            _openUntil = Time.GetTimestamp() + (long)(wait.TotalSeconds * Time.TimestampFrequency);
+            _state = State.Open;
+            _delay = TimeSpan.FromTicks(Math.Min(_delay.Ticks * 2, maxDelay.Ticks));
+            Changed();
+            return wait;
+        }
+    }
+
+    /// <summary>
+    /// The request of <paramref name="pass"/> ended without an answer to judge (the worker was stopped): if it was the
+    /// probe, another worker probes at once.
+    /// </summary>
+    public void Abandoned(Pass pass)
+    {
+        lock (_lock)
+        {
+            if (!pass.IsProbe || _state != State.Probing || pass.Generation != _generation)
+                return;
+            _state = State.Open;
+            _openUntil = Time.GetTimestamp();
+            Changed();
+        }
+    }
+
+    /// <summary>True while workers are held back.</summary>
+    public bool IsOpen
+    {
+        get { lock (_lock) return _state != State.Closed; }
+    }
+
+    private TimeSpan Remaining()
+    {
+        var remaining = Time.GetElapsedTime(Time.GetTimestamp(), _openUntil);
+        return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+    }
+
+    /// <summary>
+    /// The backoff <paramref name="delay"/> times 0.75 to 1.25, or the receiver's Retry-After (at least the backoff)
+    /// times 1 to 1.25, so the waits of filters and services sharing a receiver drift apart. At most the maximum delay,
+    /// but never earlier than the Retry-After (itself capped at the maximum).
+    /// </summary>
+    internal TimeSpan Jittered(TimeSpan delay, TimeSpan? retryAfter)
+    {
+        double r = Math.Clamp(Random(), 0, 1);
+        if (retryAfter is { } ra)
+        {
+            var asked = TimeSpan.FromTicks(Math.Clamp(ra.Ticks, delay.Ticks, maxDelay.Ticks));
+            var later = TimeSpan.FromTicks((long)(asked.Ticks * (1 + 0.25 * r)));
+            return later < maxDelay ? later : asked;
+        }
+        var wait = TimeSpan.FromTicks((long)(delay.Ticks * (0.75 + 0.5 * r)));
+        return wait < maxDelay ? wait : maxDelay;
+    }
+
+    private void Changed()
+    {
+        _generation++;
+        var old = _changed;
+        _changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        old.TrySetResult();
+    }
+}

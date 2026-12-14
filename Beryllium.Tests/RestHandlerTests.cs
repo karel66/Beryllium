@@ -47,6 +47,8 @@ public class RestHandlerTests
         {
             Delay = (wait, ct) => { waits.Add(wait); return Task.CompletedTask; },
         };
+        handler.Gate.Time = new FakeTimeProvider(); // waits are exact: no time passes between opening and waiting
+        handler.Gate.Random = () => 0.5; // no jitter (the factor is 1)
         return (handler, http, waits);
     }
 
@@ -133,6 +135,8 @@ public class RestHandlerTests
         var filter = new MonitoredSearch { Name = "users", BaseDn = "o=org", Url = Url };
         var handler = new RestHandler(filter, http, new RequestSigner(Base32.Decode(RequestSignerTests.TestSeed), clock), new BerylliumOptions(),
             NullLogger<RestHandler>.Instance) { Delay = (wait, _) => { clock.Advance(wait); return Task.CompletedTask; } };
+        handler.Gate.Time = clock;
+        handler.Gate.Random = () => 0.5;
 
         await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -176,7 +180,133 @@ public class RestHandlerTests
 
         await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
-        Assert.Equal([TimeSpan.FromSeconds(7)], waits);
+        Assert.Equal([TimeSpan.FromSeconds(7 * 1.125)], waits); // never earlier than asked: jitter only adds (here 12.5 %)
+    }
+
+    [Theory]
+    [InlineData(0.0, 0.75)]
+    [InlineData(0.5, 1.0)]
+    [InlineData(0.999, 1.2495)]
+    public void Backoff_waits_are_randomized_by_a_quarter(double random, double factor)
+    {
+        var gate = new ReceiverGate(TimeSpan.FromSeconds(300)) { Random = () => random };
+
+        Assert.Equal(TimeSpan.FromSeconds(8 * factor), gate.Jittered(TimeSpan.FromSeconds(8), null));
+        Assert.Equal(TimeSpan.FromSeconds(300), new ReceiverGate(TimeSpan.FromSeconds(300)) { Random = () => 0.999 }
+            .Jittered(TimeSpan.FromSeconds(300), null)); // never above the maximum
+    }
+
+    [Theory]
+    [InlineData(0.0, 20)]
+    [InlineData(0.5, 22.5)]
+    public void Retry_after_waits_are_never_earlier_than_asked(double random, double seconds)
+    {
+        var gate = new ReceiverGate(TimeSpan.FromSeconds(300)) { Random = () => random };
+
+        Assert.Equal(TimeSpan.FromSeconds(seconds), gate.Jittered(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(20)));
+        // 290 plus jitter would pass the maximum: the wait is what was asked.
+        Assert.Equal(TimeSpan.FromSeconds(290), gate.Jittered(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(290)));
+        Assert.Equal(TimeSpan.FromSeconds(300), gate.Jittered(TimeSpan.FromSeconds(1), TimeSpan.FromHours(1))); // capped
+    }
+
+    [Fact]
+    public async Task Workers_of_a_filter_wait_together_while_one_probes_the_receiver()
+    {
+        const int workers = 4;
+        var firstWave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        var http = new FakeHttp([Answer(HttpStatusCode.OK)])
+        {
+            Respond = async (request, ct) =>
+            {
+                int call = Interlocked.Increment(ref calls);
+                if (call <= workers)
+                {
+                    if (call == workers)
+                        firstWave.TrySetResult();
+                    await firstWave.Task.WaitAsync(ct); // all four are under way before any answer
+                    return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+                }
+                await Task.Yield();
+                return new HttpResponseMessage(call == workers + 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK);
+            },
+        };
+        var waits = new System.Collections.Concurrent.ConcurrentQueue<TimeSpan>();
+        var filter = new MonitoredSearch { Name = "users", BaseDn = "o=org", Url = Url, Workers = workers };
+        var handler = new RestHandler(filter, http, Signer, new BerylliumOptions(), NullLogger<RestHandler>.Instance)
+        {
+            Delay = async (wait, ct) => { waits.Enqueue(wait); await Task.Yield(); },
+        };
+        var clock = new FakeTimeProvider();
+        handler.Gate.Time = clock;
+        handler.Gate.Random = () => 0.5;
+
+        await Task.WhenAll(Enumerable.Range(0, workers).Select(i => Task.Run(() =>
+            handler.HandleAsync(Change with { Dn = $"cn=u{i},o=org" }, TestContext.Current.CancellationToken))));
+
+        // 4 in the first wave, one failed probe, one probe that gets through, then the other 3.
+        Assert.Equal(workers + 2 + (workers - 1), calls);
+        Assert.False(handler.Gate.IsOpen);
+        // The wave opened the gate once (1 s), not four times; the failed probe doubled it (2 s).
+        Assert.Equal([1.0, 2.0], waits.Select(w => w.TotalSeconds).Distinct().Order());
+    }
+
+    [Fact]
+    public async Task While_the_gate_is_open_no_worker_sends_until_the_probe_gets_through()
+    {
+        var clock = new FakeTimeProvider();
+        var gate = new ReceiverGate(TimeSpan.FromSeconds(300)) { Time = clock, Random = () => 0.5 };
+        var ct = TestContext.Current.CancellationToken;
+        Func<TimeSpan, CancellationToken, Task> realDelay = (wait, token) => Task.Delay(wait, clock, token);
+
+        var first = await gate.EnterAsync(realDelay, ct);
+        Assert.Equal(TimeSpan.FromSeconds(1), gate.Failed(first, null));
+        Assert.Equal(TimeSpan.FromSeconds(1), gate.Failed(first, null)); // a second report of the same wave does not double it
+
+        var a = gate.EnterAsync(realDelay, ct);
+        var b = gate.EnterAsync(realDelay, ct);
+        await Task.Delay(50, ct);
+        Assert.False(a.IsCompleted || b.IsCompleted);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var probe = await Task.WhenAny(a, b).Unwrap();
+        Assert.True(probe.IsProbe);
+        var other = a.IsCompleted && (await a).IsProbe ? b : a;
+        await Task.Delay(50, ct);
+        Assert.False(other.IsCompleted); // waits for the probe's answer
+
+        Assert.True(gate.Succeeded());
+        Assert.False((await other.WaitAsync(TimeSpan.FromSeconds(5), ct)).IsProbe);
+    }
+
+    [Fact]
+    public async Task A_probe_that_is_stopped_hands_over_to_another_worker()
+    {
+        var gate = new ReceiverGate(TimeSpan.FromSeconds(300)) { Time = new FakeTimeProvider(), Random = () => 0.5 };
+        var ct = TestContext.Current.CancellationToken;
+        Func<TimeSpan, CancellationToken, Task> instant = (_, _) => Task.CompletedTask;
+
+        gate.Failed(await gate.EnterAsync(instant, ct), null);
+        var probe = await gate.EnterAsync(instant, ct);
+        Assert.True(probe.IsProbe);
+        var waiting = gate.EnterAsync(instant, ct);
+        await Task.Delay(50, ct);
+        Assert.False(waiting.IsCompleted);
+
+        gate.Abandoned(probe);
+
+        Assert.True((await waiting.WaitAsync(TimeSpan.FromSeconds(5), ct)).IsProbe);
+    }
+
+    [Fact]
+    public async Task A_refusal_also_shows_the_receiver_is_back()
+    {
+        var (handler, http, waits) = Create(answers: [Answer(HttpStatusCode.ServiceUnavailable), Answer(HttpStatusCode.BadRequest)]);
+
+        await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, http.Requests.Count);
+        Assert.False(handler.Gate.IsOpen);
     }
 
     [Theory]
