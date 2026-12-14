@@ -20,6 +20,8 @@ Beryllium is a .NET 10 Windows service. It watches NetIQ/OpenText eDirectory thr
 ```
 dotnet build Beryllium.slnx
 dotnet test --solution Beryllium.slnx
+dotnet format Beryllium.slnx --severity info            # apply the .editorconfig style
+dotnet format Beryllium.slnx --severity info --verify-no-changes   # check it, as before a commit
 ```
 
 The projects target `net10.0-windows`, so building and running need Windows (or the Windows targeting pack).
@@ -30,7 +32,7 @@ While the service runs from `Beryllium\bin`, building the receiver rebuilds the 
 
 ## C# coding style
 
-Taken from the project's `.editorconfig`. Apply it to new and changed code. Existing code doesn't follow all of it (it uses file-scoped namespaces, `_camelCase` fields without `this.`, and `var`), so don't reformat lines you are not otherwise changing.
+The project's `.editorconfig` defines the style, and all code follows it. This section summarizes it. Write new code this way, and run `dotnet format Beryllium.slnx --severity info` after changing code. The `dotnet_diagnostic.*.severity` lines at the end of `.editorconfig` raise the rules that are silent by default (`var`, `this.`, namespaces, braces, formatting) to suggestions, so that `dotnet format` applies them. Keep those lines.
 
 Formatting
 - 4 spaces, no tabs. CRLF line endings, no final newline.
