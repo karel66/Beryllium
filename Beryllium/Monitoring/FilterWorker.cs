@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using Beryllium.API;
 using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Options;

@@ -1,3 +1,4 @@
+using Beryllium.API;
 using Beryllium.Diagnostics;
 using Beryllium.Handlers;
 using Beryllium.Ldap;

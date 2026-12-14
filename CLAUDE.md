@@ -7,10 +7,11 @@ Beryllium is a .NET 10 Windows service. It watches NetIQ/OpenText eDirectory thr
 - `Beryllium/`: the service (`Microsoft.NET.Sdk.Worker`, `net10.0-windows`)
   - `Program.cs`: entry point, plus the `--protect` (encrypt a password or seed) and `--pending` (list spooled events) commands. `Startup.cs`: settings, logging, DI.
   - `Ldap/`: connections and TLS (`LdapConnectionFactory`), the Monitor Events stream (`EdirEventStream`), the BER decoder (`Ber`, `EdirEvents`)
-  - `Monitoring/`: `EventMonitor` (session and reconnect), `FilterGroup`/`EventClassifier` (scope matching), `FilterChecker` (LDAP filter check threads), `FilterWorker` (delivery workers), `EventSpool` (SQLite `pending.db`), `DN` helpers
-  - `Handlers/`: `RestHandler` (POST, retries), `ReceiverGate` (one retry gate per filter), `FilterHandlerFactory`
+  - `Monitoring/`: `EventMonitor` (session and reconnect), `FilterGroup`/`EventClassifier` (scope matching), `FilterChecker` (LDAP filter check threads), `FilterWorker` (delivery workers), `EventSpool` (SQLite `pending.db`), `DN` helpers. The change types themselves are in `Beryllium.API`.
+  - `Handlers/`: `RestHandler` (POST, retries; the body is `Beryllium.API.RestEventPayload`), `ReceiverGate` (one retry gate per filter), `FilterHandlerFactory`
   - `Http/`: `RequestSigner` (HMAC-SHA256), `Base32`
   - `Options/`, `Diagnostics/` (metrics, telemetry error log), `Logging/` (Serilog rolling files)
+- `Beryllium.API/`: class library (`net10.0`, no Windows dependency) with the public types a change is reported as: `DirectoryChangeEvent` (with `DirectoryChangeType`, `AttributeChange`, `AttributeChangeKind`) and `RestEventPayload`, the JSON body posted to receivers. Namespace `Beryllium.API`. Changing these types changes what receivers get. Keep the project free of service dependencies so that receivers can reference it.
 - `Beryllium.Tests/`: xUnit v3 on Microsoft.Testing.Platform (set in `global.json`). `Integration/` holds the live-directory tests.
 - `Beryllium.Tests.Receiver/`: a local test receiver on `http://localhost:5080` that checks signatures. It also has a `touch` command that makes a directory change.
 - `config/appsettings.json`: template for the server settings file. `dotnet run` picks it up too.

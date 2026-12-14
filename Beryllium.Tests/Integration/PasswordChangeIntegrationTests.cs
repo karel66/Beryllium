@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using Beryllium.API;
 using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Monitoring;

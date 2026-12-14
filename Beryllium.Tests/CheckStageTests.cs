@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Beryllium.API;
 using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Monitoring;

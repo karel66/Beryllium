@@ -1,3 +1,4 @@
+using Beryllium.API;
 using Beryllium.Handlers;
 using Beryllium.Monitoring;
 using Beryllium.Options;
