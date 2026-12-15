@@ -13,7 +13,6 @@ Beryllium is a .NET 10 Windows service. It watches NetIQ/OpenText eDirectory thr
   - `Options/`, `Diagnostics/` (metrics, telemetry error log), `Logging/` (Serilog rolling files)
 - `Beryllium.API/`: class library (`net10.0`, no Windows dependency) with the public types a change is reported as: `DirectoryChangeEvent` (with `DirectoryChangeType`, `AttributeChange`, `AttributeChangeKind`) and `RestEventPayload`, the JSON body posted to receivers. Namespace `Beryllium.API`. Changing these types changes what receivers get. Keep the project free of service dependencies so that receivers can reference it.
 - `Beryllium.Tests/`: xUnit v3 on Microsoft.Testing.Platform (set in `global.json`). `Integration/` holds the live-directory tests.
-- `Beryllium.Tests.Receiver/`: a local test receiver on `http://localhost:5080` that checks signatures. It also has a `touch` command that makes a directory change.
 - `config/appsettings.json`: template for the server settings file. `dotnet run` picks it up too.
 
 ## Build and test
@@ -28,8 +27,6 @@ dotnet format Beryllium.slnx --severity info --verify-no-changes   # check it, a
 The projects target `net10.0-windows`, so building and running need Windows (or the Windows targeting pack).
 
 **Integration tests write to a live eDirectory.** `Beryllium/appsettings.Development.json` (copied next to the test exe) has `IntegrationTest:Enabled`, `CreateObjects` and `CleanupLeftovers` set to `true`, and points at the lab directory (xiam.local). Those tests create and delete `ou=beryllium-test-*` containers under `IntegrationTest:TempParentDn`. To run unit tests only, set `IntegrationTest__Enabled=false` and `IntegrationTest__CleanupLeftovers=false` in the environment. Without the lab and its certificate (the dev credentials are `cms:` values that decrypt only on the dev machine), the integration tests cannot pass.
-
-While the service runs from `Beryllium\bin`, building the receiver rebuilds the locked service exe. Build it once with the service stopped, then use `dotnet run --no-build --project Beryllium.Tests.Receiver -- ...`.
 
 ## C# coding style
 

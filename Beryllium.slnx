@@ -1,6 +1,5 @@
 <Solution>
   <Project Path="Beryllium.API/Beryllium.API.csproj" />
-  <Project Path="Beryllium.Tests.Receiver/Beryllium.Tests.Receiver.csproj" />
   <Project Path="Beryllium.Tests/Beryllium.Tests.csproj" />
   <Project Path="Beryllium/Beryllium.csproj" />
 </Solution>

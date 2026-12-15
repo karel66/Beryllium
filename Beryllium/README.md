@@ -138,7 +138,7 @@ A receiver that verifies it should:
 4. As before, ignore a `deliveryId` it has already handled: a retry is a new, valid request for the same change.
 
 A receiver that answers `401` makes the event dropped like any other refusal, and the error in the log says to check the
-seed and the clocks. `Beryllium.Tests.Receiver` checks the headers this way.
+seed and the clocks.
 
 `appsettings.Development.json` contains the sample seed from Rubidium's README for local development; the shipped
 `appsettings.json` leaves `Rest:Seed` empty. Set a new random seed for each
