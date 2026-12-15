@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
+
 using Beryllium.API;
+
 using Novell.Directory.Ldap;
 
 namespace Beryllium.Monitoring;
@@ -31,7 +33,10 @@ internal sealed class CheckStage
     public CheckStage(IReadOnlyList<FilterChecker> checkers)
     {
         if (checkers.Count == 0)
+        {
             throw new ArgumentException("At least one filter checker is needed.", nameof(checkers));
+        }
+
         _checkers = [.. checkers];
     }
 
@@ -131,7 +136,9 @@ internal sealed class FilterChecker : IDisposable
         get
         {
             lock (_overflow)
+            {
                 return _restored.Count + _queue.Count + _overflow.Count;
+            }
         }
     }
 
@@ -144,12 +151,16 @@ internal sealed class FilterChecker : IDisposable
         try
         {
             if (_queue.TryAdd(item, Timeout.Infinite, _session.Token))
+            {
                 return;
+            }
         }
         catch (OperationCanceledException) { }
         catch (InvalidOperationException) { } // completed: no more checks this session
         lock (_overflow)
+        {
             _overflow.Add(item);
+        }
     }
 
     /// <summary>Queues an event read back from disk. Not bounded; call before <see cref="Start"/>.</summary>
@@ -185,12 +196,21 @@ internal sealed class FilterChecker : IDisposable
     {
         var left = new List<CheckItem>();
         if (_current is { } current)
+        {
             left.Add(current);
+        }
+
         _current = null;
         while (_restored.TryDequeue(out var restored))
+        {
             left.Add(restored);
+        }
+
         while (_queue.TryTake(out var queued))
+        {
             left.Add(queued);
+        }
+
         lock (_overflow)
         {
             left.AddRange(_overflow);
@@ -217,9 +237,14 @@ internal sealed class FilterChecker : IDisposable
         try
         {
             while (!ct.IsCancellationRequested && _restored.TryDequeue(out var restored))
+            {
                 Check(restored, ct);
+            }
+
             foreach (var item in _queue.GetConsumingEnumerable(ct))
+            {
                 Check(item, ct);
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -231,11 +256,18 @@ internal sealed class FilterChecker : IDisposable
             _queue.CompleteAdding(); // an event reader waiting on a full queue moves on
             _lastError = ex.Message;
             if (_current is { } failed && !_reconnectFailed && CountsAgainstEvent(ex))
+            {
                 CountFailure(failed);
+            }
+
             if (_onFault is not null)
+            {
                 _onFault();
+            }
             else
+            {
                 try { _session.Cancel(); } catch (ObjectDisposedException) { }
+            }
         }
     }
 
@@ -253,17 +285,26 @@ internal sealed class FilterChecker : IDisposable
     private void CountFailure(CheckItem item)
     {
         if (item.Group.Spool is not { } spool)
+        {
             return;
+        }
+
         var e = item.Event;
         if (e.Sequence == 0)
         {
             e = item.Group.SaveUnchecked(e);
             if (e.Sequence == 0)
+            {
                 return;
+            }
+
             _current = item with { Event = e };
         }
         if (spool.RecordFailure(e) < MaxAttempts)
+        {
             return;
+        }
+
         _logger.LogError("[{Filter}] Dropping {EventType} on {Dn} ({EventId}): its filter check failed {Attempts} times; " +
                          "moved to poison_events", item.Group.Name, e.TypeName, e.Change.Dn, e.Timestamp, MaxAttempts);
         spool.Poison(e, $"Filter check failed {MaxAttempts} times; last error: {_lastError}");
@@ -356,15 +397,21 @@ internal sealed class FilterChecker : IDisposable
     private async Task<FilterCheck> CheckFilterAsync(FilterGroup group, ClassifiedEvent change, CancellationToken ct)
     {
         if (_reader is null)
+        {
             return FilterCheck.Match;
+        }
 
         // A filter that matches everything only needs to know whether a value event's entry still exists
         // (see ShouldReport); other changes are taken as they are.
         if (group.MatchAll && change.ChangeType is not (DirectoryChangeType.Modify or DirectoryChangeType.Other))
+        {
             return FilterCheck.Match;
+        }
 
         if (!_reader.Connected && _connect is not null)
+        {
             await ReconnectAsync("not connected", ct);
+        }
 
         try
         {

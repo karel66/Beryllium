@@ -93,7 +93,10 @@ internal sealed class ReceiverGate(TimeSpan maxDelay)
         {
             _delay = FirstDelay;
             if (_state == State.Closed)
+            {
                 return false;
+            }
+
             _state = State.Closed;
             Changed();
             return true;
@@ -109,7 +112,9 @@ internal sealed class ReceiverGate(TimeSpan maxDelay)
         lock (_lock)
         {
             if (pass.Generation != _generation)
+            {
                 return _state == State.Open ? Remaining() : TimeSpan.Zero; // already opened (or closed) since
+            }
 
             var wait = Jittered(_delay, retryAfter);
             _openUntil = Time.GetTimestamp() + (long)(wait.TotalSeconds * Time.TimestampFrequency);
@@ -129,7 +134,10 @@ internal sealed class ReceiverGate(TimeSpan maxDelay)
         lock (_lock)
         {
             if (!pass.IsProbe || _state != State.Probing || pass.Generation != _generation)
+            {
                 return;
+            }
+
             _state = State.Open;
             _openUntil = Time.GetTimestamp();
             Changed();
@@ -139,7 +147,11 @@ internal sealed class ReceiverGate(TimeSpan maxDelay)
     /// <summary>True while workers are held back.</summary>
     public bool IsOpen
     {
-        get { lock (_lock) return _state != State.Closed; }
+        get { lock (_lock)
+            {
+                return _state != State.Closed;
+            }
+        }
     }
 
     private TimeSpan Remaining()

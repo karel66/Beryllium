@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+
 using Beryllium.API;
 using Beryllium.Handlers;
 using Beryllium.Ldap;
@@ -96,9 +97,13 @@ internal sealed class FilterWorker : IDisposable
             return;
         }
         if (e.Sequence == 0)
+        {
             _spool.Add(e with { Checked = true }, Saved, ex => NotSaved(e, ex));
+        }
         else
+        {
             _spool.Update(e with { Checked = true }, Saved, ex => NotSaved(e, ex));
+        }
     }
 
     /// <summary>Waits until every event posted so far is saved and queued.</summary>
@@ -119,8 +124,11 @@ internal sealed class FilterWorker : IDisposable
         // Still handled, but lost if the service stops first (or checked again, if it was on disk). Logged once
         // until saving works again.
         if (!_spoolFailing)
+        {
             _logger.LogError(ex, "[{Filter}] Cannot save events to {Path}; they are kept in memory only until saving works again",
                 _filter.Name, _spool!.Path);
+        }
+
         _spoolFailing = true;
         Enqueue(e);
     }
@@ -128,12 +136,18 @@ internal sealed class FilterWorker : IDisposable
     private void Enqueue(PendingEvent e)
     {
         if (Write(e))
+        {
             return;
+        }
         // The worker is stopping (a check finished after the session's workers were told to finish).
         if (e.Sequence > 0)
+        {
             _logger.LogDebug("[{Filter}] {Type} on {Dn} is kept on disk for the next session", Name, e.TypeName, e.Change.Dn);
+        }
         else
+        {
             _logger.LogWarning("[{Filter}] {Type} on {Dn} is dropped: the worker is stopping and it could not be saved", Name, e.TypeName, e.Change.Dn);
+        }
     }
 
     /// <summary>
@@ -143,7 +157,10 @@ internal sealed class FilterWorker : IDisposable
     public int RestorePending()
     {
         if (_spool is null)
+        {
             return 0;
+        }
+
         var pending = _spool.Load();
         RestorePending(pending);
         return pending.Count;
@@ -153,7 +170,9 @@ internal sealed class FilterWorker : IDisposable
     internal void RestorePending(IEnumerable<PendingEvent> events)
     {
         foreach (var e in events)
+        {
             Write(e);
+        }
     }
 
     public int Pending => Volatile.Read(ref _pending);
@@ -162,7 +181,10 @@ internal sealed class FilterWorker : IDisposable
     {
         Interlocked.Increment(ref _pending);
         if (_queue.Writer.TryWrite(e))
+        {
             return true;
+        }
+
         Interlocked.Decrement(ref _pending);
         return false;
     }
@@ -200,9 +222,13 @@ internal sealed class FilterWorker : IDisposable
             Fault = ex;
             _logger.LogError(ex, "[{Filter}] Worker failed; ending the session", Name);
             if (_onFault is not null)
+            {
                 _onFault();
+            }
             else
+            {
                 try { _session.Cancel(); } catch (ObjectDisposedException) { }
+            }
         }
     }
 

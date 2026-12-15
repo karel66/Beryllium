@@ -1,0 +1,8 @@
+<Project>
+
+  <PropertyGroup>
+    <!-- Lets dotnet build report the code-style rules .editorconfig sets to warning or error (IDE0011: braces). -->
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+  </PropertyGroup>
+
+</Project>

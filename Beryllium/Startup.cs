@@ -5,11 +5,14 @@ using Beryllium.Ldap;
 using Beryllium.Logging;
 using Beryllium.Monitoring;
 using Beryllium.Options;
-using Microsoft.Extensions.Hosting.WindowsServices;
+
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Options;
+
 using OpenTelemetry.Exporter;
 using OpenTelemetry.Metrics;
+
 using Serilog;
 using Serilog.Core;
 
@@ -80,6 +83,7 @@ public sealed class Startup(IConfiguration configuration, IHostEnvironment envir
                 "Names in Beryllium:Filters must not contain characters a file name cannot hold (\\ / : * ? \" < > |); they name the pending-events folders.")
             .ValidateOnStart();
         services.AddSingleton<IValidateOptions<BerylliumOptions>, SettingsValidator>(); // monitor password, filter Account and Url
+        services.AddSingleton<IValidateOptions<BerylliumOptions>>(new AccountFormValidator(Configuration)); // Account as a DN string
 
         // RestHandler sets its own timeout per attempt; the client's per-request log lines would repeat every event.
         services.TryAddSingleton(TimeProvider.System);
@@ -94,6 +98,7 @@ public sealed class Startup(IConfiguration configuration, IHostEnvironment envir
         ConfigureMetrics(services);
 
         services.AddSingleton<LdapConnectionFactory>();
+        services.AddSingleton<LdapConnectionPool>(); // write-back connections per filter account, closed at exit
         services.AddSingleton(sp => sp.GetRequiredService<IOptions<BerylliumOptions>>().Value);
         services.AddSingleton<EventMonitor>();
         services.AddSingleton<IFilterHandlerFactory, FilterHandlerFactory>(); // every filter -> RestHandler
@@ -116,7 +121,10 @@ public sealed class Startup(IConfiguration configuration, IHostEnvironment envir
 
         var options = Configuration.GetSection($"{BerylliumOptions.SectionName}:Metrics").Get<MetricsOptions>() ?? new();
         if (string.IsNullOrWhiteSpace(options.OtlpEndpoint) || options.Problem() is not null)
+        {
             return;
+        }
+
         services.AddOpenTelemetry().WithMetrics(metrics => metrics
             .AddMeter(BerylliumMetrics.MeterName, "System.Runtime")
             .AddOtlpExporter((exporter, reader) =>

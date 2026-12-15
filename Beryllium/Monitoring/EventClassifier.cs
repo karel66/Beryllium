@@ -1,4 +1,5 @@
 using System.Text;
+
 using Beryllium.API;
 using Beryllium.Ldap;
 
@@ -22,7 +23,9 @@ public static class EventClassifier
     public static ClassifiedEvent? Classify(EdirEvent e, ISet<string> passwordAttributes)
     {
         if (string.IsNullOrEmpty(e.Entry))
+        {
             return null;
+        }
 
         switch ((EdirEventType)e.EventType)
         {
@@ -47,16 +50,18 @@ public static class EventClassifier
             case EdirEventType.AddValue:
             case EdirEventType.DeleteValue:
             case EdirEventType.DeleteAttribute:
-            {
-                if (string.IsNullOrEmpty(e.Attribute) || passwordAttributes.Contains(e.Attribute))
-                    return null;
+                {
+                    if (string.IsNullOrEmpty(e.Attribute) || passwordAttributes.Contains(e.Attribute))
+                    {
+                        return null;
+                    }
 
-                string[] value = e.Value is { Length: > 0 } ? [ValueFormatter.Format(e.Value, e.Syntax)] : [];
-                var change = (EdirEventType)e.EventType == EdirEventType.AddValue
-                    ? new AttributeChange(e.Attribute, AttributeChangeKind.Added, value, [])
-                    : new AttributeChange(e.Attribute, AttributeChangeKind.Removed, [], value); // DeleteAttribute: no value
-                return new(DirectoryChangeType.Modify, e.Entry, null, change);
-            }
+                    string[] value = e.Value is { Length: > 0 } ? [ValueFormatter.Format(e.Value, e.Syntax)] : [];
+                    var change = (EdirEventType)e.EventType == EdirEventType.AddValue
+                        ? new AttributeChange(e.Attribute, AttributeChangeKind.Added, value, [])
+                        : new AttributeChange(e.Attribute, AttributeChangeKind.Removed, [], value); // DeleteAttribute: no value
+                    return new(DirectoryChangeType.Modify, e.Entry, null, change);
+                }
 
             default:
                 return new(DirectoryChangeType.Other, e.Entry, null, null);
@@ -74,9 +79,15 @@ public static class EventClassifier
     internal static string ResolveNewDn(string oldDn, string? newName)
     {
         if (string.IsNullOrEmpty(newName))
+        {
             return oldDn;
+        }
+
         if (DN.Parent(newName) is not null)
+        {
             return newName;
+        }
+
         string? parent = DN.Parent(oldDn);
         return parent is null ? newName : $"{newName},{parent}";
     }
@@ -113,9 +124,14 @@ public static class ValueFormatter
             {
                 string text = StrictUtf8.GetString(value);
                 if (text.Length > 1 && text[^1] == '\0')
+                {
                     text = text[..^1];
+                }
+
                 if (text.All(c => !char.IsControl(c) || c is '\r' or '\n' or '\t'))
+                {
                     return text;
+                }
             }
             catch (DecoderFallbackException)
             {

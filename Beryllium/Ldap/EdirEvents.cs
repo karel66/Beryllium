@@ -1,4 +1,5 @@
 using System.Text;
+
 using Beryllium.Monitoring;
 
 namespace Beryllium.Ldap;
@@ -124,7 +125,9 @@ public static class EdirEvents
     {
         var rejected = new List<(int, int)>();
         if (value is null || value.Length == 0)
+        {
             return rejected;
+        }
 
         var outer = new BerReader(value).ReadSequence();
         long count = outer.ReadInteger();
@@ -143,7 +146,9 @@ public static class EdirEvents
         int eventType = (int)outer.ReadInteger();
         int resultType = (int)outer.ReadIntegerOrEnumerated();
         if (!outer.HasMore)
+        {
             return new EdirEvent(eventType, resultType, EdirEventDataType.None);
+        }
 
         var content = outer.ReadElement(out byte tag);
         var dataType = (EdirEventDataType)(tag & 0x1F);
@@ -156,7 +161,9 @@ public static class EdirEvents
             var probe = new BerReader(content);
             var inner = probe.ReadElement(BerReader.OctetString);
             if (!probe.HasMore)
+            {
                 content = inner;
+            }
         }
 
         var data = new BerReader(content);
@@ -225,7 +232,9 @@ public static class EdirEvents
                     {
                         var value = values.ReadElement(out byte valueTag);
                         if (valueTag == BerReader.OctetString && TryDecodeDn(value, out string? dn))
+                        {
                             names.Add(dn);
+                        }
                     }
                     break;
             }
@@ -246,7 +255,10 @@ public static class EdirEvents
         {
             string text = StrictUtf8.GetString(value).TrimEnd('\0');
             if (!DN.LooksLikeLdapDn(text) || text.Any(char.IsControl))
+            {
                 return false;
+            }
+
             dn = text;
             return true;
         }
@@ -265,7 +277,10 @@ public static class EdirEvents
     private static EdirTimestamp MakeTimestamp(long seconds, int replica, int counter)
     {
         if (seconds is < -62_135_596_800L or > 253_402_300_799L)
+        {
             throw new FormatException($"Timestamp seconds ({seconds}) is out of range.");
+        }
+
         return new EdirTimestamp(seconds, replica, counter);
     }
 

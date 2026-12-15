@@ -1,4 +1,5 @@
 using System.Text;
+
 using Beryllium.API;
 
 namespace Beryllium.Handlers;
@@ -32,9 +33,20 @@ public abstract class LoggingFilterHandler(ILogger logger) : IDirectoryChangeHan
         foreach (var attr in changes)
         {
             details.Append(' ').Append(attr.Attribute).Append(' ').Append(attr.Kind);
-            if (attr.AddedValues.Count > 0) details.Append(" +").Append(Join(attr.AddedValues));
-            if (attr.RemovedValues.Count > 0) details.Append(" -").Append(Join(attr.RemovedValues));
-            if (attr.Kind == AttributeChangeKind.Removed && attr.RemovedValues.Count == 0) details.Append(" (all values)");
+            if (attr.AddedValues.Count > 0)
+            {
+                details.Append(" +").Append(Join(attr.AddedValues));
+            }
+
+            if (attr.RemovedValues.Count > 0)
+            {
+                details.Append(" -").Append(Join(attr.RemovedValues));
+            }
+
+            if (attr.Kind == AttributeChangeKind.Removed && attr.RemovedValues.Count == 0)
+            {
+                details.Append(" (all values)");
+            }
         }
         return details.ToString();
     }

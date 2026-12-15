@@ -2,6 +2,7 @@ using Beryllium.API;
 using Beryllium.Handlers;
 using Beryllium.Monitoring;
 using Beryllium.Options;
+
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -15,7 +16,7 @@ public class LoopbackTests
     private const string Url = "https://idm.example/beryllium/users";
 
     private static MonitoredSearch Users(string? dn = Account, string? url = Url) =>
-        new() { Name = "users", BaseDn = "ou=users,o=xiam", Account = dn, Url = url };
+        new() { Name = "users", BaseDn = "ou=users,o=xiam", Account = dn is null ? null : new Credentials { User = dn }, Url = url };
 
     private static FilterWorker Worker(MonitoredSearch filter, CancellationTokenSource session) =>
         new(filter, new NoHandler(), NullLogger.Instance, session);
@@ -70,9 +71,13 @@ public class LoopbackTests
     {
         var problems = Users(url: url).Problems(1).ToList();
         if (problem is null)
+        {
             Assert.Empty(problems);
+        }
         else
+        {
             Assert.Contains(problem, Assert.Single(problems));
+        }
     }
 
     [Fact]
@@ -134,7 +139,7 @@ public class LoopbackTests
         new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Beryllium:Filters:0:Name"] = "users",
-            ["Beryllium:Filters:0:Account"] = Account,
+            ["Beryllium:Filters:0:Account:User"] = Account,
             ["Beryllium:Filters:0:Url"] = "https://idm.example/users",
             ["Beryllium:Rest:TimeoutSeconds"] = "5",
         }).Build().GetSection(BerylliumOptions.SectionName).Bind(options);

@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
+
 using Beryllium.Options;
 
 namespace Beryllium.Monitoring;
@@ -17,7 +18,11 @@ public static class DN
         var sb = new StringBuilder(dn.Length);
         foreach (string rdn in SplitUnescaped(dn, ','))
         {
-            if (sb.Length > 0) sb.Append(',');
+            if (sb.Length > 0)
+            {
+                sb.Append(',');
+            }
+
             NormalizeRdn(rdn, sb);
         }
         return sb.ToString();
@@ -69,12 +74,16 @@ public static class DN
         var trimmed = TrimUnescapedSpaces(ava);
         int eq = FirstUnescaped(trimmed, '=');
         if (eq < 0)
+        {
             return trimmed.ToString().ToLowerInvariant();
+        }
 
         string type = TrimUnescapedSpaces(trimmed[..eq]).ToString().ToLowerInvariant();
         var rawValue = TrimUnescapedSpaces(trimmed[(eq + 1)..]);
         if (rawValue.StartsWith('#'))
+        {
             return $"{type}={rawValue.ToString().ToLowerInvariant()}";
+        }
 
         return $"{type}={CanonicalizeValue(rawValue)}";
     }
@@ -102,12 +111,16 @@ public static class DN
                 try
                 {
                     foreach (char decoded in StrictUtf8.GetString(span))
+                    {
                         AppendCanonicalChar(sb, char.ToLowerInvariant(decoded));
+                    }
                 }
                 catch (DecoderFallbackException)
                 {
                     foreach (byte b in span)
+                    {
                         sb.Append('\\').Append(b.ToString("x2"));
+                    }
                 }
             }
             else
@@ -117,18 +130,27 @@ public static class DN
             }
         }
         if (sb.Length > 0 && sb[^1] == ' ' && !IsEscaped(sb, sb.Length - 1))
+        {
             sb.Insert(sb.Length - 1, '\\');
+        }
+
         return sb.ToString();
     }
 
     private static void AppendCanonicalChar(StringBuilder sb, char c)
     {
         if (c is ',' or '+' or '\\' or '=' or ';' or '<' or '>' or '"' || (sb.Length == 0 && c is ' ' or '#'))
+        {
             sb.Append('\\').Append(c);
+        }
         else if (c < 0x20 || c == 0x7F)
+        {
             sb.Append('\\').Append(((int)c).ToString("x2"));
+        }
         else
+        {
             sb.Append(c);
+        }
     }
 
     private static bool TryParseHexByte(char hi, char lo, out byte value)
@@ -155,10 +177,16 @@ public static class DN
     {
         int start = 0;
         while (start < s.Length && s[start] == ' ')
+        {
             start++;
+        }
+
         int end = s.Length;
         while (end > start && s[end - 1] == ' ' && !IsEscaped(s, end - 1))
+        {
             end--;
+        }
+
         return s[start..end];
     }
 
@@ -166,7 +194,10 @@ public static class DN
     {
         int backslashes = 0;
         for (int i = index - 1; i >= 0 && s[i] == '\\'; i--)
+        {
             backslashes++;
+        }
+
         return (backslashes & 1) != 0;
     }
 
@@ -174,7 +205,10 @@ public static class DN
     {
         int backslashes = 0;
         for (int i = index - 1; i >= 0 && sb[i] == '\\'; i--)
+        {
             backslashes++;
+        }
+
         return (backslashes & 1) != 0;
     }
 
@@ -194,7 +228,10 @@ public static class DN
         for (int i = 0; i < s.Length; i++)
         {
             if (s[i] == '\\') { i++; continue; }
-            if (s[i] == delimiter) return i;
+            if (s[i] == delimiter)
+            {
+                return i;
+            }
         }
         return -1;
     }

@@ -3,6 +3,7 @@ using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
+
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Beryllium.Tests;
@@ -18,9 +19,14 @@ public sealed class EventSpoolTests : IDisposable
     public void Dispose()
     {
         foreach (var spool in _open)
+        {
             spool.Dispose();
+        }
+
         if (Directory.Exists(_dir))
+        {
             Directory.Delete(_dir, recursive: true);
+        }
     }
 
     /// <summary>Opens the spool; closed at the end of the test (or earlier with Dispose, to "restart").</summary>
@@ -195,7 +201,9 @@ public sealed class EventSpoolTests : IDisposable
         {
             var mine = saved.GetOrAdd(t, _ => []);
             for (int i = 0; i < 200; i++)
+            {
                 mine.Add(spool.Add(Pending($"{t}-{i}@x")).Sequence);
+            }
         });
 
         Assert.Equal(1600, spool.Count);

@@ -35,14 +35,19 @@ internal sealed class TelemetryErrorLog(ILogger logger, TimeProvider time, param
     protected override void OnEventSourceCreated(EventSource eventSource)
     {
         if (_sources?.Contains(eventSource.Name, StringComparer.Ordinal) == true)
+        {
             EnableEvents(eventSource, EventLevel.Warning);
+        }
     }
 
     protected override void OnEventWritten(EventWrittenEventArgs e)
     {
         if (_sources is null || e.Level is not (EventLevel.Critical or EventLevel.Error or EventLevel.Warning)
             || Ignored.Contains(e.EventName, StringComparer.Ordinal))
+        {
             return;
+        }
+
         var key = (e.EventSource.Name, e.EventId);
         int skipped;
         lock (_seen)
@@ -67,7 +72,9 @@ internal sealed class TelemetryErrorLog(ILogger logger, TimeProvider time, param
         var args = e.Payload?.ToArray() ?? [];
         string text;
         if (string.IsNullOrEmpty(e.Message))
+        {
             text = $"{e.EventName}: {string.Join(", ", args)}";
+        }
         else
         {
             try { text = string.Format(CultureInfo.InvariantCulture, e.Message, args); }

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+
 using Beryllium.Monitoring;
 
 namespace Beryllium.Diagnostics;
@@ -27,6 +28,15 @@ namespace Beryllium.Diagnostics;
 /// <item><c>beryllium.rest.dropped</c> (per filter, status): events dropped because the receiver refused them.</item>
 /// <item><c>beryllium.delivery.lag</c> (s, per filter): from the moment the service read the event to its delivery,
 /// including any time it spent pending across restarts.</item>
+/// <item><c>beryllium.ldap.pool.connections</c> (per <c>account</c> and <c>state</c>: <c>busy</c>, <c>idle</c>): open
+/// connections of the write-back pool (<see cref="Ldap.LdapConnectionPool"/>).</item>
+/// <item><c>beryllium.ldap.pool.reconnects</c> (per account and <c>reason</c>: <c>connection-error</c>, <c>stale</c>):
+/// pooled connections found broken and replaced.</item>
+/// <item><c>beryllium.writeback.records</c> (per filter, <c>change_type</c> and outcome: <c>applied</c>, <c>failed</c>):
+/// LDIF records a receiver answered with.</item>
+/// <item><c>beryllium.writeback.refused</c> (per filter and <c>reason</c>: <c>unsigned</c>, <c>invalid-signature</c>,
+/// <c>content-type</c>, <c>too-large</c>, <c>invalid-ldif</c>, <c>no-password</c>): answers whose records were not
+/// applied at all.</item>
 /// </list>
 /// </summary>
 public sealed class BerylliumMetrics : IDisposable
@@ -54,6 +64,10 @@ public sealed class BerylliumMetrics : IDisposable
     private readonly Counter<long> _retries;
     private readonly Counter<long> _dropped;
     private readonly Histogram<double> _lag;
+    private readonly Counter<long> _poolReconnects;
+    private readonly Counter<long> _writeBackRecords;
+    private readonly Counter<long> _writeBackRefused;
+    private volatile Ldap.LdapConnectionPool? _pool;
 
     private volatile Session? _session;
     private volatile SpoolSource? _spool;
@@ -100,6 +114,15 @@ public sealed class BerylliumMetrics : IDisposable
         _lag = _meter.CreateHistogram("beryllium.delivery.lag", "s",
             "Time from reading an event to delivering it, per filter.", tags: null,
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = LagBuckets });
+
+        _meter.CreateObservableUpDownCounter("beryllium.ldap.pool.connections", ObservePool, "{connection}",
+            "Open write-back LDAP connections, per account and state (busy, idle).");
+        _poolReconnects = _meter.CreateCounter<long>("beryllium.ldap.pool.reconnects", "{connection}",
+            "Pooled LDAP connections found broken and replaced, per account and reason.");
+        _writeBackRecords = _meter.CreateCounter<long>("beryllium.writeback.records", "{record}",
+            "LDIF records from receivers, per filter, change type and outcome (applied, failed).");
+        _writeBackRefused = _meter.CreateCounter<long>("beryllium.writeback.refused", "{response}",
+            "Receiver answers whose LDIF records were not applied at all, per filter and reason.");
     }
 
     /// <summary>The meter the instruments belong to (tests listen to this one only).</summary>
@@ -138,7 +161,9 @@ public sealed class BerylliumMetrics : IDisposable
     internal void StreamClosed()
     {
         if (_session is { } session)
+        {
             session.Connected = false;
+        }
     }
 
     /// <summary>The session's checkers and workers have stopped.</summary>
@@ -155,14 +180,20 @@ public sealed class BerylliumMetrics : IDisposable
     private IEnumerable<Measurement<double>> ObserveIdle()
     {
         if (_session is not { Connected: true })
+        {
             return [];
+        }
+
         return [new Measurement<double>(Stopwatch.GetElapsedTime(Volatile.Read(ref _lastActivity)).TotalSeconds)];
     }
 
     private IEnumerable<Measurement<int>> ObserveCheckQueues()
     {
         if (_session is not { } session)
+        {
             return [];
+        }
+
         var measurements = new List<Measurement<int>>(session.Checkers.Count);
         foreach (var checker in session.Checkers)
         {
@@ -175,7 +206,10 @@ public sealed class BerylliumMetrics : IDisposable
     private IEnumerable<Measurement<int>> ObserveDeliveryQueues()
     {
         if (_session is not { } session)
+        {
             return [];
+        }
+
         return session.Groups.Select(g => new Measurement<int>(g.Lanes.Sum(l => l.Pending), Filter(g.Name))).ToList();
     }
 
@@ -189,7 +223,10 @@ public sealed class BerylliumMetrics : IDisposable
     private IEnumerable<Measurement<int>> ObserveSpool(bool poison)
     {
         if (_spool is not { } spool)
+        {
             return [];
+        }
+
         Dictionary<string, (int Pending, int Poison)>? counts;
         lock (spool.Gate)
         {
@@ -212,7 +249,10 @@ public sealed class BerylliumMetrics : IDisposable
             counts = spool.Counts;
         }
         if (counts is null)
+        {
             return [];
+        }
+
         return spool.Filters.Concat(counts.Keys).Distinct(StringComparer.Ordinal)
             .Select(f => new Measurement<int>(poison ? counts.GetValueOrDefault(f).Poison : counts.GetValueOrDefault(f).Pending, Filter(f)))
             .ToList();
@@ -225,7 +265,10 @@ public sealed class BerylliumMetrics : IDisposable
     {
         var tags = new TagList { { "filter", filter }, { "outcome", outcome } };
         if (status is { } code)
+        {
             tags.Add("http.response.status_code", code);
+        }
+
         _requestDuration.Record(duration.TotalSeconds, tags);
     }
 
@@ -238,11 +281,48 @@ public sealed class BerylliumMetrics : IDisposable
     internal void Delivered(string filter, DateTimeOffset detectedAt) =>
         _lag.Record(Math.Max(0, (DateTimeOffset.UtcNow - detectedAt).TotalSeconds), Filter(filter));
 
+    // ---- Write-back ----
+
+    /// <summary>Reports the connections of <paramref name="pool"/>.</summary>
+    internal void TrackPool(Ldap.LdapConnectionPool pool) => _pool = pool;
+
+    private IEnumerable<Measurement<int>> ObservePool()
+    {
+        if (_pool is not { } pool)
+        {
+            return [];
+        }
+
+        var measurements = new List<Measurement<int>>();
+        foreach (var (account, busy, idle) in pool.Snapshot())
+        {
+            measurements.Add(new Measurement<int>(busy, new("account", account), new("state", "busy")));
+            measurements.Add(new Measurement<int>(idle, new("account", account), new("state", "idle")));
+        }
+        return measurements;
+    }
+
+    internal void PoolReconnected(string account, string reason) =>
+        _poolReconnects.Add(1, new KeyValuePair<string, object?>("account", account), new KeyValuePair<string, object?>("reason", reason));
+
+    internal void WriteBackRecords(string filter, string changeType, string outcome, int count = 1)
+    {
+        if (count > 0)
+        {
+            _writeBackRecords.Add(count, Filter(filter), new("change_type", changeType), new("outcome", outcome));
+        }
+    }
+
+    internal void WriteBackRefused(string filter, string reason) =>
+        _writeBackRefused.Add(1, Filter(filter), new KeyValuePair<string, object?>("reason", reason));
+
     private static KeyValuePair<string, object?> Filter(string name) => new("filter", name);
 
     public void Dispose()
     {
         if (_ownsMeter)
+        {
             _meter.Dispose();
+        }
     }
 }

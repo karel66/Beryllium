@@ -1,9 +1,12 @@
 using System.Text;
+
 using Beryllium.API;
 using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
+
 using Microsoft.Extensions.Logging.Abstractions;
+
 using Novell.Directory.Ldap;
 
 namespace Beryllium.Tests;

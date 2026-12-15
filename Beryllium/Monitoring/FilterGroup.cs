@@ -23,7 +23,10 @@ internal sealed class FilterGroup
     public FilterGroup(MonitoredSearch filter, IReadOnlyList<FilterWorker> lanes, EventSpool? spool, ILogger? logger = null)
     {
         if (lanes.Count == 0)
+        {
             throw new ArgumentException("A filter needs at least one worker.", nameof(lanes));
+        }
+
         Name = filter.Name;
         MatchAll = string.IsNullOrWhiteSpace(filter.Filter) || filter.Filter.Trim().Equals(MatchAllFilter, StringComparison.OrdinalIgnoreCase);
         LdapFilter = MatchAll ? MatchAllFilter : filter.Filter;
@@ -66,7 +69,10 @@ internal sealed class FilterGroup
     public PendingEvent SaveUnchecked(PendingEvent e)
     {
         if (Spool is null || e.Sequence > 0)
+        {
             return e;
+        }
+
         try
         {
             e = Spool.Add(e with { Checked = false });
@@ -75,7 +81,10 @@ internal sealed class FilterGroup
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             if (!_spoolFailing)
+            {
                 _logger.LogError(ex, "[{Filter}] Cannot save events to {Path}; events not checked yet are lost", Name, Spool.Path);
+            }
+
             _spoolFailing = true;
         }
         return e;
@@ -89,14 +98,21 @@ internal sealed class FilterGroup
     public int RestorePending(CheckStage? checks = null)
     {
         if (Spool is null)
+        {
             return 0;
+        }
+
         var pending = Spool.Load();
         foreach (var e in pending)
         {
             if (e.Checked || checks is null)
+            {
                 _lanes[LaneOf(e.Change.Dn, _lanes.Length)].RestorePending([e]);
+            }
             else
+            {
                 checks.Restore(this, e);
+            }
         }
         return pending.Count;
     }
@@ -108,7 +124,10 @@ internal sealed class FilterGroup
     internal static int LaneOf(string dn, int lanes)
     {
         if (lanes <= 1)
+        {
             return 0;
+        }
+
         uint hash = 2166136261;
         foreach (char c in DN.Normalize(dn))
         {

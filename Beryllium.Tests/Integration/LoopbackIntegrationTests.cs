@@ -3,9 +3,12 @@ using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
+
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
+
 using Novell.Directory.Ldap;
+
 using MsOptions = Microsoft.Extensions.Options.Options;
 
 namespace Beryllium.Tests.Integration;
@@ -109,7 +112,9 @@ public sealed class LoopbackIntegrationTests
         {
             await stop.CancelAsync();
             if (run is not null)
+            {
                 try { await run; } catch (OperationCanceledException) { }
+            }
 
             await LiveDirectory.DeleteTreeAsync(admin, root, output);
         }
@@ -120,7 +125,7 @@ public sealed class LoopbackIntegrationTests
         Name = name,
         BaseDn = root,
         Scope = SearchScope.Subtree,
-        Account = account,
+        Account = new Credentials { User = account },
     };
 
     private static Task SetDescriptionAsync(LdapConnection connection, string dn, string value, CancellationToken ct) =>

@@ -25,7 +25,10 @@ internal ref struct BerReader(ReadOnlySpan<byte> data)
         _pos++;
         int length = ReadLength();
         if (length > _data.Length - _pos)
+        {
             throw new FormatException($"BER element (tag 0x{tag:X2}) is longer than the remaining data.");
+        }
+
         var content = _data.Slice(_pos, length);
         _pos += length;
         return content;
@@ -35,7 +38,10 @@ internal ref struct BerReader(ReadOnlySpan<byte> data)
     {
         var content = ReadElement(out byte tag);
         if (tag != expectedTag)
+        {
             throw new FormatException($"Expected BER tag 0x{expectedTag:X2} but found 0x{tag:X2}.");
+        }
+
         return content;
     }
 
@@ -45,7 +51,10 @@ internal ref struct BerReader(ReadOnlySpan<byte> data)
     {
         var content = ReadElement(out byte tag);
         if (tag is not (Integer or Enumerated))
+        {
             throw new FormatException($"Expected INTEGER or ENUMERATED but found tag 0x{tag:X2}.");
+        }
+
         return DecodeInteger(content);
     }
 
@@ -58,10 +67,16 @@ internal ref struct BerReader(ReadOnlySpan<byte> data)
     public static long DecodeInteger(ReadOnlySpan<byte> content)
     {
         if (content.Length is 0 or > 8)
+        {
             throw new FormatException("Unsupported BER integer length.");
+        }
+
         long value = (sbyte)content[0];
         for (int i = 1; i < content.Length; i++)
+        {
             value = (value << 8) | content[i];
+        }
+
         return value;
     }
 
@@ -71,19 +86,38 @@ internal ref struct BerReader(ReadOnlySpan<byte> data)
 
     private int ReadLength()
     {
-        if (!HasMore) throw new FormatException("Unexpected end of BER data.");
+        if (!HasMore)
+        {
+            throw new FormatException("Unexpected end of BER data.");
+        }
+
         int first = _data[_pos++];
-        if (first < 0x80) return first;
+        if (first < 0x80)
+        {
+            return first;
+        }
 
         int count = first & 0x7F;
-        if (count is 0 or > 4) throw new FormatException("Unsupported BER length encoding.");
+        if (count is 0 or > 4)
+        {
+            throw new FormatException("Unsupported BER length encoding.");
+        }
+
         int length = 0;
         for (int i = 0; i < count; i++)
         {
-            if (!HasMore) throw new FormatException("Unexpected end of BER data.");
+            if (!HasMore)
+            {
+                throw new FormatException("Unexpected end of BER data.");
+            }
+
             length = (length << 8) | _data[_pos++];
         }
-        if (length < 0) throw new FormatException("Unsupported BER length encoding.");
+        if (length < 0)
+        {
+            throw new FormatException("Unsupported BER length encoding.");
+        }
+
         return length;
     }
 }
@@ -101,7 +135,11 @@ internal static class BerWriter
         else
         {
             var lengthBytes = new List<byte>();
-            for (int n = content.Length; n > 0; n >>= 8) lengthBytes.Insert(0, (byte)(n & 0xFF));
+            for (int n = content.Length; n > 0; n >>= 8)
+            {
+                lengthBytes.Insert(0, (byte)(n & 0xFF));
+            }
+
             buffer.Add((byte)(0x80 | lengthBytes.Count));
             buffer.AddRange(lengthBytes);
         }

@@ -25,11 +25,20 @@ public sealed class FileLoggingOptions
     {
         var errors = new List<string>();
         if (string.IsNullOrWhiteSpace(Directory))
+        {
             errors.Add($"{SectionPath}:Directory is required.");
+        }
+
         if (RetainedFileCount < 1)
+        {
             errors.Add($"{SectionPath}:RetainedFileCount must be at least 1.");
+        }
+
         if (FileSizeLimitMB < 1)
+        {
             errors.Add($"{SectionPath}:FileSizeLimitMB must be at least 1.");
+        }
+
         return errors;
     }
 }

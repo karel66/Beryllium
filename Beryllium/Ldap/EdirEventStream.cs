@@ -1,5 +1,7 @@
 using System.Threading.Channels;
+
 using Beryllium.Options;
+
 using Novell.Directory.Ldap;
 
 namespace Beryllium.Ldap;
@@ -47,7 +49,9 @@ public sealed class EdirEventStream : IAsyncDisposable
         _pumpThread.Start();
 
         if (o.KeepAliveSeconds > 0)
+        {
             _keepAlive = KeepAliveAsync(writer, _cts.Token);
+        }
     }
 
     private void Pump(LdapResponseQueue queue, ChannelWriter<EdirEvent> writer)
@@ -65,8 +69,11 @@ public sealed class EdirEventStream : IAsyncDisposable
                         {
                             var decoded = EdirEvents.DecodeNotification(value);
                             if (decoded.Entry is null && decoded.DataType != EdirEventDataType.None && _logger.IsEnabled(LogLevel.Debug))
+                            {
                                 _logger.LogDebug("Event {Type} with {DataType} data, not decoded. Raw ({Length} bytes): {Hex}",
                                     decoded.TypeName, decoded.DataType, value.Length, Convert.ToHexString(value, 0, Math.Min(value.Length, 1024)));
+                            }
+
                             writer.TryWrite(decoded);
                         }
                         catch (FormatException ex)
@@ -135,7 +142,10 @@ public sealed class EdirEventStream : IAsyncDisposable
         _cts.Cancel();
         try { _connection?.Disconnect(); } catch { /* ignore */ }
         if (_keepAlive is not null)
+        {
             await _keepAlive;
+        }
+
         _pumpThread?.Join(TimeSpan.FromSeconds(5));
         _connection?.Dispose();
         _cts.Dispose();

@@ -1,5 +1,6 @@
 using Beryllium.Logging;
 using Beryllium.Options;
+
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -14,7 +15,9 @@ public sealed class FileLoggingTests : IDisposable
     public void Dispose()
     {
         if (Directory.Exists(_root))
+        {
             Directory.Delete(_root, recursive: true);
+        }
     }
 
     [Fact]
@@ -38,7 +41,9 @@ public sealed class FileLoggingTests : IDisposable
         var options = new FileLoggingOptions { Directory = Path.Combine("nested", "logs") };
 
         using (var logger = FileLogging.CreateLogger(options, _root, writeToConsole: false))
+        {
             logger.Information("[{Filter}] hello", "users");
+        }
 
         var file = Assert.Single(Directory.GetFiles(Path.Combine(_root, "nested", "logs")));
         Assert.Matches(@"beryllium-\d{8}\.log$", file);
@@ -49,7 +54,9 @@ public sealed class FileLoggingTests : IDisposable
     public void Without_rolling_the_file_is_plain_beryllium_log()
     {
         using (var logger = FileLogging.CreateLogger(new FileLoggingOptions { Directory = _root, RollingInterval = Serilog.RollingInterval.Infinite }, _root, writeToConsole: false))
+        {
             logger.Information("hello");
+        }
 
         Assert.Equal(Path.Combine(_root, "beryllium.log"), Assert.Single(Directory.GetFiles(_root)));
     }

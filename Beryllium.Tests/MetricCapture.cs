@@ -1,4 +1,5 @@
 using System.Diagnostics.Metrics;
+
 using Beryllium.Diagnostics;
 
 namespace Beryllium.Tests;
@@ -15,7 +16,9 @@ internal sealed class MetricCapture : IDisposable
         _listener.InstrumentPublished = (instrument, listener) =>
         {
             if (ReferenceEquals(instrument.Meter, metrics.Meter))
+            {
                 listener.EnableMeasurementEvents(instrument);
+            }
         };
         _listener.SetMeasurementEventCallback<int>((i, v, tags, _) => Add(i, v, tags));
         _listener.SetMeasurementEventCallback<long>((i, v, tags, _) => Add(i, v, tags));
@@ -29,9 +32,13 @@ internal sealed class MetricCapture : IDisposable
         lock (_recorded)
         {
             if (_observed is not null)
+            {
                 _observed.Add(entry);
+            }
             else
+            {
                 _recorded.Add(entry);
+            }
         }
     }
 
@@ -39,7 +46,9 @@ internal sealed class MetricCapture : IDisposable
     public List<(double Value, Dictionary<string, object?> Tags)> Recorded(string name)
     {
         lock (_recorded)
+        {
             return _recorded.Where(r => r.Name == name).Select(r => (r.Value, r.Tags)).ToList();
+        }
     }
 
     /// <summary>Sum of a counter's measurements whose tags include the given ones.</summary>
@@ -51,9 +60,16 @@ internal sealed class MetricCapture : IDisposable
     {
         var observed = new List<(string Name, double Value, Dictionary<string, object?> Tags)>();
         lock (_recorded)
+        {
             _observed = observed;
+        }
+
         try { _listener.RecordObservableInstruments(); }
-        finally { lock (_recorded) _observed = null; }
+        finally { lock (_recorded)
+            {
+                _observed = null;
+            }
+        }
         return observed.Where(o => o.Name == name).Select(o => (o.Value, o.Tags)).ToList();
     }
 

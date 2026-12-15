@@ -1,5 +1,7 @@
 using System.Text;
+
 using Beryllium.Ldap;
+
 using static Beryllium.Tests.TestBer;
 
 namespace Beryllium.Tests;

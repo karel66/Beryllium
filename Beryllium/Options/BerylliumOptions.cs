@@ -35,6 +35,9 @@ public sealed class BerylliumOptions
     /// <summary>Where the service's metrics go besides dotnet-counters (section <c>Beryllium:Metrics</c>).</summary>
     public MetricsOptions Metrics { get; set; } = new();
 
+    /// <summary>The LDAP connections kept for the filters' accounts to write back with (section <c>Beryllium:Pool</c>).</summary>
+    public LdapPoolOptions Pool { get; set; } = new();
+
     /// <summary>Optional SHA-1 thumbprint to pin the server certificate (replaces normal chain validation).</summary>
     public string? TrustedCertificateThumbprint { get; set; }
 
@@ -176,12 +179,14 @@ public sealed class MonitoredSearch
     public ChangeTypes ChangeTypes { get; set; } = ChangeTypes.All;
 
     /// <summary>
-    /// The full LDAP DN of the account that acts on this filter's changes (for example the account a REST receiver
-    /// writes back to eDirectory with). Changes made by this account are not reported to this filter, so the filter
-    /// never reacts to its own writes (loopback prevention); other filters still see them. It is also sent to the
-    /// <see cref="Url"/> with each event. Not set = no account, nothing skipped.
+    /// The account that acts on this filter's changes (config: <c>"Account": { "User": "&lt;dn&gt;", "Password":
+    /// "&lt;protected password&gt;" }</c>). Changes made by this account are not reported to this filter, so the filter
+    /// never reacts to its own writes (loopback prevention); other filters still see them. Its DN is also sent to the
+    /// <see cref="Url"/> with each event. With a <c>Password</c>, Beryllium binds as this account to apply the LDIF
+    /// records a receiver answers with (write-back, see <see cref="Handlers.WriteBack"/>); without one, a receiver
+    /// that answers with records gets them refused. Not set = no account, nothing skipped, no write-back.
     /// </summary>
-    public string? Account { get; set; }
+    public Credentials? Account { get; set; }
 
     /// <summary>
     /// Where the filter's changes are sent, as JSON with an HTTP POST (see <see cref="Handlers.RestHandler"/>). Required.
@@ -201,31 +206,51 @@ public sealed class MonitoredSearch
     public int Workers { get; set; } = 1;
 
     /// <summary>The DN of the filter's account (<see cref="Account"/>), or null.</summary>
-    public string? ServiceAccountDn => string.IsNullOrWhiteSpace(Account) ? null : Account.Trim();
+    public string? ServiceAccountDn => Account?.Dn?.Trim();
 
     public bool HasServiceAccount => ServiceAccountDn is not null;
+
+    /// <summary>The account has a password, so Beryllium can bind as it to write back.</summary>
+    public bool CanWriteBack => HasServiceAccount && !string.IsNullOrWhiteSpace(Account!.Password);
 
     /// <summary>Configuration errors in the account and URL of the filter at <paramref name="index"/>.</summary>
     public IEnumerable<string> Problems(int index)
     {
         string at = $"{BerylliumOptions.SectionName}:Filters:{index}";
-        if (HasServiceAccount && !Monitoring.DN.LooksLikeLdapDn(ServiceAccountDn!))
-            yield return $"{at}:Account (filter \"{Name}\"): \"{ServiceAccountDn}\" is not an LDAP DN (cn=name,ou=unit,o=org).";
+        foreach (string problem in Account?.Problems($"{at}:Account", $"filter \"{Name}\"", passwordRequired: false) ?? [])
+        {
+            yield return problem;
+        }
+
         if (UrlProblem(Url) is { } why)
+        {
             yield return $"{at}:Url (filter \"{Name}\"): {why}";
+        }
+
         if (Workers is < 1 or > MaxWorkers)
+        {
             yield return $"{at}:Workers (filter \"{Name}\"): {Workers} is not between 1 and {MaxWorkers}.";
+        }
     }
 
     /// <summary>Why <paramref name="url"/> cannot be posted to, or null when it can.</summary>
     public static string? UrlProblem(string? url)
     {
         if (string.IsNullOrWhiteSpace(url))
+        {
             return "no Url is set; it is required (the URL the filter's changes are posted to).";
+        }
+
         if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+        {
             return $"\"{url}\" is not an absolute http or https URL.";
+        }
+
         if (uri.Scheme == Uri.UriSchemeHttp && !uri.IsLoopback)
+        {
             return $"\"{url}\" must use https (plain http is allowed only to localhost).";
+        }
+
         return null;
     }
 
@@ -235,8 +260,9 @@ public sealed class MonitoredSearch
 
 /// <summary>
 /// Fails startup when the monitor's credentials are half configured, its user is not an LDAP DN or its password does
-/// not decrypt on this computer, when a filter's Account is not an LDAP DN or its Url is missing or cannot be posted to,
-/// or when Rest:Seed is missing, malformed or does not decrypt here.
+/// not decrypt on this computer, when a filter's Account is not an LDAP DN, has a password that does not decrypt or
+/// differs from another filter's for the same account, when its Url is missing or cannot be posted to, when Rest:Seed
+/// is missing, malformed or does not decrypt here, or when the Pool or Metrics settings are out of range.
 /// </summary>
 public sealed class SettingsValidator : Microsoft.Extensions.Options.IValidateOptions<BerylliumOptions>
 {
@@ -246,6 +272,8 @@ public sealed class SettingsValidator : Microsoft.Extensions.Options.IValidateOp
             .Concat(options.Filters.SelectMany((f, i) => f.Problems(i)))
             .Concat(Http.RequestSigner.SeedProblem(options.Rest.Seed) is { } seed ? [$"{BerylliumOptions.SectionName}:Rest:Seed: {seed}"] : [])
             .Concat(options.Metrics.Problem() is { } metrics ? [$"{BerylliumOptions.SectionName}:Metrics: {metrics}"] : [])
+            .Concat(options.Pool.Problem() is { } pool ? [$"{BerylliumOptions.SectionName}:Pool: {pool}"] : [])
+            .Concat(AccountPasswordConflicts(options.Filters))
             .Concat(options.FilterCheckWorkers is < 1 or > MonitoredSearch.MaxWorkers
                 ? [$"{BerylliumOptions.SectionName}:FilterCheckWorkers: {options.FilterCheckWorkers} is not between 1 and {MonitoredSearch.MaxWorkers}."]
                 : [])
@@ -253,6 +281,71 @@ public sealed class SettingsValidator : Microsoft.Extensions.Options.IValidateOp
         return problems.Count == 0
             ? Microsoft.Extensions.Options.ValidateOptionsResult.Success
             : Microsoft.Extensions.Options.ValidateOptionsResult.Fail(problems);
+    }
+
+    /// <summary>
+    /// Filters that share an account share its pooled connections, so they must agree on its password. Values are
+    /// compared decrypted: each run of <c>--protect</c> gives a different value for the same password. Filters that
+    /// leave the password out only use the account for loopback prevention and never conflict.
+    /// </summary>
+    private static IEnumerable<string> AccountPasswordConflicts(List<MonitoredSearch> filters)
+    {
+        var groups = filters
+            .Select((filter, index) => (filter, index))
+            .Where(f => f.filter.CanWriteBack && ProtectedPassword.Problem(f.filter.Account!.Password!) is null)
+            .GroupBy(f => Monitoring.DN.Normalize(f.filter.ServiceAccountDn!), StringComparer.Ordinal);
+        foreach (var group in groups)
+        {
+            var first = group.First();
+            string password = ProtectedPassword.Unprotect(first.filter.Account!.Password!);
+            foreach (var other in group.Skip(1))
+            {
+                if (ProtectedPassword.Unprotect(other.filter.Account!.Password!) != password)
+                {
+                    yield return $"{BerylliumOptions.SectionName}:Filters:{other.index}:Account (filter \"{other.filter.Name}\"): " +
+                        $"the Password of {other.filter.ServiceAccountDn} differs from the one of filter \"{first.filter.Name}\"; " +
+                        "filters with the same account share its connections and need the same password.";
+                }
+            }
+        }
+    }
+}
+
+/// <summary>
+/// The LDAP connections Beryllium keeps per filter account for write-back (section <c>Beryllium:Pool</c>, see
+/// <see cref="LdapConnectionPool"/>). Binding takes a TLS handshake and a bind per connection, so connections are
+/// reused across events instead of being opened and closed for every change written back.
+/// </summary>
+public sealed class LdapPoolOptions
+{
+    /// <summary>Most connections per account. An account gets as many as its filters have workers, up to this.</summary>
+    public int MaxConnectionsPerAccount { get; set; } = 8;
+
+    /// <summary>
+    /// A connection that has been idle this long is checked with a root DSE read before it is used again, because
+    /// eDirectory, firewalls and load balancers drop idle connections without telling the client. 0 = check every time.
+    /// </summary>
+    public int ValidateAfterSeconds { get; set; } = 60;
+
+    /// <summary>A connection idle this long is closed; the next write-back opens a new one.</summary>
+    public int IdleTimeoutSeconds { get; set; } = 300;
+
+    /// <summary>Why the settings cannot be used, or null.</summary>
+    public string? Problem()
+    {
+        if (this.MaxConnectionsPerAccount is < 1 or > MonitoredSearch.MaxWorkers)
+        {
+            return $"MaxConnectionsPerAccount {this.MaxConnectionsPerAccount} is not between 1 and {MonitoredSearch.MaxWorkers}.";
+        }
+        if (this.ValidateAfterSeconds is < 0 or > 86_400)
+        {
+            return $"ValidateAfterSeconds {this.ValidateAfterSeconds} is not between 0 and 86400.";
+        }
+        if (this.IdleTimeoutSeconds is < 1 or > 86_400)
+        {
+            return $"IdleTimeoutSeconds {this.IdleTimeoutSeconds} is not between 1 and 86400.";
+        }
+        return null;
     }
 }
 
@@ -325,13 +418,25 @@ public sealed class MetricsOptions
     public string? Problem()
     {
         if (string.IsNullOrWhiteSpace(OtlpEndpoint))
+        {
             return null;
+        }
+
         if (!Uri.TryCreate(OtlpEndpoint.Trim(), UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+        {
             return "OtlpEndpoint must be an absolute http:// or https:// URL.";
+        }
+
         if (!UsesHttp && !string.Equals(OtlpProtocol?.Trim(), "Grpc", StringComparison.OrdinalIgnoreCase))
+        {
             return $"OtlpProtocol must be Grpc or HttpProtobuf (it is \"{OtlpProtocol}\").";
+        }
+
         if (ExportIntervalSeconds is < 1 or > MaxExportIntervalSeconds)
+        {
             return $"ExportIntervalSeconds must be between 1 and {MaxExportIntervalSeconds} (it is {ExportIntervalSeconds}).";
+        }
+
         return null;
     }
 }

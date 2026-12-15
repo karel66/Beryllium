@@ -1,5 +1,6 @@
 using Beryllium.Ldap;
 using Beryllium.Options;
+
 using Microsoft.Extensions.Configuration;
 
 namespace Beryllium.Tests;

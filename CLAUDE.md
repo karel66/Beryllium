@@ -6,9 +6,9 @@ Beryllium is a .NET 10 Windows service. It watches NetIQ/OpenText eDirectory thr
 
 - `Beryllium/`: the service (`Microsoft.NET.Sdk.Worker`, `net10.0-windows`)
   - `Program.cs`: entry point, plus the `--protect` (encrypt a password or seed) and `--pending` (list spooled events) commands. `Startup.cs`: settings, logging, DI.
-  - `Ldap/`: connections and TLS (`LdapConnectionFactory`), the Monitor Events stream (`EdirEventStream`), the BER decoder (`Ber`, `EdirEvents`)
+  - `Ldap/`: connections and TLS (`LdapConnectionFactory`), the write-back connection pool (`LdapConnectionPool`), the LDIF parser (`LdifParser`), the Monitor Events stream (`EdirEventStream`), the BER decoder (`Ber`, `EdirEvents`)
   - `Monitoring/`: `EventMonitor` (session and reconnect), `FilterGroup`/`EventClassifier` (scope matching), `FilterChecker` (LDAP filter check threads), `FilterWorker` (delivery workers), `EventSpool` (SQLite `pending.db`), `DN` helpers. The change types themselves are in `Beryllium.API`.
-  - `Handlers/`: `RestHandler` (POST, retries; the body is `Beryllium.API.RestEventPayload`), `ReceiverGate` (one retry gate per filter), `FilterHandlerFactory`
+  - `Handlers/`: `RestHandler` (POST, retries; the body is `Beryllium.API.RestEventPayload`), `ReceiverGate` (one retry gate per filter), `WriteBack` (applies the LDIF records a receiver answers with), `FilterHandlerFactory`
   - `Http/`: `RequestSigner` (reads the seed setting, which may be `cms:` encrypted, and signs with `Beryllium.API.BerylliumSignature`)
   - `Options/`, `Diagnostics/` (metrics, telemetry error log), `Logging/` (Serilog rolling files)
 - `Beryllium.API/`: class library (`net10.0`, no Windows dependency) with the public types a change is reported as: `DirectoryChangeEvent` (with `DirectoryChangeType`, `AttributeChange`, `AttributeChangeKind`) and `RestEventPayload`, the JSON body posted to receivers, plus `BerylliumSignature` (the HMAC-SHA256 request signature: sign, verify, key from the seed) and `Base32`, so a receiver checks requests with the code that signs them. Namespace `Beryllium.API`. Changing these types changes what receivers get. Keep the project free of service dependencies so that receivers can reference it.
@@ -35,7 +35,7 @@ The project's `.editorconfig` defines the style, and all code follows it. This s
 Formatting
 - 4 spaces, no tabs. CRLF line endings, no final newline.
 - Allman braces: the opening brace goes on its own line for every construct. `else`, `catch` and `finally` start on a new line.
-- Always use braces, even for single-statement `if`/`for`/`while` bodies. Single-line blocks and statements that are already on one line may stay so.
+- Always use braces, even for single-statement `if`/`else`/`for`/`foreach`/`while`/`do`/`using`/`lock` bodies. This is mandatory: `.editorconfig` sets IDE0011 to `error`, and `Directory.Build.props` turns on `EnforceCodeStyleInBuild`, so code without braces does not build. A block may stay on one line (`if (x) { return; }`).
 - Indent `case` labels and their contents. Labels are one level less than the current indentation.
 - Spaces: after keywords in control flow (`if (`), after commas, after `;` in `for`, around binary operators, and around `:` in inheritance clauses. No space after a cast, and none inside parentheses or square brackets.
 - When wrapping, put operators at the beginning of the line.
@@ -80,6 +80,7 @@ Naming
 - An entry's events are always checked and delivered in order: one check thread and one worker per entry DN (a rename or move follows the new DN). Filters never block each other.
 - Values of password attributes (`PasswordAttributes`) are never reported, logged or spooled. The seed and passwords are never logged.
 - Changes made by a filter's `Account` are dropped for that filter only (loopback prevention).
+- Write-back records are applied only from a 2xx answer signed like a request (same seed, the request's delivery id, raw answer bytes, 5-minute window), only after the whole script parsed, and only as the filter's `Account`. Values from the script are never logged.
 - REST URLs must be `https`, or `http` to localhost. Redirects are not followed. Every attempt is re-signed over `{timestamp}.{deliveryId}.{rawBody}`.
 - All LDAP traffic uses `Novell.Directory.Ldap.NETStandard`, not `System.DirectoryServices.Protocols`, which cannot receive Monitor Events' intermediate responses.
 

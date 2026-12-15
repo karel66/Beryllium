@@ -23,22 +23,34 @@ public sealed class Credentials
     public string? Dn => string.IsNullOrWhiteSpace(User) ? null : User;
 
     /// <summary>
-    /// Configuration errors: a user without a password or the other way round, a user that is not an LDAP DN, or a
-    /// password that this account cannot decrypt. <paramref name="path"/> is the config path of this section.
+    /// Configuration errors: a user without a password (unless <paramref name="passwordRequired"/> is false) or a
+    /// password without a user, a user that is not an LDAP DN, or a password that this account cannot decrypt.
+    /// <paramref name="path"/> is the config path of this section.
     /// </summary>
-    public IEnumerable<string> Problems(string path, string? describedAs = null)
+    public IEnumerable<string> Problems(string path, string? describedAs = null, bool passwordRequired = true)
     {
         string at = describedAs is null ? path : $"{path} ({describedAs})";
         bool user = Dn is not null, password = !string.IsNullOrWhiteSpace(Password);
-        if (user && !password)
+        if (user && !password && passwordRequired)
+        {
             yield return $"{at} has a User but no Password. Run Beryllium.exe --protect and put its output in " +
                          $"{path}:Password (or {path.Replace(":", "__")}__Password).";
+        }
+
         if (password && !user)
+        {
             yield return $"{at} has a Password but no User.";
+        }
+
         if (user && !Monitoring.DN.LooksLikeLdapDn(Dn!))
+        {
             yield return $"{at}: User \"{Dn}\" is not an LDAP DN (cn=name,ou=unit,o=org).";
+        }
+
         if (password && ProtectedPassword.Problem(Password!) is { } why)
+        {
             yield return $"{at}: Password cannot be decrypted: {why}";
+        }
     }
 
     /// <summary>Never shows the password.</summary>
@@ -67,15 +79,26 @@ public static class ProtectedPassword
     public static string Protect(string password, IReadOnlyCollection<X509Certificate2> certificates)
     {
         if (certificates.Count == 0)
+        {
             throw new InvalidOperationException("No certificate to encrypt the password for.");
+        }
+
         var recipients = new CmsRecipientCollection();
         foreach (var certificate in certificates)
         {
             if (certificate.NotAfter < DateTime.Now)
+            {
                 throw new InvalidOperationException($"Certificate {Describe(certificate)} expired on {certificate.NotAfter:yyyy-MM-dd}.");
+            }
+
             using (var key = certificate.GetRSAPublicKey())
+            {
                 if (key is null)
+                {
                     throw new InvalidOperationException($"Certificate {Describe(certificate)} has no RSA key.");
+                }
+            }
+
             recipients.Add(new CmsRecipient(SubjectIdentifierType.IssuerAndSerialNumber, certificate, RSAEncryptionPadding.OaepSHA256));
         }
 
@@ -107,7 +130,9 @@ public static class ProtectedPassword
     internal static void AddCertificateForTests(X509Certificate2 certificate)
     {
         lock (ExtraCertificates)
+        {
             ExtraCertificates.Add(certificate);
+        }
     }
 
     /// <summary>
@@ -118,18 +143,25 @@ public static class ProtectedPassword
     public static X509Certificate2 LoadCertificate(string fileOrThumbprint)
     {
         if (File.Exists(fileOrThumbprint))
+        {
             return X509CertificateLoader.LoadCertificateFromFile(fileOrThumbprint);
+        }
 
         // Thumbprints copied from the certificate dialog often carry spaces and an invisible left-to-right mark.
         string thumbprint = new(fileOrThumbprint.Where(Uri.IsHexDigit).ToArray());
         if (thumbprint.Length != 40)
+        {
             throw new InvalidOperationException($"\"{fileOrThumbprint}\" is neither a certificate file nor a certificate thumbprint (40 hex digits).");
+        }
+
         foreach (var location in StoreLocations)
         {
             using var store = new X509Store(StoreName.My, location);
             store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
             if (store.Certificates.Find(X509FindType.FindByThumbprint, thumbprint, validOnly: false) is [var found, ..])
+            {
                 return found;
+            }
         }
         throw new InvalidOperationException($"No certificate with thumbprint {thumbprint} in LocalMachine\\My or CurrentUser\\My.");
     }
@@ -138,9 +170,11 @@ public static class ProtectedPassword
     {
         value = value.Trim();
         if (!value.StartsWith(Prefix, StringComparison.Ordinal))
+        {
             throw new InvalidOperationException(
                 "it is not a value made by Beryllium.exe --protect (it may be the password itself, or a value from an older version). " +
                 "Run Beryllium.exe --protect and use its output.");
+        }
 
         var envelope = new EnvelopedCms();
         try
@@ -156,7 +190,10 @@ public static class ProtectedPassword
         foreach (var recipient in envelope.RecipientInfos)
         {
             if (recipient.RecipientIdentifier.Value is not X509IssuerSerial id)
+            {
                 continue;
+            }
+
             var certificate = find(id);
             if (certificate is null)
             {
@@ -168,9 +205,12 @@ public static class ProtectedPassword
             try { key = certificate.GetRSAPrivateKey(); }
             catch (CryptographicException) { key = null; } // "Keyset does not exist": no access to the key
             if (key is null)
+            {
                 throw new InvalidOperationException(
                     $"the account {Account()} cannot use the private key of certificate {Describe(certificate)}. " +
                     "Grant it read access in certlm.msc (the certificate's All Tasks, Manage Private Keys).");
+            }
+
             using (key)
             {
                 try
@@ -192,8 +232,13 @@ public static class ProtectedPassword
     private static X509Certificate2? FindCertificate(X509IssuerSerial id)
     {
         lock (ExtraCertificates)
+        {
             if (ExtraCertificates.FirstOrDefault(c => Matches(c, id)) is { } extra)
+            {
                 return extra;
+            }
+        }
+
         foreach (var location in StoreLocations)
         {
             using var store = new X509Store(StoreName.My, location);
@@ -202,7 +247,9 @@ public static class ProtectedPassword
             // Prefer a copy that has the private key, when the same certificate is there twice.
             var matches = store.Certificates.Where(c => Matches(c, id)).ToList();
             if ((matches.FirstOrDefault(c => c.HasPrivateKey) ?? matches.FirstOrDefault()) is { } found)
+            {
                 return found;
+            }
         }
         return null;
     }

@@ -4,8 +4,11 @@ using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
+
 using Microsoft.Extensions.Logging.Abstractions;
+
 using Novell.Directory.Ldap;
+
 using MsOptions = Microsoft.Extensions.Options.Options;
 
 namespace Beryllium.Tests;
@@ -18,7 +21,9 @@ public sealed class MonitorStartupTests : IDisposable
     public void Dispose()
     {
         if (Directory.Exists(_dir))
+        {
             Directory.Delete(_dir, recursive: true);
+        }
     }
 
     private static EventMonitor Monitor(BerylliumOptions options, IFilterHandlerFactory handlers) =>
@@ -155,7 +160,9 @@ public sealed class MonitorStartupTests : IDisposable
             {
                 handled.Add((change.Dn, ct.IsCancellationRequested));
                 if (handled.Count == 2)
+                {
                     bothDone.TrySetResult();
+                }
             }
         });
 
@@ -274,8 +281,16 @@ public sealed class MonitorStartupTests : IDisposable
                 // 1st call: "healthy" gets null (no LDAP needed). 2nd call: "faulty" gets an unconnected LdapConnection,
                 // and its reconnect attempt (3rd call) throws ServerDown to fault the worker.
                 int n = Interlocked.Increment(ref readerCall);
-                if (n == 1) return Task.FromResult<LdapConnection?>(null);
-                if (n == 2) return Task.FromResult<LdapConnection?>(new LdapConnection());
+                if (n == 1)
+                {
+                    return Task.FromResult<LdapConnection?>(null);
+                }
+
+                if (n == 2)
+                {
+                    return Task.FromResult<LdapConnection?>(new LdapConnection());
+                }
+
                 throw new LdapException("server down", LdapException.ServerDown, null);
             },
             StartStream = (writer, _) =>
@@ -340,7 +355,10 @@ public sealed class MonitorStartupTests : IDisposable
         Assert.Equal(0, capture.Value("beryllium.check.queue.depth", "checker", "#1"));
         var deadline = DateTime.UtcNow.AddSeconds(10);
         while (capture.Value("beryllium.spool.pending", "filter", "users") != 2 && DateTime.UtcNow < deadline)
+        {
             await Task.Delay(BerylliumMetrics.SpoolCacheTime / 5, TestContext.Current.CancellationToken);
+        }
+
         Assert.Equal(2, capture.Value("beryllium.spool.pending", "filter", "users"));
         Assert.Equal(0, capture.Value("beryllium.spool.poison", "filter", "users"));
 

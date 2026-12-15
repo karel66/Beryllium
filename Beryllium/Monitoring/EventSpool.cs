@@ -3,7 +3,9 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+
 using Beryllium.Ldap;
+
 using Microsoft.Data.Sqlite;
 
 namespace Beryllium.Monitoring;
@@ -80,7 +82,9 @@ internal sealed class EventSpool : IDisposable
     public void Dispose()
     {
         if (_ownsStore)
+        {
             _store.Dispose();
+        }
     }
 
     /// <summary>The filter whose events these are.</summary>
@@ -118,7 +122,10 @@ internal sealed class EventSpool : IDisposable
     public PendingEvent Update(PendingEvent e)
     {
         if (e.Sequence > 0)
+        {
             _store.Update(e.Sequence, SpoolStore.Serialize(e));
+        }
+
         return e;
     }
 
@@ -126,7 +133,10 @@ internal sealed class EventSpool : IDisposable
     public void Remove(PendingEvent e)
     {
         if (e.Sequence <= 0)
+        {
             return;
+        }
+
         _failures.TryRemove(e.Sequence, out _);
         _store.Delete(e.Sequence);
     }
@@ -135,7 +145,10 @@ internal sealed class EventSpool : IDisposable
     public void Poison(PendingEvent e, string reason)
     {
         if (e.Sequence <= 0)
+        {
             return;
+        }
+
         _failures.TryRemove(e.Sequence, out _);
         _store.Poison(e.Sequence, reason);
     }
@@ -157,7 +170,10 @@ internal sealed class EventSpool : IDisposable
                 var e = JsonSerializer.Deserialize<PendingEvent>(body, SpoolStore.Json)
                         ?? throw new JsonException("The row holds null.");
                 if (e.Change is null)
+                {
                     throw new JsonException("The row holds no change.");
+                }
+
                 events.Add(e with { Sequence = sequence, Replayed = true });
             }
             catch (Exception ex) when (ex is JsonException or NotSupportedException)
@@ -390,7 +406,10 @@ internal sealed class SpoolStore : IDisposable
         using var reader = cmd.ExecuteReader();
         var rows = new List<(long, string)>();
         while (reader.Read())
+        {
             rows.Add((reader.GetInt64(0), reader.GetString(1)));
+        }
+
         return rows;
     });
 
@@ -412,7 +431,10 @@ internal sealed class SpoolStore : IDisposable
     {
         string path = System.IO.Path.Combine(directory, DatabaseName);
         if (!File.Exists(path))
+        {
             return null;
+        }
+
         using var db = Open(path, busyTimeout);
         return ReadCounts(db, null);
     }
@@ -442,7 +464,9 @@ internal sealed class SpoolStore : IDisposable
             batch.Clear();
             batch.Add(first);
             while (batch.Count < MaxBatch && _ops.TryTake(out var more))
+            {
                 batch.Add(more);
+            }
 
             var failed = new Dictionary<Op, Exception>();
             try
@@ -459,15 +483,22 @@ internal sealed class SpoolStore : IDisposable
             {
                 // The commit itself failed (disk full, I/O error): nothing in the batch is on disk.
                 foreach (var op in batch)
+                {
                     op.Failed(ex);
+                }
+
                 continue;
             }
             foreach (var op in batch)
             {
                 if (failed.TryGetValue(op, out var ex))
+                {
                     op.Failed(ex);
+                }
                 else
+                {
                     op.Committed();
+                }
             }
         }
     }
@@ -477,7 +508,10 @@ internal sealed class SpoolStore : IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1)
+        {
             return;
+        }
+
         _ops.CompleteAdding();
         _writer.Join(); // commits what is queued
         try { Execute(_db, "PRAGMA wal_checkpoint(TRUNCATE);"); }
@@ -520,7 +554,10 @@ internal sealed class SpoolStore : IDisposable
         cmd.Transaction = tx;
         cmd.CommandText = sql;
         foreach (var (name, value) in parameters)
+        {
             cmd.Parameters.AddWithValue(name, value);
+        }
+
         return cmd;
     }
 
@@ -536,7 +573,10 @@ internal sealed class SpoolStore : IDisposable
     public static void CreateRoot(string root)
     {
         if (System.IO.Directory.Exists(root))
+        {
             return;
+        }
+
         if (!OperatingSystem.IsWindows())
         {
             System.IO.Directory.CreateDirectory(root);

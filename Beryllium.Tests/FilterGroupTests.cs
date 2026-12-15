@@ -1,9 +1,11 @@
 using System.Collections.Concurrent;
+
 using Beryllium.API;
 using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
+
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Beryllium.Tests;
@@ -18,7 +20,9 @@ public sealed class FilterGroupTests : IDisposable
     public void Dispose()
     {
         if (Directory.Exists(_dir))
+        {
             Directory.Delete(_dir, recursive: true);
+        }
     }
 
     private static EdirEvent ValueEvent(string dn, string value) =>
@@ -43,22 +47,31 @@ public sealed class FilterGroupTests : IDisposable
         {
             string b = $"cn=user{i},ou=users,o=x";
             if (FilterGroup.LaneOf(b, Users.Workers) != FilterGroup.LaneOf(a, Users.Workers))
+            {
                 return (a, b);
+            }
         }
     }
 
     private static void StartAll(FilterGroup group)
     {
         foreach (var lane in group.Lanes)
+        {
             lane.Start();
+        }
     }
 
     private static void CompleteAndJoin(FilterGroup group)
     {
         foreach (var lane in group.Lanes)
+        {
             lane.Complete();
+        }
+
         foreach (var lane in group.Lanes)
+        {
             Assert.True(lane.Completion.Within(TimeSpan.FromSeconds(10)));
+        }
     }
 
     [Fact]
@@ -108,7 +121,9 @@ public sealed class FilterGroupTests : IDisposable
         Assert.Equal(["1", "2", "3", "4", "5"], handled.Where(h => h.Dn == a).Select(h => h.Value));
         Assert.Equal(["1", "2", "3", "4", "5"], handled.Where(h => h.Dn == b).Select(h => h.Value));
         foreach (var lane in group.Lanes)
+        {
             lane.Dispose();
+        }
     }
 
     [Fact]
@@ -124,7 +139,9 @@ public sealed class FilterGroupTests : IDisposable
             group.Post(ValueEvent(b, "1"), Mail(b, "1"));
             group.Post(ValueEvent(a, "2"), Mail(a, "2"));
             foreach (var lane in group.Lanes)
+            {
                 lane.Dispose();
+            }
         }
 
         using var reopened = new EventSpool(_dir, NullLogger.Instance);
@@ -148,7 +165,9 @@ public sealed class FilterGroupTests : IDisposable
         Assert.Equal([true, true, false], handled.Where(h => h.Dn == a).Select(h => h.Replayed));
         Assert.Equal(0, reopened.Count);
         foreach (var lane in nextGroup.Lanes)
+        {
             lane.Dispose();
+        }
     }
 
     [Theory]

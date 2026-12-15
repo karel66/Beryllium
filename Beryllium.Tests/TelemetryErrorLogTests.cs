@@ -1,5 +1,7 @@
 using System.Diagnostics.Tracing;
+
 using Beryllium.Diagnostics;
+
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 
@@ -30,7 +32,9 @@ public sealed class TelemetryErrorLogTests
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
             lock (Lines)
+            {
                 Lines.Add((logLevel, formatter(state, exception)));
+            }
         }
     }
 

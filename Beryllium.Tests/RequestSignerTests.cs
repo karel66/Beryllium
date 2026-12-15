@@ -1,8 +1,10 @@
 using System.Security.Cryptography;
 using System.Text;
+
 using Beryllium.API;
 using Beryllium.Http;
 using Beryllium.Options;
+
 using Microsoft.Extensions.Time.Testing;
 
 namespace Beryllium.Tests;
@@ -94,7 +96,9 @@ public class RequestSignerTests
         Assert.NotNull(message);
         Assert.Contains(problem, message);
         if (!string.IsNullOrWhiteSpace(seed))
+        {
             Assert.DoesNotContain(seed, message);
+        }
     }
 
     [Fact]

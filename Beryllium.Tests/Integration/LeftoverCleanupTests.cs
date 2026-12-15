@@ -1,8 +1,11 @@
 using Beryllium.Ldap;
 using Beryllium.Options;
+
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
+
 using Novell.Directory.Ldap;
+
 using MsOptions = Microsoft.Extensions.Options.Options;
 
 namespace Beryllium.Tests.Integration;
@@ -50,7 +53,9 @@ public sealed class LeftoverCleanupTests
 
         output?.WriteLine(leftovers.Count == 0 ? $"No leftovers under {parent}." : $"Deleting {leftovers.Count}: {string.Join("; ", leftovers)}");
         foreach (string root in leftovers)
+        {
             await LiveDirectory.DeleteTreeAsync(connection, root, output);
+        }
 
         // Check only the containers found above. (The live tests share a collection with this class, so none runs
         // at the same time and creates a new container in between.)

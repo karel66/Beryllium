@@ -1,5 +1,12 @@
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+
+using Beryllium.Options;
+
 using Microsoft.Extensions.Configuration.Json;
 using Microsoft.Extensions.Options;
+
+using Serilog.Core;
 
 namespace Beryllium;
 
@@ -41,13 +48,16 @@ public static class Program
         catch (Exception ex) when (startup?.Logger is not null)
         {
             // Without a logger (bad log settings, log folder not writable) the exception itself is the report.
-            using (var startedLogger = startup!.Logger!)
+            using (Logger startedLogger = startup!.Logger!)
+            {
                 startedLogger.Fatal(ex, "Beryllium did not start because of an error.");
+            }
+
             throw;
         }
 
         // A successful Build ran Startup.ConfigureServices, which created the logger.
-        using var logger = startup!.Logger!; // disposing flushes the last lines to the file
+        using Logger logger = startup!.Logger!; // disposing flushes the last lines to the file
         using (host)
         {
             LogConfigurationNotes(host, logger);
@@ -82,7 +92,7 @@ public static class Program
     public static int RunProtect(string[] args, TextReader input, TextWriter output, TextWriter error, bool interactive,
         IConfiguration? configuration = null)
     {
-        var names = new List<string>();
+        List<string> names = new List<string>();
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i] == CertificateOption && i + 1 < args.Length)
@@ -97,7 +107,7 @@ public static class Program
         if (names.Count == 0)
         {
             configuration ??= ProtectConfiguration();
-            var encryption = new Options.EncryptionOptions();
+            EncryptionOptions encryption = new Options.EncryptionOptions();
             configuration.GetSection($"{Options.BerylliumOptions.SectionName}:Encryption").Bind(encryption);
             names.AddRange(encryption.Certificates.Where(c => !string.IsNullOrWhiteSpace(c)));
         }
@@ -108,11 +118,14 @@ public static class Program
             return 2;
         }
 
-        var certificates = new List<System.Security.Cryptography.X509Certificates.X509Certificate2>();
+        List<X509Certificate2> certificates = new List<System.Security.Cryptography.X509Certificates.X509Certificate2>();
         try
         {
-            foreach (var name in names)
+            foreach (string name in names)
+            {
                 certificates.Add(Options.ProtectedPassword.LoadCertificate(name));
+            }
+
             return Protect(input, output, error, interactive, certificates);
         }
         catch (InvalidOperationException ex)
@@ -132,12 +145,12 @@ public static class Program
     /// </summary>
     public static int RunPending(IConfiguration configuration, TextWriter output, TextWriter error)
     {
-        var options = new Options.BerylliumOptions();
+        BerylliumOptions options = new Options.BerylliumOptions();
         configuration.GetSection(Options.BerylliumOptions.SectionName).Bind(options);
         string directory = options.EffectivePendingEventsDirectory;
         try
         {
-            var counts = Monitoring.SpoolStore.CountsOf(directory);
+            Dictionary<string, (int Pending, int Poison)>? counts = Monitoring.SpoolStore.CountsOf(directory);
             if (counts is null)
             {
                 error.WriteLine($"No pending-events database in {directory}.");
@@ -145,10 +158,10 @@ public static class Program
             }
             output.WriteLine($"{System.IO.Path.Combine(directory, Monitoring.SpoolStore.DatabaseName)}");
             output.WriteLine($"{"Filter",-24} {"Pending",8} {"Poison",8}");
-            var names = options.Filters.Select(f => f.Name).Union(counts.Keys).ToList();
-            foreach (var name in names)
+            List<string> names = options.Filters.Select(f => f.Name).Union(counts.Keys).ToList();
+            foreach (string name in names)
             {
-                var (pending, poison) = counts.GetValueOrDefault(name);
+                (int pending, int poison) = counts.GetValueOrDefault(name);
                 bool configured = options.Filters.Any(f => f.Name == name);
                 output.WriteLine($"{name,-24} {pending,8} {poison,8}{(configured ? "" : "  (not configured)")}");
             }
@@ -164,12 +177,12 @@ public static class Program
     /// <summary>The settings as the service would read them (with this exe's folder as content root), without starting it.</summary>
     private static IConfiguration ProtectConfiguration()
     {
-        using var host = Host.CreateDefaultBuilder()
+        using IHost host = Host.CreateDefaultBuilder()
             .UseContentRoot(AppContext.BaseDirectory)
             .ConfigureAppConfiguration((context, config) =>
                 AddServerSettings(config, ServerSettingsPath(context.HostingEnvironment.ContentRootPath)))
             .Build();
-        var configuration = host.Services.GetRequiredService<IConfiguration>();
+        IConfiguration configuration = host.Services.GetRequiredService<IConfiguration>();
         return new ConfigurationBuilder().AddInMemoryCollection(configuration.AsEnumerable()).Build(); // outlives the host
     }
 
@@ -205,26 +218,35 @@ public static class Program
         }
         output.WriteLine(Options.ProtectedPassword.Protect(password, certificates));
         if (interactive)
+        {
             error.WriteLine("Put this value in Credentials:Password (or Rest:Seed for the signing seed). Only accounts that can use the private key of " +
                             string.Join(" or ", certificates.Select(Options.ProtectedPassword.Describe)) + " can decrypt it.");
+        }
+
         return 0;
     }
 
     private static string ReadHidden()
     {
-        var text = new System.Text.StringBuilder();
+        StringBuilder text = new System.Text.StringBuilder();
         while (true)
         {
-            var key = Console.ReadKey(intercept: true);
+            ConsoleKeyInfo key = Console.ReadKey(intercept: true);
             if (key.Key == ConsoleKey.Enter)
+            {
                 break;
+            }
+
             if (key.Key == ConsoleKey.Backspace)
             {
-                if (text.Length > 0) text.Length--;
+                if (text.Length > 0)
+                {
+                    text.Length--;
+                }
             }
             else if (!char.IsControl(key.KeyChar))
             {
-                text.Append(key.KeyChar);
+                _ = text.Append(key.KeyChar);
             }
         }
         Console.Error.WriteLine();
@@ -234,11 +256,15 @@ public static class Program
     /// <summary>Logs where the settings came from.</summary>
     public static void LogConfigurationNotes(IHost host, Serilog.ILogger logger)
     {
-        var serverSettings = ServerSettingsPath(host.Services.GetRequiredService<IHostEnvironment>().ContentRootPath);
+        string serverSettings = ServerSettingsPath(host.Services.GetRequiredService<IHostEnvironment>().ContentRootPath);
         if (File.Exists(serverSettings))
+        {
             logger.Information("Server settings read from {Path}", serverSettings);
+        }
         else
+        {
             logger.Information("No server settings file at {Path}; using appsettings.json only", serverSettings);
+        }
     }
 
     /// <summary>
@@ -263,7 +289,7 @@ public static class Program
                 AddServerSettings(config, ServerSettingsPath(context.HostingEnvironment.ContentRootPath)))
             .ConfigureServices((context, services) =>
             {
-                var startup = new Startup(context.Configuration, context.HostingEnvironment, baseDirectory ?? AppContext.BaseDirectory);
+                Startup startup = new Startup(context.Configuration, context.HostingEnvironment, baseDirectory ?? AppContext.BaseDirectory);
                 startupCreated?.Invoke(startup);
                 startup.ConfigureServices(services);
             });
@@ -274,7 +300,7 @@ public static class Program
     /// </summary>
     private static void AddServerSettings(IConfigurationBuilder config, string path)
     {
-        var source = new JsonConfigurationSource { Path = path, Optional = true, ReloadOnChange = false };
+        JsonConfigurationSource source = new JsonConfigurationSource { Path = path, Optional = true, ReloadOnChange = false };
         source.ResolveFileProvider(); // an absolute path needs its own file provider
         int index = config.Sources.Count;
         for (int i = config.Sources.Count - 1; i >= 0; i--)

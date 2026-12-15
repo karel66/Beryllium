@@ -3,9 +3,12 @@ using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
+
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
+
 using Novell.Directory.Ldap;
+
 using MsOptions = Microsoft.Extensions.Options.Options;
 
 namespace Beryllium.Tests.Integration;
@@ -120,7 +123,9 @@ public sealed class RenameMoveIntegrationTests
         {
             await stop.CancelAsync();
             if (run is not null)
+            {
                 try { await run; } catch (OperationCanceledException) { }
+            }
 
             await LiveDirectory.DeleteTreeAsync(writer, root, output);
         }

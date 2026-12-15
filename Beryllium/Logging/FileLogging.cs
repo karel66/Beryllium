@@ -1,4 +1,5 @@
 using Beryllium.Options;
+
 using Serilog;
 using Serilog.Core;
 using Serilog.Events;
@@ -29,7 +30,9 @@ public static class FileLogging
     {
         var errors = options.Validate();
         if (errors.Count > 0)
+        {
             throw new InvalidOperationException(string.Join(" ", errors));
+        }
 
         var directory = ResolveDirectory(options, baseDirectory);
         EnsureWritable(directory);
@@ -48,7 +51,9 @@ public static class FileLogging
                 outputTemplate: OutputTemplate);
 
         if (writeToConsole)
+        {
             config.WriteTo.Console(outputTemplate: OutputTemplate);
+        }
 
         return config.CreateLogger();
     }

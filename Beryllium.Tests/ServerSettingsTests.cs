@@ -21,7 +21,9 @@ public sealed class ServerSettingsTests : IDisposable
     public void Dispose()
     {
         if (Directory.Exists(_root))
+        {
             Directory.Delete(_root, recursive: true);
+        }
     }
 
     private IHost Build(params string[] args)

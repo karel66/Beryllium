@@ -1,9 +1,11 @@
 using System.Runtime.ExceptionServices;
 using System.Threading.Channels;
+
 using Beryllium.Diagnostics;
 using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Options;
+
 using Novell.Directory.Ldap;
 
 namespace Beryllium.Monitoring;
@@ -102,7 +104,10 @@ public sealed class EventMonitor
         {
             store = OpenStore();
             if (store is not null)
+            {
                 _metrics?.TrackSpool(store.Directory, _options.Filters.Select(f => f.Name));
+            }
+
             spools = store is null ? null
                 : _options.Filters.ToDictionary(f => f.Name, f => store.For(f.Name), StringComparer.Ordinal);
 
@@ -134,7 +139,9 @@ public sealed class EventMonitor
 
                 // A session that ran for a while counts as healthy: reset the back-off.
                 if (DateTimeOffset.UtcNow - started > TimeSpan.FromMinutes(5))
+                {
                     delay = initialDelay;
+                }
 
                 await Task.Delay(delay, stoppingToken);
                 delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, maxDelay.Ticks));
@@ -154,8 +161,14 @@ public sealed class EventMonitor
                     _logger.LogWarning("[{Filter}] Handler still running at shutdown; not disposed", filter.Name);
                     continue;
                 }
-                if (handler is IAsyncDisposable asyncDisposable) await asyncDisposable.DisposeAsync();
-                else (handler as IDisposable)?.Dispose();
+                if (handler is IAsyncDisposable asyncDisposable)
+                {
+                    await asyncDisposable.DisposeAsync();
+                }
+                else
+                {
+                    (handler as IDisposable)?.Dispose();
+                }
             }
             _metrics?.UntrackSpool();
             store?.Dispose(); // commits what is queued and releases the folder lock; later removes by a stuck worker are lost (the event is handled again)
@@ -170,11 +183,15 @@ public sealed class EventMonitor
     private SpoolStore? OpenStore()
     {
         if (!_options.PersistPendingEvents)
+        {
             return null;
+        }
 
         var shared = _options.Filters.GroupBy(f => f.Name, StringComparer.Ordinal).FirstOrDefault(g => g.Count() > 1);
         if (shared is not null)
+        {
             throw new InvalidOperationException($"More than one filter is named \"{shared.Key}\"; filter names must be unique.");
+        }
 
         string root = _options.EffectivePendingEventsDirectory;
         SpoolStore.CreateRoot(root);
@@ -185,17 +202,24 @@ public sealed class EventMonitor
         foreach (var (filter, (pending, poison)) in store.Counts())
         {
             if (!configured.Contains(filter) && pending > 0)
+            {
                 _logger.LogWarning("{Count} events of filter \"{Filter}\", which is no longer configured, are kept in {Path} and not handled",
                     pending, filter, store.DatabasePath);
+            }
+
             if (poison > 0)
+            {
                 _logger.LogWarning("[{Filter}] {Count} events are set aside in the poison_events table of {Path}", filter, poison, store.DatabasePath);
+            }
         }
         foreach (var folder in Directory.EnumerateDirectories(root))
         {
             int left = Directory.EnumerateFiles(folder, "*.json").Count();
             if (left > 0)
+            {
                 _logger.LogWarning("{Folder} holds {Count} event files saved by an earlier version of Beryllium; they are not handled",
                     folder, left);
+            }
         }
         return store;
     }
@@ -247,18 +271,28 @@ public sealed class EventMonitor
                 // Events left by the last session or run go first; the stream is not read until all workers exist.
                 int restored = group.RestorePending(checks);
                 if (restored > 0)
+                {
                     _logger.LogInformation("[{Filter}] Replaying {Count} events not handled before", filter.Name, restored);
+                }
             }
             foreach (var worker in workers)
+            {
                 worker.Start();
+            }
+
             foreach (var checker in checkers)
+            {
                 checker.Start();
+            }
 
             listening = true;
             if (_gapStart is { } gapStart)
+            {
                 _logger.LogWarning(
                     "Event stream re-established. Changes made between {From:u} and {To:u} were not seen and will not be reported.",
                     gapStart, streamOpenedAt);
+            }
+
             _gapStart = null;
             _ready.TrySetResult();
             _metrics?.SessionStarted(checkers, groups);
@@ -266,7 +300,10 @@ public sealed class EventMonitor
             try
             {
                 await foreach (var e in channel.Reader.ReadAllAsync(readerStop.Token))
+                {
                     Dispatch(e, groups, checks);
+                }
+
                 _logger.LogInformation("Event stream closed; re-establishing");
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested && Faults(checkers, workers).Any())
@@ -277,15 +314,23 @@ public sealed class EventMonitor
         finally
         {
             if (listening)
+            {
                 _gapStart = DateTimeOffset.UtcNow;
+            }
+
             if (stream is not null)
+            {
                 await stream.DisposeAsync();
+            }
+
             _metrics?.StreamClosed();
             if (listening && checks is not null)
             {
                 // Queue any events the stream had already read before closing (saved unchecked if not checked in time).
                 while (channel.Reader.TryRead(out var e))
+                {
                     Dispatch(e, groups, checks);
+                }
             }
             try
             {
@@ -298,7 +343,9 @@ public sealed class EventMonitor
         }
 
         if (Faults(checkers, workers).FirstOrDefault() is { } fault)
+        {
             ExceptionDispatchInfo.Throw(fault);
+        }
     }
 
     private static IEnumerable<Exception> Faults(List<FilterChecker> checkers, List<FilterWorker> workers) =>
@@ -317,40 +364,60 @@ public sealed class EventMonitor
         using var abortOnStop = workerStop.Token.Register(() =>
         {
             foreach (var checker in checkers)
+            {
                 checker.Abort(); // unblocks a filter check stuck on a dead connection
+            }
         });
 
         // One deadline for both stages and all of their threads and loops, so slow filters do not add up their timeouts.
         var deadline = DateTimeOffset.UtcNow + StopTimeout;
 
         foreach (var checker in checkers)
+        {
             checker.Complete();
+        }
+
         var stillChecking = await DrainAsync(checkers.Select(c => new Stage($"Filter check {c.Name}", () => c.Pending, c.Completion)).ToList(),
             deadline, workerStop, "{Name} still running {TimeoutSeconds} s after cancellation; the events it had queued are lost");
         foreach (var checker in checkers)
         {
             if (stillChecking.Contains($"Filter check {checker.Name}"))
+            {
                 continue;
+            }
+
             KeepUnchecked(checker.TakeLeftovers());
             checker.Dispose();
         }
 
         // On a session end, workers finish what is queued; on service stop, workerStop is already cancelled.
         foreach (var worker in workers)
+        {
             worker.Complete();
+        }
+
         if (workerStop.IsCancellationRequested && !_options.PersistPendingEvents)
+        {
             foreach (var worker in workers.Where(w => w.Pending > 0))
+            {
                 _logger.LogWarning("[{Filter}] Service stopping: {Pending} queued events are dropped (PersistPendingEvents is off)",
                     worker.Name, worker.Pending);
+            }
+        }
+
         var stillRunning = await DrainAsync(workers.Select(w => new Stage($"[{w.Name}] Worker", () => w.Pending, w.Completion)).ToList(),
             deadline, workerStop, "{Name} still running {TimeoutSeconds} s after cancellation; its handler ignores the cancellation token. " +
                                   "Monitoring resumes when it returns.");
         foreach (var worker in workers)
         {
             if (stillRunning.Contains($"[{worker.Name}] Worker"))
+            {
                 _stuck.Add(worker);
+            }
             else
+            {
                 worker.Dispose();
+            }
         }
     }
 
@@ -366,14 +433,24 @@ public sealed class EventMonitor
         string stillRunningMessage)
     {
         if (!stop.IsCancellationRequested)
+        {
             await WaitAsync(stages, Remaining(deadline), stop.Token);
+        }
+
         var late = stages.Where(s => !s.Completion.IsCompleted).ToList();
         if (late.Count == 0)
+        {
             return [];
+        }
+
         if (!stop.IsCancellationRequested)
+        {
             foreach (var stage in late)
+            {
                 _logger.LogWarning("{Name} did not stop within {TimeoutSeconds} s ({Pending} events queued{Kept}); cancelling it",
                     stage.Name, StopTimeout.TotalSeconds, stage.Pending(), _options.PersistPendingEvents ? ", kept for the next session" : "");
+            }
+        }
 
         try { stop.Cancel(); } catch (ObjectDisposedException) { }
         await WaitAsync(late, CancelTimeout, CancellationToken.None);
@@ -435,7 +512,10 @@ public sealed class EventMonitor
             catch (TimeoutException) { } // logged again
         }
         foreach (var worker in _stuck)
+        {
             worker.Dispose();
+        }
+
         _stuck.Clear();
     }
 
@@ -454,12 +534,17 @@ public sealed class EventMonitor
 
         var change = EventClassifier.Classify(e, _passwordAttributes);
         if (change is null || change.Attribute is not null && _ignored.Contains(change.Attribute.Attribute))
+        {
             return;
+        }
 
         foreach (var group in groups)
         {
             if (!group.Accepts(change))
+            {
                 continue;
+            }
+
             if (group.IsOwnChange(e.Perpetrator))
             {
                 _logger.LogDebug("[{Filter}] {Type} on {Dn} skipped: made by the filter's own service account", group.Name, e.TypeName, change.Dn);

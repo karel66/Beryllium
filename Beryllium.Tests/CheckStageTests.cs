@@ -1,9 +1,11 @@
 using System.Collections.Concurrent;
+
 using Beryllium.API;
 using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
+
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Beryllium.Tests;
@@ -21,7 +23,9 @@ public sealed class CheckStageTests : IDisposable
     public void Dispose()
     {
         if (Directory.Exists(_dir))
+        {
             Directory.Delete(_dir, recursive: true);
+        }
     }
 
     private static EdirEvent ValueEvent(string dn, string value) =>
@@ -188,7 +192,10 @@ public sealed class CheckStageTests : IDisposable
         };
         checker.Start();
         foreach (var value in new[] { "1", "2", "3" })
+        {
             checker.Post(new CheckItem(pipeline.Group, Mail("cn=nicole,ou=users,o=x", value)));
+        }
+
         Assert.True(entered.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
 
         pipeline.Session.Cancel();

@@ -3,9 +3,12 @@ using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
+
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
+
 using Novell.Directory.Ldap;
+
 using MsOptions = Microsoft.Extensions.Options.Options;
 
 namespace Beryllium.Tests.Integration;
@@ -72,7 +75,9 @@ public sealed class TelephoneNumberIntegrationTests
             .ToList();
         var output = TestContext.Current.TestOutputHelper;
         foreach (var e in replace)
+        {
             output?.WriteLine(CapturingHandler.Describe(e) + $" ts={e.EventId}");
+        }
 
         Assert.Equal(["DeleteValue", "DeleteAttribute", "AddValue"], replace.Select(e => e.EventType));
         Assert.Equal([live.Value], replace[0].AttributeChanges[0].RemovedValues);

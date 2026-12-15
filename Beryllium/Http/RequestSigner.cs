@@ -18,6 +18,13 @@ public sealed class RequestSigner(byte[] key, TimeProvider timeProvider)
         BerylliumSignature.Sign(key, deliveryId, body, timeProvider.GetUtcNow());
 
     /// <summary>
+    /// Checks a receiver's answer to the attempt for <paramref name="deliveryId"/>: signed like a request, over the
+    /// answer's raw bytes, within <see cref="BerylliumSignature.DefaultTolerance"/> of this clock.
+    /// </summary>
+    public SignatureCheck Verify(Guid deliveryId, string? timestamp, string? signature, ReadOnlySpan<byte> body) =>
+        BerylliumSignature.Verify(key, timestamp, signature, deliveryId, body, timeProvider.GetUtcNow(), BerylliumSignature.DefaultTolerance);
+
+    /// <summary>
     /// The key in a seed setting: <see cref="BerylliumSignature.SeedLength"/> base32 characters, or that seed encrypted with
     /// <c>Beryllium.exe --protect</c> (<c>cms:…</c>).
     /// </summary>
@@ -25,7 +32,10 @@ public sealed class RequestSigner(byte[] key, TimeProvider timeProvider)
     public static byte[] DecodeSeed(string? setting)
     {
         if (string.IsNullOrWhiteSpace(setting))
+        {
             throw new InvalidOperationException($"it is required: {BerylliumSignature.SeedLength} base32 characters (A-Z, 2-7), or that seed encrypted with Beryllium.exe --protect.");
+        }
+
         string seed = setting.Trim();
         if (seed.StartsWith(ProtectedPassword.Prefix, StringComparison.Ordinal))
         {

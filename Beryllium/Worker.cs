@@ -1,5 +1,6 @@
 using Beryllium.Monitoring;
 using Beryllium.Options;
+
 using Microsoft.Extensions.Options;
 
 namespace Beryllium;

@@ -1,10 +1,12 @@
 using System.Net;
 using System.Text.Json;
+
 using Beryllium.API;
 using Beryllium.Diagnostics;
 using Beryllium.Handlers;
 using Beryllium.Http;
 using Beryllium.Options;
+
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -41,7 +43,7 @@ public class RestHandlerTests
     {
         var http = new FakeHttp(answers);
         var options = new BerylliumOptions { Rest = { MaxRetryDelaySeconds = maxRetryDelaySeconds } };
-        var filter = new MonitoredSearch { Name = "users", BaseDn = "ou=users,o=org", Account = account, Url = Url };
+        var filter = new MonitoredSearch { Name = "users", BaseDn = "ou=users,o=org", Account = account is null ? null : new Credentials { User = account }, Url = Url };
         var waits = new List<TimeSpan>();
         var handler = new RestHandler(filter, http, Signer, options, NullLogger<RestHandler>.Instance)
         {
@@ -91,7 +93,10 @@ public class RestHandlerTests
         Assert.Equal(Change.ChangeTime, json.GetProperty("changeTime").GetDateTimeOffset());
         Assert.False(json.GetProperty("replayed").GetBoolean());
         foreach (string left in new[] { "eventId", "eventTime", "syntax", "detectedAt" })
+        {
             Assert.False(json.TryGetProperty(left, out _), $"{left} is not sent");
+        }
+
         Assert.Equal(
             ["filter", "account", "deliveryId", "changeType", "eventType", "dn", "previousDn", "attributeChanges",
              "perpetrator", "objectClass", "changeTime", "replayed"],
@@ -134,7 +139,8 @@ public class RestHandlerTests
         var http = new FakeHttp([Answer(HttpStatusCode.ServiceUnavailable), Answer(HttpStatusCode.OK)]);
         var filter = new MonitoredSearch { Name = "users", BaseDn = "o=org", Url = Url };
         var handler = new RestHandler(filter, http, new RequestSigner(Base32.Decode(RequestSignerTests.TestSeed), clock), new BerylliumOptions(),
-            NullLogger<RestHandler>.Instance) { Delay = (wait, _) => { clock.Advance(wait); return Task.CompletedTask; } };
+            NullLogger<RestHandler>.Instance)
+        { Delay = (wait, _) => { clock.Advance(wait); return Task.CompletedTask; } };
         handler.Gate.Time = clock;
         handler.Gate.Random = () => 0.5;
 
@@ -223,7 +229,10 @@ public class RestHandlerTests
                 if (call <= workers)
                 {
                     if (call == workers)
+                    {
                         firstWave.TrySetResult();
+                    }
+
                     await firstWave.Task.WaitAsync(ct); // all four are under way before any answer
                     return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
                 }
@@ -350,7 +359,10 @@ public class RestHandlerTests
         http.Respond = async (request, ct) =>
         {
             if (++calls == 1)
+            {
                 await Task.Delay(Timeout.Infinite, ct); // never answers; the handler's timeout cancels it
+            }
+
             return new HttpResponseMessage(HttpStatusCode.OK);
         };
         var options = new BerylliumOptions { Rest = { TimeoutSeconds = 1 } };
@@ -398,15 +410,22 @@ public class RestHandlerTests
             Respond = async (request, ct) =>
             {
                 if (++calls == 1)
+                {
                     throw new HttpRequestException("connection refused");
+                }
+
                 if (calls == 2)
+                {
                     await Task.Delay(Timeout.Infinite, ct); // ends when the 1-second attempt timeout cancels it
+                }
+
                 return new HttpResponseMessage(HttpStatusCode.OK);
             },
         };
         var filter = new MonitoredSearch { Name = "users", BaseDn = "o=org", Url = Url };
         var handler = new RestHandler(filter, http, Signer, new BerylliumOptions { Rest = { TimeoutSeconds = 1 } },
-            NullLogger<RestHandler>.Instance, metrics) { Delay = (_, _) => Task.CompletedTask };
+            NullLogger<RestHandler>.Instance, metrics)
+        { Delay = (_, _) => Task.CompletedTask };
 
         await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -500,7 +519,7 @@ public class RestHandlerTests
     [Fact]
     public void Every_filter_gets_the_rest_handler()
     {
-        var filter = new MonitoredSearch { Name = "1st-floor", BaseDn = "o=org", Account = Account, Url = Url };
+        var filter = new MonitoredSearch { Name = "1st-floor", BaseDn = "o=org", Account = new Credentials { User = Account }, Url = Url };
         var services = new ServiceCollection().AddLogging().AddSingleton(new BerylliumOptions()).AddSingleton(Signer);
         services.AddHttpClient(RestHandler.HttpClientName);
         using var provider = services.BuildServiceProvider();
@@ -563,7 +582,10 @@ public class RestHandlerTests
         var builder = provider.GetRequiredService<Microsoft.Extensions.Http.HttpMessageHandlerBuilder>();
         builder.Name = RestHandler.HttpClientName;
         foreach (var action in factoryOptions.HttpMessageHandlerBuilderActions)
+        {
             action(builder);
+        }
+
         Assert.False(Assert.IsType<SocketsHttpHandler>(builder.PrimaryHandler).AllowAutoRedirect);
 
         var hostOptions = provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<Microsoft.Extensions.Hosting.HostOptions>>().Value;
@@ -594,7 +616,10 @@ public class RestHandlerTests
                 request.Headers.Authorization?.ToString(), Header(request, RequestSigner.TimestampHeader),
                 Header(request, RequestSigner.SignatureHeader), body));
             if (Respond is not null)
+            {
                 return await Respond(request, ct);
+            }
+
             return answers[Math.Min(Requests.Count, answers.Length) - 1](request);
         }
 

@@ -121,7 +121,7 @@ csharp_style_prefer_readonly_struct = true
 csharp_style_prefer_readonly_struct_member = true
 
 # Code-block preferences
-csharp_prefer_braces = true
+csharp_prefer_braces = true:error
 csharp_prefer_simple_using_statement = true
 csharp_prefer_system_threading_lock = true
 csharp_style_namespace_declarations = block_scoped
@@ -249,5 +249,8 @@ dotnet_naming_style.begins_with_i.capitalization = pascal_case
 dotnet_diagnostic.IDE0008.severity = suggestion
 dotnet_diagnostic.IDE0009.severity = suggestion
 dotnet_diagnostic.IDE0160.severity = suggestion
-dotnet_diagnostic.IDE0011.severity = suggestion
 dotnet_diagnostic.IDE0055.severity = suggestion
+
+# Mandatory: braces around every if/else/for/foreach/while/do/using/lock body. An error in the IDE and in
+# dotnet build (EnforceCodeStyleInBuild in Directory.Build.props), so code without them does not build.
+dotnet_diagnostic.IDE0011.severity = error

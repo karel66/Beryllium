@@ -4,6 +4,7 @@ using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
+
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -31,7 +32,9 @@ public sealed class MetricsTests : IDisposable
         _capture.Dispose();
         _metrics.Dispose();
         if (Directory.Exists(_dir))
+        {
             Directory.Delete(_dir, recursive: true);
+        }
     }
 
     private static PendingEvent Mail(string dn, string value) => PendingEvent.From(
@@ -95,7 +98,9 @@ public sealed class MetricsTests : IDisposable
 
         File.Delete(path);
         using (var store = new SpoolStore(_dir, NullLogger.Instance))
+        {
             store.For("users").Add(Mail("cn=a,ou=users,o=x", "1"));
+        }
 
         Assert.Empty(_capture.Observe("beryllium.spool.pending")); // the failure is cached too
         _time.Advance(BerylliumMetrics.SpoolCacheTime);
@@ -178,7 +183,9 @@ public sealed class MetricsTests : IDisposable
         services = new ServiceCollection().AddLogging();
         StartupWith(new() { ["Beryllium:Metrics:OtlpEndpoint"] = "http://127.0.0.1:4317" }).ConfigureBeryllium(services);
         using (var provider = services.BuildServiceProvider())
+        {
             Assert.NotNull(provider.GetService<OpenTelemetry.Metrics.MeterProvider>());
+        }
     }
 
     [Theory]
@@ -222,9 +229,13 @@ public sealed class MetricsTests : IDisposable
     {
         var metrics = new MetricsOptions { OtlpEndpoint = "http://collector:4317", OtlpProtocol = protocol };
         if (problem is null)
+        {
             Assert.Null(metrics.Problem());
+        }
         else
+        {
             Assert.StartsWith(problem, metrics.Problem());
+        }
     }
 
     [Fact]

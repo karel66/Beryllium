@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+
 using Beryllium.API;
 using Beryllium.Handlers;
 
@@ -14,12 +15,20 @@ internal sealed class CapturingHandler : IDirectoryChangeHandler
     /// <summary>Every change reported so far, waited for or not.</summary>
     public IReadOnlyList<DirectoryChangeEvent> Received
     {
-        get { lock (_received) return [.. _received]; }
+        get { lock (_received)
+            {
+                return [.. _received];
+            }
+        }
     }
 
     public Task HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken)
     {
-        lock (_received) _received.Add(change);
+        lock (_received)
+        {
+            _received.Add(change);
+        }
+
         _events.Writer.TryWrite(change);
         return Task.CompletedTask;
     }
@@ -35,7 +44,9 @@ internal sealed class CapturingHandler : IDirectoryChangeHandler
                 var change = await _events.Reader.ReadAsync(limit.Token);
                 _seen.Add(change);
                 if (match(change))
+                {
                     return change;
+                }
             }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)

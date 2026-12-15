@@ -1,5 +1,6 @@
 using Beryllium.Ldap;
 using Beryllium.Monitoring;
+
 using Novell.Directory.Ldap;
 
 namespace Beryllium.Tests.Integration;
@@ -63,7 +64,11 @@ internal static class LiveDirectory
     private static int Depth(string dn)
     {
         int depth = 0;
-        for (string? d = dn; d is not null; d = DN.Parent(d)) depth++;
+        for (string? d = dn; d is not null; d = DN.Parent(d))
+        {
+            depth++;
+        }
+
         return depth;
     }
 }
