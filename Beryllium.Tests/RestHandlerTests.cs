@@ -70,7 +70,7 @@ public class RestHandlerTests
         Assert.Equal("utf-8", request.CharSet);
         Assert.Null(request.Authorization);
         Assert.Equal("1111111109", request.Timestamp);
-        Assert.Equal(RequestSigner.Compute(Base32.Decode(RequestSignerTests.TestSeed), 1111111109, Change.DeliveryId,
+        Assert.Equal(BerylliumSignature.Compute(Base32.Decode(RequestSignerTests.TestSeed), 1111111109, Change.DeliveryId,
             System.Text.Encoding.UTF8.GetBytes(request.Body)), request.Signature);
 
         var json = JsonDocument.Parse(request.Body).RootElement;

@@ -140,6 +140,12 @@ A receiver that verifies it should:
 A receiver that answers `401` makes the event dropped like any other refusal, and the error in the log says to check the
 seed and the clocks.
 
+A .NET receiver can reference `Beryllium.API` (plain `net10.0`) and use the code the service signs with:
+`BerylliumSignature.KeyFromSeed(seed)` turns the plain seed into the key, and
+`BerylliumSignature.Verify(key, timestampHeader, signatureHeader, deliveryId, rawBody, DateTimeOffset.UtcNow, BerylliumSignature.DefaultTolerance)`
+returns `Ok`, `Missing`, `Malformed`, `Mismatch` or `Skewed` (steps 2 and 3; the receiver still remembers the signatures
+it accepted, to refuse replays). The header names are constants of the same class.
+
 `appsettings.Development.json` contains the sample seed from Rubidium's README for local development; the shipped
 `appsettings.json` leaves `Rest:Seed` empty. Set a new random seed for each
 installation in the server settings file and give the same plain seed to the receivers. A missing or malformed seed, or

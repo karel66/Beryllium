@@ -36,7 +36,7 @@ public sealed class RestHandler : LoggingFilterHandler
     public const string HttpClientName = "Beryllium.Rest";
 
     /// <summary>Header with the change's <see cref="DirectoryChangeEvent.DeliveryId"/>, the same on every attempt and replay.</summary>
-    public const string DeliveryIdHeader = "X-Beryllium-Delivery-Id";
+    public const string DeliveryIdHeader = BerylliumSignature.DeliveryIdHeader;
 
     private const int MaxLoggedBodyLength = 500;
 

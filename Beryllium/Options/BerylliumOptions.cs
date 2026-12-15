@@ -271,7 +271,7 @@ public sealed class EncryptionOptions
 public sealed class RestOptions
 {
     /// <summary>
-    /// Signing key shared with the receivers: <see cref="Http.RequestSigner.SeedLength"/> base32 characters (A-Z, 2-7), or
+    /// Signing key shared with the receivers: <see cref="API.BerylliumSignature.SeedLength"/> base32 characters (A-Z, 2-7), or
     /// that seed encrypted with <c>Beryllium.exe --protect</c> (<c>cms:…</c>, recommended). Every POST carries an
     /// HMAC-SHA256 signature made with it (<see cref="Http.RequestSigner"/>). Required. Never logged.
     /// </summary>
