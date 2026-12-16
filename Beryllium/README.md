@@ -44,10 +44,11 @@ A .NET 10 Windows service that watches NetIQ/OpenText eDirectory and reports obj
 - **Create**: `CreateEntry` then `AddValue` for every value, including operational ones such as `GUID` and `creatorsName`. **Delete**: `DeleteEntry` then `DeleteValue` for every value. Internal `Obituary` values also appear during rename, move and delete.
 - **Password change** (verified by the password integration test): an LDAP `userPassword` replace produces a `ChangePassword` event plus `DeleteValue`/`AddValue` on `privateKey` and `publicKey`, with no event on `userPassword`. `ChangePassword` uses the general event format, not the entry format: `[1]` time, `[2]` milliseconds, `[3]` verb, `[4]` process, `[5]` perpetrator, `[7]` values (container DN, entry DN, an integer and 6 bytes). Its timestamp has no replica or event counter (`seconds.0.0`). Events the decoder does not understand are logged with their raw bytes at `Debug`.
 - **Write-back** (verified by the write-back integration test, 2026-12-15): add, modify (replace and multi-valued add), modrdn with `deleteoldrdn: 1` (the old RDN value is gone afterwards), base64 UTF-8 values and delete, all over one pooled connection. A modify of a missing entry answers 32 with `NDS error: no such entry (-601)`, and the records after it are still applied. eDirectory keeps telephone numbers as given, so the LDIF fold matters: a continuation drops exactly one leading space.
+- **groupMembership** (verified by the group-membership integration test, 2026-12-15): writing a user's `groupMembership` over LDAP does not change the group's `member`; each added value arrives as its own `AddValue` event, and a removed one as `DeleteValue` with the group's DN. Adding `member` back from a write-back works as a separate account (a1) with no "value exists" conflict.
 
 The `IntegrationTest` switches are in `appsettings.Development.json` (copied next to the test exe and read by the integration tests only; the service ignores the section, and outside Development does not load the file). Environment variables such as `IntegrationTest__Enabled=false` override them.
 
-The rename/move, password, loopback and write-back tests create objects (the password test a throwaway user), so they need `IntegrationTest:CreateObjects=true` in addition to `IntegrationTest:Enabled`. They work only inside a temporary `ou=beryllium-test-<id>` container under `IntegrationTest:TempParentDn` (default `o=org`) and delete it afterwards. After a move, eDirectory answers deletes with `Busy` (51) until it has finished the move in the background, so the tests retry. If a test crashes and leaves a container behind, run the tests with `IntegrationTest:CleanupLeftovers=true`: that deletes every `ou=beryllium-test-*` container directly under `TempParentDn`, and nothing else.
+The rename/move, password, loopback, write-back and group-membership tests create objects (the password test a throwaway user), so they need `IntegrationTest:CreateObjects=true` in addition to `IntegrationTest:Enabled`. They work only inside a temporary `ou=beryllium-test-<id>` container under `IntegrationTest:TempParentDn` (default `o=org`) and delete it afterwards. After a move, eDirectory answers deletes with `Busy` (51) until it has finished the move in the background, so the tests retry. If a test crashes and leaves a container behind, run the tests with `IntegrationTest:CleanupLeftovers=true`: that deletes every `ou=beryllium-test-*` container directly under `TempParentDn`, and nothing else.
 
 ## Configure
 
@@ -206,13 +207,19 @@ deleteoldrdn: 1
   content type, more than 1 MB, a script that does not parse, or a filter `Account` without a `Password` has none of
   its records applied; the error names the cause (and for a script the record and line, e.g. "record 3 at line 14"),
   never a value. The event counts as delivered either way: it is not posted again.
-- **Server down**: when eDirectory is unreachable or busy, Beryllium tries again from the first record not yet applied,
+- **Server down**: when eDirectory is unreachable or busy, or does not answer an operation within
+  `Pool:OperationTimeoutSeconds`, Beryllium tries again from the first record not yet applied,
   waiting 1 s, doubling up to `Rest:MaxRetryDelaySeconds`, randomized by ±25 %, for as long as it takes; the event stays
   pending and the filter's later events (on the same worker) wait, so order is kept. A record whose answer was lost
   with the connection may already be applied; tried again, "already exists" for an add, "no such object" for a delete,
   "value exists" or "no such attribute" for a modify, and for a rename the old DN gone with the new one present, count
   as done. A stop meanwhile leaves the event pending: after a restart it is posted again and the receiver answers again,
-  so make the records safe to apply twice where possible (`replace:` rather than `add:`).
+  so make the records safe to apply twice where possible (`replace:` rather than `add:`). Write-back runs after the
+  POST is over, so nothing that happens while writing back makes Beryllium post the event again.
+- **Bind refused**: when eDirectory refuses the bind as the filter's `Account` (wrong or expired password, account
+  locked), it is not tried again: the records not yet applied count as failed, an error names the account, and the
+  event is done. For `Pool:BindPauseSeconds` after that, write-back does not bind as that account at all (its scripts
+  fail at once with the same error), so retries from every worker cannot trip intruder detection and lock the account.
 - **Refused by eDirectory**: any other LDAP error (no rights, schema violation, no such object, ...) is logged as an error
   with the record's number, line, DN, change type and the server's message, and counted as failed. The records after it
   are still applied, each on its own, so a record that depends on a failed one (a change to an entry whose add failed)
@@ -223,13 +230,16 @@ password), so a write-back does not open, secure and bind a connection each time
 connections as its filters have `Workers`, up to `MaxConnectionsPerAccount`. eDirectory, firewalls and load balancers
 drop idle connections without telling the client, so a connection idle for `ValidateAfterSeconds` is checked with a root
 DSE read before it is used, and one idle for `IdleTimeoutSeconds` is closed. A connection that breaks during a write is
-closed, and the write goes on over a new one.
+closed, and the write goes on over a new one. The library sets no time limit on writes, so Beryllium does: an operation
+with no answer within `OperationTimeoutSeconds` closes its connection and goes on over a new one, as for a broken one.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `Pool:MaxConnectionsPerAccount` | `8` | most connections per account, 1 to 32 |
 | `Pool:ValidateAfterSeconds` | `60` | idle time after which a connection is checked before use, 0 (always) to 86400 |
 | `Pool:IdleTimeoutSeconds` | `300` | idle time after which a connection is closed, 1 to 86400 |
+| `Pool:OperationTimeoutSeconds` | `30` | longest wait for eDirectory to answer one write-back operation, 1 to 3600 |
+| `Pool:BindPauseSeconds` | `300` | after a refused bind, how long write-back does not bind as that account, 0 to 86400 |
 
 ### Logging
 

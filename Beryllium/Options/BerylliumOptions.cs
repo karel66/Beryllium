@@ -330,6 +330,20 @@ public sealed class LdapPoolOptions
     /// <summary>A connection idle this long is closed; the next write-back opens a new one.</summary>
     public int IdleTimeoutSeconds { get; set; } = 300;
 
+    /// <summary>
+    /// Longest wait for eDirectory to answer one write-back operation. A server that takes the request and never
+    /// answers, or a connection dropped without a word, would otherwise hold the entry's worker and the pooled
+    /// connection forever; after this long the connection is closed and the operation tried again on a new one.
+    /// </summary>
+    public int OperationTimeoutSeconds { get; set; } = 30;
+
+    /// <summary>
+    /// After eDirectory refuses an account's bind (wrong or expired password, account locked), write-back does not try
+    /// that bind again for this long, so failed binds from every worker cannot trip intruder detection and lock the
+    /// account. 0 = try on the next write-back.
+    /// </summary>
+    public int BindPauseSeconds { get; set; } = 300;
+
     /// <summary>Why the settings cannot be used, or null.</summary>
     public string? Problem()
     {
@@ -344,6 +358,14 @@ public sealed class LdapPoolOptions
         if (this.IdleTimeoutSeconds is < 1 or > 86_400)
         {
             return $"IdleTimeoutSeconds {this.IdleTimeoutSeconds} is not between 1 and 86400.";
+        }
+        if (this.OperationTimeoutSeconds is < 1 or > 3_600)
+        {
+            return $"OperationTimeoutSeconds {this.OperationTimeoutSeconds} is not between 1 and 3600.";
+        }
+        if (this.BindPauseSeconds is < 0 or > 86_400)
+        {
+            return $"BindPauseSeconds {this.BindPauseSeconds} is not between 0 and 86400.";
         }
         return null;
     }

@@ -380,6 +380,38 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public async Task A_refused_bind_is_not_tried_again_and_the_records_count_as_failed()
+        {
+            this._directory.ConnectError = FakeLdap.Error(LdapException.InvalidCredentials);
+            RestHandler handler = this.Create(() => this.Ldif(Script));
+
+            await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+            await handler.HandleAsync(Change, TestContext.Current.CancellationToken); // within the bind pause
+
+            Assert.Empty(this._directory.Applied);
+            Assert.Equal(1, this._directory.Connects); // one bind for both events
+            Assert.Empty(this._waits);
+            Assert.Equal(6, this.Records("failed"));
+            Assert.Equal(2, this._posts);
+        }
+
+        [Fact]
+        public async Task An_unexpected_error_while_writing_back_does_not_post_the_event_again()
+        {
+            // Not a stop: before write-back left the POST attempt, this was taken for "no answer" and posted again.
+            this._directory.Script = static op => op.StartsWith("add ", StringComparison.Ordinal)
+                ? (new OperationCanceledException("library"), false)
+                : (null, false);
+            RestHandler handler = this.Create(() => this.Ldif(Script));
+
+            await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+            Assert.Equal(1, this._posts);
+            Assert.Equal([ScriptApplied[0]], this._directory.Applied);
+            Assert.Empty(this._waits);
+        }
+
+        [Fact]
         public async Task A_stop_during_the_wait_leaves_the_event_pending()
         {
             this._directory.ConnectError = FakeLdap.Error(LdapException.ConnectError);

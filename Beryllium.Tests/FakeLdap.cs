@@ -22,6 +22,15 @@ namespace Beryllium.Tests
         /// <summary>For an operation about to run: an error to throw, and whether the operation is applied first.</summary>
         public Func<string, (Exception? Error, bool AfterApply)> Script { get; set; } = static _ => (null, false);
 
+        /// <summary>
+        /// Operations that never get an answer (the task never completes, whatever the token), like a server that takes
+        /// the request and goes quiet.
+        /// </summary>
+        public Func<string, bool> Hangs { get; set; } = static _ => false;
+
+        /// <summary>Completes when an operation starts hanging.</summary>
+        public TaskCompletionSource Hung { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         /// <summary>Thrown by the next connects instead of connecting, while not null.</summary>
         public Exception? ConnectError { get; set; }
 
@@ -45,8 +54,13 @@ namespace Beryllium.Tests
 
         public static LdapException Error(int resultCode) => new("fake", resultCode, "fake server message");
 
-        internal void Run(string operation, Action apply)
+        internal Task Run(string operation, Action apply)
         {
+            if (this.Hangs(operation))
+            {
+                this.Hung.TrySetResult();
+                return new TaskCompletionSource().Task;
+            }
             (Exception? error, bool afterApply) = this.Script(operation);
             if (error is not null && !afterApply)
             {
@@ -58,6 +72,7 @@ namespace Beryllium.Tests
             {
                 throw error;
             }
+            return Task.CompletedTask;
         }
     }
 
@@ -74,45 +89,42 @@ namespace Beryllium.Tests
         public Task AddAsync(LdapEntry entry, CancellationToken cancellationToken)
         {
             string names = string.Join(",", entry.GetAttributeSet().Select(static a => $"{a.Value.Name}={a.Value.Size()}"));
-            directory.Run($"add {entry.Dn} {names}", () =>
+            return directory.Run($"add {entry.Dn} {names}", () =>
             {
                 if (!directory.Entries.Add(DN.Normalize(entry.Dn)))
                 {
                     throw FakeLdap.Error(LdapException.EntryAlreadyExists);
                 }
             });
-            return Task.CompletedTask;
         }
 
         public Task DeleteAsync(string dn, CancellationToken cancellationToken)
         {
-            directory.Run($"delete {dn}", () =>
+            return directory.Run($"delete {dn}", () =>
             {
                 if (!directory.Entries.Remove(DN.Normalize(dn)))
                 {
                     throw FakeLdap.Error(LdapException.NoSuchObject);
                 }
             });
-            return Task.CompletedTask;
         }
 
         public Task ModifyAsync(string dn, LdapModification[] modifications, CancellationToken cancellationToken)
         {
             string parts = string.Join(" ", modifications.Select(static m => $"{Kind(m.Op)}:{m.Attribute.Name}={m.Attribute.Size()}"));
-            directory.Run($"modify {dn} {parts}", () =>
+            return directory.Run($"modify {dn} {parts}", () =>
             {
                 if (!directory.Has(dn))
                 {
                     throw FakeLdap.Error(LdapException.NoSuchObject);
                 }
             });
-            return Task.CompletedTask;
         }
 
         public Task RenameAsync(string dn, string newRdn, string? newParent, bool deleteOldRdn, CancellationToken cancellationToken)
         {
             string newDn = $"{newRdn},{newParent ?? DN.Parent(dn)}";
-            directory.Run($"rename {dn} to {newDn}", () =>
+            return directory.Run($"rename {dn} to {newDn}", () =>
             {
                 if (!directory.Has(dn))
                 {
@@ -125,7 +137,6 @@ namespace Beryllium.Tests
                 directory.Entries.Remove(DN.Normalize(dn));
                 directory.Add(newDn);
             });
-            return Task.CompletedTask;
         }
 
         public Task<bool> ExistsAsync(string dn, CancellationToken cancellationToken) => Task.FromResult(directory.Has(dn));

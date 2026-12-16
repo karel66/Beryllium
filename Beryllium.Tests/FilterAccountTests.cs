@@ -66,17 +66,28 @@ namespace Beryllium.Tests
         }
 
         [Theory]
-        [InlineData(0, 60, 300, "MaxConnectionsPerAccount 0")]
-        [InlineData(33, 60, 300, "MaxConnectionsPerAccount 33")]
-        [InlineData(8, -1, 300, "ValidateAfterSeconds -1")]
-        [InlineData(8, 60, 0, "IdleTimeoutSeconds 0")]
-        public void Pool_settings_out_of_range_are_rejected(int maxConnections, int validateAfter, int idleTimeout, string problem)
+        [InlineData(0, 60, 300, 30, 300, "MaxConnectionsPerAccount 0")]
+        [InlineData(33, 60, 300, 30, 300, "MaxConnectionsPerAccount 33")]
+        [InlineData(8, -1, 300, 30, 300, "ValidateAfterSeconds -1")]
+        [InlineData(8, 60, 0, 30, 300, "IdleTimeoutSeconds 0")]
+        [InlineData(8, 60, 300, 0, 300, "OperationTimeoutSeconds 0")]
+        [InlineData(8, 60, 300, 3601, 300, "OperationTimeoutSeconds 3601")]
+        [InlineData(8, 60, 300, 30, -1, "BindPauseSeconds -1")]
+        public void Pool_settings_out_of_range_are_rejected(int maxConnections, int validateAfter, int idleTimeout, int operationTimeout,
+            int bindPause, string problem)
         {
             BerylliumOptions options = new()
             {
                 Filters = [Filter("users", "cn=a1,o=sys")],
                 Rest = { Seed = Seed },
-                Pool = { MaxConnectionsPerAccount = maxConnections, ValidateAfterSeconds = validateAfter, IdleTimeoutSeconds = idleTimeout },
+                Pool =
+                {
+                    MaxConnectionsPerAccount = maxConnections,
+                    ValidateAfterSeconds = validateAfter,
+                    IdleTimeoutSeconds = idleTimeout,
+                    OperationTimeoutSeconds = operationTimeout,
+                    BindPauseSeconds = bindPause,
+                },
             };
 
             string failure = Assert.Single(new SettingsValidator().Validate(null, options).Failures!);

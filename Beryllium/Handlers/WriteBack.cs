@@ -12,13 +12,16 @@ namespace Beryllium.Handlers
     /// <see cref="LdapConnectionPool"/>. Records are applied in order over one connection; the event's worker waits
     /// meanwhile, so an entry's changes and the writes they cause stay in order.
     /// <list type="bullet">
-    /// <item>The server is down or busy (connection lost twice, connect error, busy, unavailable, bind refused): tried
+    /// <item>The server is down or busy (connection lost twice, connect error, no answer in time, busy, unavailable): tried
     /// again from the first record not yet applied, waiting 1 second, then twice as long each time up to
     /// <see cref="RestOptions.MaxRetryDelaySeconds"/>, randomized by ±25 %, for as long as it takes. The event stays
     /// pending meanwhile and is not posted again (unless the service stops first).</item>
     /// <item>A record that was sent but whose answer was lost may already be applied. Tried again, its result counts as
     /// done when it says so: entry already exists for an add, no such object for a delete, value already there or
     /// missing for a modify, and for a rename the old DN gone with the new one present.</item>
+    /// <item>A refused bind (wrong or expired password, locked account) is not tried again: the records not yet applied
+    /// count as failed and the event is done, and the pool pauses binds as that account
+    /// (<see cref="LdapPoolOptions.BindPauseSeconds"/>), so retries cannot lock it.</item>
     /// <item>Any other LDAP error is about the record itself (no rights, no such entry, schema violation): logged with
     /// the record's number, line, DN and change type (never values) and counted as failed, and the records after it are
     /// still applied. A script whose records depend on each other may then fail further on; each failure is logged.
@@ -27,10 +30,13 @@ namespace Beryllium.Handlers
     /// </summary>
     public sealed class WriteBack(LdapConnectionPool pool, ILogger logger, BerylliumMetrics? metrics, TimeSpan maxDelay)
     {
-        /// <summary>LDAP errors worth trying again: about the server or the connection, not the record.</summary>
+        /// <summary>
+        /// LDAP errors worth trying again: about the server or the connection, not the record. A refused bind is not one:
+        /// trying it again and again could lock the account.
+        /// </summary>
         internal static bool IsTransient(Exception ex) =>
             LdapConnectionPool.IsConnectionError(ex)
-            || ex is LdapException { ResultCode: LdapException.Busy or LdapException.Unavailable or LdapException.InvalidCredentials };
+            || ex is LdapException { ResultCode: LdapException.Busy or LdapException.Unavailable };
 
         /// <summary>Randomness of the waits (tests set it).</summary>
         internal Func<double> Random { get; set; } = System.Random.Shared.NextDouble;
@@ -90,6 +96,19 @@ namespace Beryllium.Handlers
                         filter.Name, change.ChangeType, change.Dn, filter.ServiceAccountDn, records[next], attempt, Describe(ex),
                         next, records.Count, wait);
                     await delay(wait, cancellationToken);
+                }
+                catch (LdapException ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // Only a connect or bind gets here (record errors are handled above): nothing more can be written now.
+                    for (int i = next; i < records.Count; i++)
+                    {
+                        metrics?.WriteBackRecords(filter.Name, Name(records[i].ChangeType), "failed");
+                    }
+                    logger.LogError("[{Filter}] Write-back for {ChangeType} {Dn} ({DeliveryId}) as {Account} cannot bind: {Error}. " +
+                        "{Done} of {Count} record(s) applied; the other {Left} are not, and are not tried again.",
+                        filter.Name, change.ChangeType, change.Dn, change.DeliveryId, filter.ServiceAccountDn, Describe(ex),
+                        next - failed, records.Count, records.Count - next);
+                    return;
                 }
             }
         }

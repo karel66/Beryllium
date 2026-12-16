@@ -121,6 +121,7 @@ public sealed class RestHandler : LoggingFilterHandler
 
             TimeSpan? retryAfter = null;
             string failure;
+            Answer? delivered = null; // set once the receiver has the event; write-back runs outside the attempt
             bool judged = false; // the answer told whether the receiver is up (or down: transient)
             long startedAt = Stopwatch.GetTimestamp();
             try
@@ -158,24 +159,27 @@ public sealed class RestHandler : LoggingFilterHandler
                             _filter.Name, change.ChangeType, change.Dn, _url, attempt);
                     }
 
-                    await WriteBackAsync(change, reply, cancellationToken);
-                    return;
+                    delivered = reply;
+                    failure = "";
                 }
-
-                // Measured up to the answer's headers, like a success; reading the error body for the log is not part of it.
-                _metrics?.RequestEnded(_filter.Name, IsTransient(response.StatusCode) ? "retry" : "refused", status, Stopwatch.GetElapsedTime(startedAt));
-                string answer = await ReadStartAsync(response, timeout.Token, cancellationToken);
-                if (!IsTransient(response.StatusCode))
+                else
                 {
-                    _metrics?.Dropped(_filter.Name, status);
-                    Logger.LogError("[{Filter}] {Url} refused {ChangeType} {Dn} ({EventId}) with {Status} {Reason}: {Body}. The event is dropped.{Hint}",
-                        _filter.Name, _url, change.ChangeType, change.Dn, change.EventId, (int)response.StatusCode, response.ReasonPhrase, answer,
-                        RefusalHint(response));
-                    return;
+
+                    // Measured up to the answer's headers, like a success; reading the error body for the log is not part of it.
+                    _metrics?.RequestEnded(_filter.Name, IsTransient(response.StatusCode) ? "retry" : "refused", status, Stopwatch.GetElapsedTime(startedAt));
+                    string answer = await ReadStartAsync(response, timeout.Token, cancellationToken);
+                    if (!IsTransient(response.StatusCode))
+                    {
+                        _metrics?.Dropped(_filter.Name, status);
+                        Logger.LogError("[{Filter}] {Url} refused {ChangeType} {Dn} ({EventId}) with {Status} {Reason}: {Body}. The event is dropped.{Hint}",
+                            _filter.Name, _url, change.ChangeType, change.Dn, change.EventId, (int)response.StatusCode, response.ReasonPhrase, answer,
+                            RefusalHint(response));
+                        return;
+                    }
+                    retryAfter = RetryAfter(response);
+                    judged = true;
+                    failure = $"{(int)response.StatusCode} {response.ReasonPhrase}: {answer}";
                 }
-                retryAfter = RetryAfter(response);
-                judged = true;
-                failure = $"{(int)response.StatusCode} {response.ReasonPhrase}: {answer}";
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
@@ -196,6 +200,14 @@ public sealed class RestHandler : LoggingFilterHandler
                 {
                     _gate.Abandoned(pass);
                 }
+            }
+
+            if (delivered is not null)
+            {
+                // Outside the attempt: the POST's timeout and error handling are over, so nothing that happens while
+                // writing back (waiting for eDirectory, a stop) can be taken for "no answer" and post the event again.
+                await WriteBackAsync(change, delivered, cancellationToken);
+                return;
             }
 
             var wait = _gate.Failed(pass, retryAfter);
@@ -321,7 +333,17 @@ public sealed class RestHandler : LoggingFilterHandler
             Refuse(change, "invalid-ldif", ex.Message);
             return;
         }
-        await _writeBack.ApplyAsync(_filter, change, records, Delay, cancellationToken);
+        try
+        {
+            await _writeBack.ApplyAsync(_filter, change, records, Delay, cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Not an LDAP answer (those are handled per record): a bug or the library. The event was delivered, so it
+            // is not posted again; the records not applied by now are lost, and the log says so.
+            Logger.LogError(ex, "[{Filter}] Write-back for {ChangeType} {Dn} ({DeliveryId}) failed unexpectedly; records not applied by now are not tried again.",
+                _filter.Name, change.ChangeType, change.Dn, change.DeliveryId);
+        }
     }
 
     private void Refuse(DirectoryChangeEvent change, string reason, string why, LogLevel level = LogLevel.Error)

@@ -38,6 +38,81 @@ namespace Beryllium.Tests
         private static Task Noop(IPooledLdapConnection connection, CancellationToken ct) => Task.CompletedTask;
 
         [Fact]
+        public async Task An_operation_without_an_answer_times_out_and_runs_again_on_a_new_connection()
+        {
+            using BerylliumMetrics metrics = new();
+            using MetricCapture capture = new(metrics);
+            using LdapConnectionPool pool = this.Create(metrics: metrics);
+            int calls = 0;
+            this._directory.Add("cn=x,o=org");
+            this._directory.Hangs = _ => ++calls == 1;
+
+            Task run = pool.ExecuteAsync(A1, static (c, ct) => c.DeleteAsync("cn=x,o=org", ct), TestContext.Current.CancellationToken);
+            await this._directory.Hung.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            Assert.False(run.IsCompleted);
+            this._time.Advance(TimeSpan.FromSeconds(29));
+            Assert.False(run.IsCompleted);
+            this._time.Advance(TimeSpan.FromSeconds(1));
+            await run.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+            Assert.Equal(2, this._directory.Connects);
+            Assert.True(this._directory.Opened[0].Disposed); // the request is abandoned with its connection
+            Assert.Equal(["delete cn=x,o=org"], this._directory.Applied);
+            Assert.Equal(1, capture.Sum("beryllium.ldap.pool.reconnects", ("reason", "connection-error")));
+        }
+
+        [Fact]
+        public async Task A_second_timeout_goes_to_the_caller_as_an_LDAP_timeout()
+        {
+            using LdapConnectionPool pool = this.Create();
+            this._directory.Hangs = static _ => true;
+
+            Task run = pool.ExecuteAsync(A1, static (c, ct) => c.DeleteAsync("cn=x,o=org", ct), TestContext.Current.CancellationToken);
+            for (int i = 0; i < 2; i++)
+            {
+                await this.WaitForConnectsAsync(i + 1);
+                await Task.Delay(50, TestContext.Current.CancellationToken); // let the operation start
+                this._time.Advance(TimeSpan.FromSeconds(30));
+            }
+
+            LdapException ex = await Assert.ThrowsAsync<LdapException>(() => run.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+            Assert.Equal(LdapException.LdapTimeout, ex.ResultCode);
+            Assert.True(LdapConnectionPool.IsConnectionError(ex));
+            Assert.All(this._directory.Opened, static c => Assert.True(c.Disposed));
+            Assert.Equal((A1, 0, 0), Assert.Single(pool.Snapshot()));
+        }
+
+        [Fact]
+        public async Task After_a_refused_bind_the_account_is_not_bound_again_for_the_pause()
+        {
+            using LdapConnectionPool pool = this.Create();
+            this._directory.ConnectError = FakeLdap.Error(LdapException.InvalidCredentials);
+
+            LdapException first = await Assert.ThrowsAsync<LdapException>(() => pool.ExecuteAsync(A1, Noop, TestContext.Current.CancellationToken));
+            this._time.Advance(TimeSpan.FromSeconds(299));
+            LdapException paused = await Assert.ThrowsAsync<LdapException>(() => pool.ExecuteAsync(A1, Noop, TestContext.Current.CancellationToken));
+
+            Assert.Equal(LdapException.InvalidCredentials, first.ResultCode);
+            Assert.Equal(LdapException.InvalidCredentials, paused.ResultCode);
+            Assert.Contains("not binding again for another 1 s", paused.LdapErrorMessage);
+            Assert.Equal(1, this._directory.Connects);
+
+            this._directory.ConnectError = null;
+            this._time.Advance(TimeSpan.FromSeconds(1));
+            await pool.ExecuteAsync(A1, Noop, TestContext.Current.CancellationToken);
+            Assert.Equal(2, this._directory.Connects);
+        }
+
+        private async Task WaitForConnectsAsync(int count)
+        {
+            for (int i = 0; i < 200 && this._directory.Connects < count; i++)
+            {
+                await Task.Delay(10, TestContext.Current.CancellationToken);
+            }
+            Assert.Equal(count, this._directory.Connects);
+        }
+
+        [Fact]
         public async Task One_connection_serves_an_account_call_after_call()
         {
             using LdapConnectionPool pool = this.Create();
@@ -221,7 +296,7 @@ namespace Beryllium.Tests
 
             Assert.Equal(2, this._directory.Connects);
             Assert.True(this._directory.Opened[0].Disposed);
-            Assert.Same(this._directory.Opened[1], used);
+            Assert.Same(this._directory.Opened[1], LdapConnectionPool.Unwrap(used!));
             Assert.Equal(1, capture.Sum("beryllium.ldap.pool.reconnects", ("reason", "stale")));
         }
 
