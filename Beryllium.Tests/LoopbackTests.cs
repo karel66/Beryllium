@@ -1,11 +1,9 @@
-using Beryllium.API;
-using Beryllium.Handlers;
+using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
 
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Beryllium.Tests;
 
@@ -15,11 +13,7 @@ public class LoopbackTests
 
     private const string Url = "https://idm.example/beryllium/users";
 
-    private static MonitoredSearch Users(string? dn = Account, string? url = Url) =>
-        new() { Name = "users", BaseDn = "ou=users,o=xiam", Account = dn is null ? null : new Credentials { User = dn }, Url = url };
-
-    private static FilterWorker Worker(MonitoredSearch filter, CancellationTokenSource session) =>
-        new(filter, new NoHandler(), NullLogger.Instance, session);
+    private static MonitoredSearch Users(string? url = Url) => new() { Name = "users", BaseDn = "ou=users,o=xiam", Url = url };
 
     [Theory]
     [InlineData(Account, true)]
@@ -28,35 +22,11 @@ public class LoopbackTests
     [InlineData("cn=sync-users,ou=other,o=xiam", false)]
     [InlineData(null, false)]
     [InlineData("", false)]
-    public void Changes_by_the_filters_own_account_are_recognised(string? perpetrator, bool own)
-    {
-        using var session = new CancellationTokenSource();
-        using var worker = Worker(Users(), session);
-        Assert.Equal(own, worker.IsOwnChange(perpetrator));
-    }
+    public void Changes_by_the_writer_account_are_recognised(string? perpetrator, bool own) =>
+        Assert.Equal(own, EventMonitor.IsWriterChange(DN.Normalize(Account), perpetrator));
 
     [Fact]
-    public void Without_an_account_nothing_is_skipped()
-    {
-        using var session = new CancellationTokenSource();
-        using var worker = Worker(Users(dn: null), session);
-        Assert.False(worker.IsOwnChange(Account));
-    }
-
-    [Theory]
-    [InlineData(Account)]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("  ")]
-    public void An_LDAP_DN_or_no_account_is_valid(string? dn) => Assert.Empty(Users(dn).Problems(0));
-
-    [Fact]
-    public void An_account_that_is_not_a_DN_is_rejected_by_index_and_name()
-    {
-        var problem = Assert.Single(Users(dn: "sync-users.services.xiam").Problems(2));
-        Assert.StartsWith("Beryllium:Filters:2:Account (filter \"users\")", problem);
-        Assert.Contains("not an LDAP DN", problem);
-    }
+    public void Without_a_writer_account_nothing_is_skipped() => Assert.False(EventMonitor.IsWriterChange(null, Account));
 
     [Theory]
     [InlineData("https://idm.example/beryllium/users", null)]
@@ -107,7 +77,7 @@ public class LoopbackTests
     [Fact]
     public void The_validator_reports_every_filter()
     {
-        var options = new BerylliumOptions { Filters = [Users(dn: "not a dn"), Users(url: "http://idm.example/")], Rest = { Seed = RequestSignerTests.TestSeed } };
+        var options = new BerylliumOptions { Filters = [Users(url: "ftp://idm.example/"), Users(url: "http://idm.example/")], Rest = { Seed = RequestSignerTests.TestSeed } };
         var result = new SettingsValidator().Validate(null, options);
         Assert.True(result.Failed);
         Assert.Equal(2, result.Failures!.Count());
@@ -133,26 +103,19 @@ public class LoopbackTests
     }
 
     [Fact]
-    public void Account_and_url_bind_from_configuration()
+    public void The_url_binds_from_configuration()
     {
         var options = new BerylliumOptions();
         new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Beryllium:Filters:0:Name"] = "users",
-            ["Beryllium:Filters:0:Account:User"] = Account,
             ["Beryllium:Filters:0:Url"] = "https://idm.example/users",
             ["Beryllium:Rest:TimeoutSeconds"] = "5",
         }).Build().GetSection(BerylliumOptions.SectionName).Bind(options);
 
         var filter = Assert.Single(options.Filters);
-        Assert.Equal(Account, filter.ServiceAccountDn);
         Assert.Equal(5, options.Rest.TimeoutSeconds);
         Assert.Equal(300, options.Rest.MaxRetryDelaySeconds);
-        Assert.Equal($"users (account {Account}) → https://idm.example/users", filter.ToString());
-    }
-
-    private sealed class NoHandler : IDirectoryChangeHandler
-    {
-        public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct) => Task.CompletedTask;
+        Assert.Equal("users → https://idm.example/users", filter.ToString());
     }
 }

@@ -63,8 +63,8 @@ namespace Beryllium.Tests.Integration
                 BaseDn = root,
                 Url = "https://receiver.test/write-back",
                 Workers = 2,
-                Account = account,
             };
+            options.WriterAccount = account;
             options.Filters = [filter];
 
             byte[] key = RequestSigner.DecodeSeed(options.Rest.Seed);

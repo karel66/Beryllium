@@ -15,7 +15,7 @@ namespace Beryllium.Handlers;
 
 /// <summary>
 /// Handler of every filter: logs each change, then sends it as JSON
-/// (<see cref="RestEventPayload"/>) with an HTTP POST to that URL, with the filter's <see cref="MonitoredSearch.Account"/>.
+/// (<see cref="RestEventPayload"/>) with an HTTP POST to the filter's URL.
 /// <list type="bullet">
 /// <item>Any 2xx answer: delivered. An answer with LDIF change records is written back to eDirectory as the filter's
 /// account (<see cref="WriteBack"/>), when it is signed like the request (see <see cref="WriteBackAsync"/>).</item>
@@ -84,7 +84,7 @@ public sealed class RestHandler : LoggingFilterHandler
         _timeout = TimeSpan.FromSeconds(Math.Max(1, options.Rest.TimeoutSeconds));
         _maxDelay = TimeSpan.FromSeconds(Math.Max(1, options.Rest.MaxRetryDelaySeconds));
         _gate = new ReceiverGate(_maxDelay);
-        if (pool is not null && filter.CanWriteBack && pool.HasAccount(filter.ServiceAccountDn!))
+        if (pool is { CanWrite: true })
         {
             _writeBack = new WriteBack(pool, logger, metrics, _maxDelay);
         }
@@ -104,7 +104,7 @@ public sealed class RestHandler : LoggingFilterHandler
         await base.HandleAsync(change, cancellationToken);
 
         // Serialized once: the signature covers these exact bytes, and every attempt sends the same body.
-        byte[] body = JsonSerializer.SerializeToUtf8Bytes(RestEventPayload.From(change, _filter.ServiceAccountDn), JsonOptions);
+        byte[] body = JsonSerializer.SerializeToUtf8Bytes(RestEventPayload.From(change), JsonOptions);
         string deliveryId = change.DeliveryId.ToString("D");
         for (int attempt = 1; ; attempt++)
         {
@@ -263,7 +263,7 @@ public sealed class RestHandler : LoggingFilterHandler
     /// <item>it carries <c>X-Beryllium-Timestamp</c> and <c>X-Beryllium-Signature</c>, made like a request's with the
     /// same seed over the answer's raw bytes and the request's delivery id, within 5 minutes of this clock, so only a
     /// holder of the seed can make Beryllium write, and only for this event;</item>
-    /// <item>the filter's Account has a password, so there is an account to write as;</item>
+    /// <item>the WriterAccount has a password, so there is an account to write as;</item>
     /// <item>the whole script parses (<see cref="LdifParser"/>).</item>
     /// </list>
     /// </summary>
@@ -318,8 +318,8 @@ public sealed class RestHandler : LoggingFilterHandler
 
         if (_writeBack is null)
         {
-            Refuse(change, "no-password", $"the filter's Account has no Password to write with; add one (Beryllium.exe --protect) to " +
-                $"{BerylliumOptions.SectionName}:Filters, filter \"{_filter.Name}\"");
+            Refuse(change, "no-password", $"no {BerylliumOptions.SectionName}:WriterAccount with a Password is set to write with; " +
+                "set its User and a Password from Beryllium.exe --protect");
             return;
         }
 

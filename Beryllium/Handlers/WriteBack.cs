@@ -8,7 +8,7 @@ using Novell.Directory.Ldap;
 namespace Beryllium.Handlers
 {
     /// <summary>
-    /// Applies the LDIF records a receiver answered an event with, bound as the filter's account through the
+    /// Applies the LDIF records a receiver answered an event with, bound as the writer account through the
     /// <see cref="LdapConnectionPool"/>. Records are applied in order over one connection; the event's worker waits
     /// meanwhile, so an entry's changes and the writes they cause stay in order.
     /// <list type="bullet">
@@ -42,7 +42,7 @@ namespace Beryllium.Handlers
         internal Func<double> Random { get; set; } = System.Random.Shared.NextDouble;
 
         /// <summary>
-        /// Applies <paramref name="records"/> as <paramref name="filter"/>'s account. Returns when every record is
+        /// Applies <paramref name="records"/> for <paramref name="filter"/>, as the writer account. Returns when every record is
         /// applied or failed for good; throws only when stopped.
         /// </summary>
         public async Task ApplyAsync(MonitoredSearch filter, DirectoryChangeEvent change, IReadOnlyList<LdifRecord> records,
@@ -54,7 +54,7 @@ namespace Beryllium.Handlers
             {
                 try
                 {
-                    await pool.ExecuteAsync(filter.ServiceAccountDn!, async (connection, ct) =>
+                    await pool.ExecuteAsync(async (connection, ct) =>
                     {
                         while (next < records.Count)
                         {
@@ -73,7 +73,7 @@ namespace Beryllium.Handlers
                                 metrics?.WriteBackRecords(filter.Name, Name(records[next].ChangeType), "failed");
                                 logger.LogError("[{Filter}] Write-back for {ChangeType} {Dn} ({DeliveryId}) as {Account}: {Record} failed with {Error}. " +
                                     "Going on with the {Left} record(s) after it.",
-                                    filter.Name, change.ChangeType, change.Dn, change.DeliveryId, filter.ServiceAccountDn, records[next], Describe(ex),
+                                    filter.Name, change.ChangeType, change.Dn, change.DeliveryId, pool.AccountDn, records[next], Describe(ex),
                                     records.Count - next - 1);
                             }
                             next++;
@@ -82,7 +82,7 @@ namespace Beryllium.Handlers
 
                     logger.Log(failed == 0 ? LogLevel.Information : LogLevel.Warning,
                         "[{Filter}] Wrote back {Applied} of {Count} record(s) for {ChangeType} {Dn} as {Account}{Failed}{Attempt}",
-                        filter.Name, records.Count - failed, records.Count, change.ChangeType, change.Dn, filter.ServiceAccountDn,
+                        filter.Name, records.Count - failed, records.Count, change.ChangeType, change.Dn, pool.AccountDn,
                         failed == 0 ? "" : $"; {failed} failed", attempt > 1 ? $" on attempt {attempt}" : "");
                     return;
                 }
@@ -93,7 +93,7 @@ namespace Beryllium.Handlers
                     logger.Log(attempt == 1 ? LogLevel.Warning : LogLevel.Error,
                         "[{Filter}] Write-back for {ChangeType} {Dn} as {Account} failed at {Record} (attempt {Attempt}): {Error}. " +
                         "{Done} of {Count} record(s) done; trying again from there in {Wait}.",
-                        filter.Name, change.ChangeType, change.Dn, filter.ServiceAccountDn, records[next], attempt, Describe(ex),
+                        filter.Name, change.ChangeType, change.Dn, pool.AccountDn, records[next], attempt, Describe(ex),
                         next, records.Count, wait);
                     await delay(wait, cancellationToken);
                 }
@@ -106,7 +106,7 @@ namespace Beryllium.Handlers
                     }
                     logger.LogError("[{Filter}] Write-back for {ChangeType} {Dn} ({DeliveryId}) as {Account} cannot bind: {Error}. " +
                         "{Done} of {Count} record(s) applied; the other {Left} are not, and are not tried again.",
-                        filter.Name, change.ChangeType, change.Dn, change.DeliveryId, filter.ServiceAccountDn, Describe(ex),
+                        filter.Name, change.ChangeType, change.Dn, change.DeliveryId, pool.AccountDn, Describe(ex),
                         next - failed, records.Count, records.Count - next);
                     return;
                 }

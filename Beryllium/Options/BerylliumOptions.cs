@@ -26,6 +26,22 @@ public sealed class BerylliumOptions
     /// </summary>
     public Credentials? Credentials { get; set; }
 
+    /// <summary>
+    /// The one account Beryllium writes to eDirectory as (config: <c>"WriterAccount": { "User": "&lt;dn&gt;", "Password":
+    /// "&lt;protected password&gt;" }</c>). With a <c>Password</c>, the LDIF records receivers answer with are applied
+    /// bound as it (write-back, see <see cref="Handlers.WriteBack"/>), over the connections of
+    /// <see cref="LdapConnectionPool"/>; without one, a receiver that answers with records gets them refused. Changes
+    /// made by this account are reported to no filter (loopback prevention), so no receiver reacts to a write-back, its
+    /// own or another's. Not set = nothing skipped, no write-back.
+    /// </summary>
+    public Credentials? WriterAccount { get; set; }
+
+    /// <summary>The DN of <see cref="WriterAccount"/>, or null.</summary>
+    public string? WriterDn => WriterAccount?.Dn?.Trim();
+
+    /// <summary>The writer account has a password, so Beryllium can bind as it to write back.</summary>
+    public bool CanWriteBack => WriterDn is not null && !string.IsNullOrWhiteSpace(WriterAccount!.Password);
+
     /// <summary>Which certificates <c>Beryllium.exe --protect</c> encrypts passwords for. The service itself does not use it.</summary>
     public EncryptionOptions Encryption { get; set; } = new();
 
@@ -35,7 +51,7 @@ public sealed class BerylliumOptions
     /// <summary>Where the service's metrics go besides dotnet-counters (section <c>Beryllium:Metrics</c>).</summary>
     public MetricsOptions Metrics { get; set; } = new();
 
-    /// <summary>The LDAP connections kept for the filters' accounts to write back with (section <c>Beryllium:Pool</c>).</summary>
+    /// <summary>The LDAP connections kept for <see cref="WriterAccount"/> to write back with (section <c>Beryllium:Pool</c>).</summary>
     public LdapPoolOptions Pool { get; set; } = new();
 
     /// <summary>Optional SHA-1 thumbprint to pin the server certificate (replaces normal chain validation).</summary>
@@ -179,16 +195,6 @@ public sealed class MonitoredSearch
     public ChangeTypes ChangeTypes { get; set; } = ChangeTypes.All;
 
     /// <summary>
-    /// The account that acts on this filter's changes (config: <c>"Account": { "User": "&lt;dn&gt;", "Password":
-    /// "&lt;protected password&gt;" }</c>). Changes made by this account are not reported to this filter, so the filter
-    /// never reacts to its own writes (loopback prevention); other filters still see them. Its DN is also sent to the
-    /// <see cref="Url"/> with each event. With a <c>Password</c>, Beryllium binds as this account to apply the LDIF
-    /// records a receiver answers with (write-back, see <see cref="Handlers.WriteBack"/>); without one, a receiver
-    /// that answers with records gets them refused. Not set = no account, nothing skipped, no write-back.
-    /// </summary>
-    public Credentials? Account { get; set; }
-
-    /// <summary>
     /// Where the filter's changes are sent, as JSON with an HTTP POST (see <see cref="Handlers.RestHandler"/>). Required.
     /// Must be https, or http to this computer (localhost).
     /// </summary>
@@ -205,23 +211,10 @@ public sealed class MonitoredSearch
     /// </summary>
     public int Workers { get; set; } = 1;
 
-    /// <summary>The DN of the filter's account (<see cref="Account"/>), or null.</summary>
-    public string? ServiceAccountDn => Account?.Dn?.Trim();
-
-    public bool HasServiceAccount => ServiceAccountDn is not null;
-
-    /// <summary>The account has a password, so Beryllium can bind as it to write back.</summary>
-    public bool CanWriteBack => HasServiceAccount && !string.IsNullOrWhiteSpace(Account!.Password);
-
-    /// <summary>Configuration errors in the account and URL of the filter at <paramref name="index"/>.</summary>
+    /// <summary>Configuration errors in the URL and workers of the filter at <paramref name="index"/>.</summary>
     public IEnumerable<string> Problems(int index)
     {
         string at = $"{BerylliumOptions.SectionName}:Filters:{index}";
-        foreach (string problem in Account?.Problems($"{at}:Account", $"filter \"{Name}\"", passwordRequired: false) ?? [])
-        {
-            yield return problem;
-        }
-
         if (UrlProblem(Url) is { } why)
         {
             yield return $"{at}:Url (filter \"{Name}\"): {why}";
@@ -254,14 +247,13 @@ public sealed class MonitoredSearch
         return null;
     }
 
-    public override string ToString() =>
-        Name + (HasServiceAccount ? $" (account {ServiceAccountDn})" : "") + $" → {Url}";
+    public override string ToString() => $"{Name} → {Url}";
 }
 
 /// <summary>
 /// Fails startup when the monitor's credentials are half configured, its user is not an LDAP DN or its password does
-/// not decrypt on this computer, when a filter's Account is not an LDAP DN, has a password that does not decrypt or
-/// differs from another filter's for the same account, when its Url is missing or cannot be posted to, when Rest:Seed
+/// not decrypt on this computer, when the WriterAccount is not an LDAP DN or has a password that does not decrypt, when
+/// a filter's Url is missing or cannot be posted to, when Rest:Seed
 /// is missing, malformed or does not decrypt here, or when the Pool or Metrics settings are out of range.
 /// </summary>
 public sealed class SettingsValidator : Microsoft.Extensions.Options.IValidateOptions<BerylliumOptions>
@@ -269,11 +261,11 @@ public sealed class SettingsValidator : Microsoft.Extensions.Options.IValidateOp
     public Microsoft.Extensions.Options.ValidateOptionsResult Validate(string? name, BerylliumOptions options)
     {
         var problems = (options.Credentials?.Problems($"{BerylliumOptions.SectionName}:Credentials", "monitor account") ?? [])
+            .Concat(options.WriterAccount?.Problems($"{BerylliumOptions.SectionName}:WriterAccount", "writer account", passwordRequired: false) ?? [])
             .Concat(options.Filters.SelectMany((f, i) => f.Problems(i)))
             .Concat(Http.RequestSigner.SeedProblem(options.Rest.Seed) is { } seed ? [$"{BerylliumOptions.SectionName}:Rest:Seed: {seed}"] : [])
             .Concat(options.Metrics.Problem() is { } metrics ? [$"{BerylliumOptions.SectionName}:Metrics: {metrics}"] : [])
             .Concat(options.Pool.Problem() is { } pool ? [$"{BerylliumOptions.SectionName}:Pool: {pool}"] : [])
-            .Concat(AccountPasswordConflicts(options.Filters))
             .Concat(options.FilterCheckWorkers is < 1 or > MonitoredSearch.MaxWorkers
                 ? [$"{BerylliumOptions.SectionName}:FilterCheckWorkers: {options.FilterCheckWorkers} is not between 1 and {MonitoredSearch.MaxWorkers}."]
                 : [])
@@ -282,44 +274,20 @@ public sealed class SettingsValidator : Microsoft.Extensions.Options.IValidateOp
             ? Microsoft.Extensions.Options.ValidateOptionsResult.Success
             : Microsoft.Extensions.Options.ValidateOptionsResult.Fail(problems);
     }
-
-    /// <summary>
-    /// Filters that share an account share its pooled connections, so they must agree on its password. Values are
-    /// compared decrypted: each run of <c>--protect</c> gives a different value for the same password. Filters that
-    /// leave the password out only use the account for loopback prevention and never conflict.
-    /// </summary>
-    private static IEnumerable<string> AccountPasswordConflicts(List<MonitoredSearch> filters)
-    {
-        var groups = filters
-            .Select((filter, index) => (filter, index))
-            .Where(f => f.filter.CanWriteBack && ProtectedPassword.Problem(f.filter.Account!.Password!) is null)
-            .GroupBy(f => DN.Normalize(f.filter.ServiceAccountDn!), StringComparer.Ordinal);
-        foreach (var group in groups)
-        {
-            var first = group.First();
-            string password = ProtectedPassword.Unprotect(first.filter.Account!.Password!);
-            foreach (var other in group.Skip(1))
-            {
-                if (ProtectedPassword.Unprotect(other.filter.Account!.Password!) != password)
-                {
-                    yield return $"{BerylliumOptions.SectionName}:Filters:{other.index}:Account (filter \"{other.filter.Name}\"): " +
-                        $"the Password of {other.filter.ServiceAccountDn} differs from the one of filter \"{first.filter.Name}\"; " +
-                        "filters with the same account share its connections and need the same password.";
-                }
-            }
-        }
-    }
 }
 
 /// <summary>
-/// The LDAP connections Beryllium keeps per filter account for write-back (section <c>Beryllium:Pool</c>, see
+/// The LDAP connections Beryllium keeps for the WriterAccount to write back with (section <c>Beryllium:Pool</c>, see
 /// <see cref="LdapConnectionPool"/>). Binding takes a TLS handshake and a bind per connection, so connections are
 /// reused across events instead of being opened and closed for every change written back.
 /// </summary>
 public sealed class LdapPoolOptions
 {
-    /// <summary>Most connections per account. An account gets as many as its filters have workers, up to this.</summary>
-    public int MaxConnectionsPerAccount { get; set; } = 8;
+    /// <summary>Most connections the pool opens. It opens as many as all filters have workers together, up to this.</summary>
+    public int MaxConnections { get; set; } = 8;
+
+    /// <summary>Largest <see cref="MaxConnections"/>.</summary>
+    public const int MaxMaxConnections = 64;
 
     /// <summary>
     /// A connection that has been idle this long is checked with a root DSE read before it is used again, because
@@ -347,9 +315,9 @@ public sealed class LdapPoolOptions
     /// <summary>Why the settings cannot be used, or null.</summary>
     public string? Problem()
     {
-        if (this.MaxConnectionsPerAccount is < 1 or > MonitoredSearch.MaxWorkers)
+        if (this.MaxConnections is < 1 or > MaxMaxConnections)
         {
-            return $"MaxConnectionsPerAccount {this.MaxConnectionsPerAccount} is not between 1 and {MonitoredSearch.MaxWorkers}.";
+            return $"MaxConnections {this.MaxConnections} is not between 1 and {MaxMaxConnections}.";
         }
         if (this.ValidateAfterSeconds is < 0 or > 86_400)
         {

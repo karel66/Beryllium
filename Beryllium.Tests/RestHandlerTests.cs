@@ -17,7 +17,6 @@ namespace Beryllium.Tests;
 public class RestHandlerTests
 {
     private const string Url = "https://idm.example/beryllium/users";
-    private const string Account = "cn=a1,ou=accounts,ou=administration,o=sys";
 
     private static readonly DirectoryChangeEvent Change = new(
         "users", DirectoryChangeType.Modify, "cn=jane,ou=users,o=org", null,
@@ -39,11 +38,11 @@ public class RestHandlerTests
     private static RequestSigner Signer => new(Base32.Decode(RequestSignerTests.TestSeed), Clock);
 
     private static (RestHandler Handler, FakeHttp Http, List<TimeSpan> Waits) Create(
-        string? account = Account, int maxRetryDelaySeconds = 300, params Func<HttpRequestMessage, HttpResponseMessage>[] answers)
+        int maxRetryDelaySeconds = 300, params Func<HttpRequestMessage, HttpResponseMessage>[] answers)
     {
         var http = new FakeHttp(answers);
         var options = new BerylliumOptions { Rest = { MaxRetryDelaySeconds = maxRetryDelaySeconds } };
-        var filter = new MonitoredSearch { Name = "users", BaseDn = "ou=users,o=org", Account = account is null ? null : new Credentials { User = account }, Url = Url };
+        var filter = new MonitoredSearch { Name = "users", BaseDn = "ou=users,o=org", Url = Url };
         var waits = new List<TimeSpan>();
         var handler = new RestHandler(filter, http, Signer, options, NullLogger<RestHandler>.Instance)
         {
@@ -58,7 +57,7 @@ public class RestHandlerTests
         _ => new HttpResponseMessage(status) { Content = new StringContent(body) };
 
     [Fact]
-    public async Task Posts_the_change_as_json_with_the_filter_and_its_account()
+    public async Task Posts_the_change_as_json_with_the_filter()
     {
         var (handler, http, _) = Create(answers: Answer(HttpStatusCode.OK));
 
@@ -77,7 +76,7 @@ public class RestHandlerTests
 
         var json = JsonDocument.Parse(request.Body).RootElement;
         Assert.Equal("users", json.GetProperty("filter").GetString());
-        Assert.Equal(Account, json.GetProperty("account").GetString());
+        Assert.False(json.TryGetProperty("account", out _)); // the writer account is the service's own business
         Assert.Equal("Modify", json.GetProperty("changeType").GetString());
         Assert.Equal("AddValue", json.GetProperty("eventType").GetString());
         Assert.Equal("cn=jane,ou=users,o=org", json.GetProperty("dn").GetString());
@@ -98,20 +97,19 @@ public class RestHandlerTests
         }
 
         Assert.Equal(
-            ["filter", "account", "deliveryId", "changeType", "eventType", "dn", "previousDn", "attributeChanges",
+            ["filter", "deliveryId", "changeType", "eventType", "dn", "previousDn", "attributeChanges",
              "perpetrator", "objectClass", "changeTime", "replayed"],
             json.EnumerateObject().Select(p => p.Name));
     }
 
     [Fact]
-    public async Task Without_an_account_the_account_is_null()
+    public async Task The_delivery_id_is_sent_even_without_an_eDirectory_timestamp()
     {
-        var (handler, http, _) = Create(account: null, answers: Answer(HttpStatusCode.NoContent));
+        var (handler, http, _) = Create(answers: Answer(HttpStatusCode.NoContent));
 
         await handler.HandleAsync(Change with { EventId = null }, TestContext.Current.CancellationToken);
 
         var request = Assert.Single(http.Requests);
-        Assert.Equal(JsonValueKind.Null, JsonDocument.Parse(request.Body).RootElement.GetProperty("account").ValueKind);
         Assert.Equal("6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b", request.DeliveryId); // sent even without an eDirectory timestamp
     }
 
@@ -519,7 +517,7 @@ public class RestHandlerTests
     [Fact]
     public void Every_filter_gets_the_rest_handler()
     {
-        var filter = new MonitoredSearch { Name = "1st-floor", BaseDn = "o=org", Account = new Credentials { User = Account }, Url = Url };
+        var filter = new MonitoredSearch { Name = "1st-floor", BaseDn = "o=org", Url = Url };
         var services = new ServiceCollection().AddLogging().AddSingleton(new BerylliumOptions()).AddSingleton(Signer);
         services.AddHttpClient(RestHandler.HttpClientName);
         using var provider = services.BuildServiceProvider();

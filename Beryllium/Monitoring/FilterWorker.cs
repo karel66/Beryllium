@@ -22,7 +22,6 @@ internal sealed class FilterWorker : IDisposable
 {
     private readonly MonitoredSearch _filter;
     private readonly HashSet<string>? _monitored;
-    private readonly string? _serviceAccount;
     private readonly IDirectoryChangeHandler _handler;
     private readonly ILogger _logger;
     private readonly CancellationTokenSource _session;
@@ -47,7 +46,6 @@ internal sealed class FilterWorker : IDisposable
         _monitored = filter.Attributes.Count == 0 || filter.Attributes.Contains("*")
             ? null
             : new HashSet<string>(filter.Attributes, StringComparer.OrdinalIgnoreCase);
-        _serviceAccount = filter.HasServiceAccount ? DN.Normalize(filter.ServiceAccountDn!) : null;
         _handler = handler;
         _logger = logger;
         _session = session;
@@ -73,13 +71,6 @@ internal sealed class FilterWorker : IDisposable
          || change.PreviousDn is not null && DN.IsInScope(change.PreviousDn, _filter.BaseDn, _filter.Scope))
         && _filter.ChangeTypes.HasFlag(ToFlag(change.ChangeType))
         && (change.Attribute is null || _monitored is null || _monitored.Contains(change.Attribute.Attribute));
-
-    /// <summary>
-    /// True when the change was made by this filter's service account (loopback prevention). The reader skips such
-    /// events for this filter before they are queued or saved.
-    /// </summary>
-    public bool IsOwnChange(string? perpetrator) =>
-        _serviceAccount is not null && !string.IsNullOrEmpty(perpetrator) && DN.Normalize(perpetrator) == _serviceAccount;
 
     /// <summary>Queues a change without a filter check (taken as matching), saving it first.</summary>
     public void Post(EdirEvent e, ClassifiedEvent change) => Post(PendingEvent.From(e, change, DateTimeOffset.UtcNow));

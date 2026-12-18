@@ -16,23 +16,24 @@ namespace Beryllium.Tests
         private readonly FakeLdap _directory = new();
         private readonly FakeTimeProvider _time = new();
 
-        private LdapConnectionPool Create(int workers = 2, int maxConnections = 8, BerylliumMetrics? metrics = null, params MonitoredSearch[] more)
+        private LdapConnectionPool Create(int workers = 2, int maxConnections = 8, BerylliumMetrics? metrics = null, string? password = "cms:pw",
+            params MonitoredSearch[] more)
         {
             BerylliumOptions options = new()
             {
-                Pool = { MaxConnectionsPerAccount = maxConnections, ValidateAfterSeconds = 60, IdleTimeoutSeconds = 300 },
-                Filters = [Filter("users", A1, "cms:pw", workers), .. more],
+                WriterAccount = new Credentials { User = A1, Password = password },
+                Pool = { MaxConnections = maxConnections, ValidateAfterSeconds = 60, IdleTimeoutSeconds = 300 },
+                Filters = [Filter("users", workers), .. more],
             };
             return new LdapConnectionPool(options, this._directory.ConnectAsync, this._time, NullLogger.Instance, metrics);
         }
 
-        private static MonitoredSearch Filter(string name, string user, string? password, int workers = 1) => new()
+        private static MonitoredSearch Filter(string name, int workers = 1) => new()
         {
             Name = name,
             BaseDn = "o=org",
             Url = "https://idm.example/" + name,
             Workers = workers,
-            Account = new Credentials { User = user, Password = password },
         };
 
         private static Task Noop(IPooledLdapConnection connection, CancellationToken ct) => Task.CompletedTask;
@@ -47,7 +48,7 @@ namespace Beryllium.Tests
             this._directory.Add("cn=x,o=org");
             this._directory.Hangs = _ => ++calls == 1;
 
-            Task run = pool.ExecuteAsync(A1, static (c, ct) => c.DeleteAsync("cn=x,o=org", ct), TestContext.Current.CancellationToken);
+            Task run = pool.ExecuteAsync(static (c, ct) => c.DeleteAsync("cn=x,o=org", ct), TestContext.Current.CancellationToken);
             await this._directory.Hung.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
             Assert.False(run.IsCompleted);
             this._time.Advance(TimeSpan.FromSeconds(29));
@@ -67,7 +68,7 @@ namespace Beryllium.Tests
             using LdapConnectionPool pool = this.Create();
             this._directory.Hangs = static _ => true;
 
-            Task run = pool.ExecuteAsync(A1, static (c, ct) => c.DeleteAsync("cn=x,o=org", ct), TestContext.Current.CancellationToken);
+            Task run = pool.ExecuteAsync(static (c, ct) => c.DeleteAsync("cn=x,o=org", ct), TestContext.Current.CancellationToken);
             for (int i = 0; i < 2; i++)
             {
                 await this.WaitForConnectsAsync(i + 1);
@@ -88,9 +89,9 @@ namespace Beryllium.Tests
             using LdapConnectionPool pool = this.Create();
             this._directory.ConnectError = FakeLdap.Error(LdapException.InvalidCredentials);
 
-            LdapException first = await Assert.ThrowsAsync<LdapException>(() => pool.ExecuteAsync(A1, Noop, TestContext.Current.CancellationToken));
+            LdapException first = await Assert.ThrowsAsync<LdapException>(() => pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken));
             this._time.Advance(TimeSpan.FromSeconds(299));
-            LdapException paused = await Assert.ThrowsAsync<LdapException>(() => pool.ExecuteAsync(A1, Noop, TestContext.Current.CancellationToken));
+            LdapException paused = await Assert.ThrowsAsync<LdapException>(() => pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken));
 
             Assert.Equal(LdapException.InvalidCredentials, first.ResultCode);
             Assert.Equal(LdapException.InvalidCredentials, paused.ResultCode);
@@ -99,7 +100,7 @@ namespace Beryllium.Tests
 
             this._directory.ConnectError = null;
             this._time.Advance(TimeSpan.FromSeconds(1));
-            await pool.ExecuteAsync(A1, Noop, TestContext.Current.CancellationToken);
+            await pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken);
             Assert.Equal(2, this._directory.Connects);
         }
 
@@ -120,7 +121,7 @@ namespace Beryllium.Tests
 
             for (int i = 0; i < 3; i++)
             {
-                await pool.ExecuteAsync(A1, (c, _) => { used.Add(c); return Task.CompletedTask; }, TestContext.Current.CancellationToken);
+                await pool.ExecuteAsync((c, _) => { used.Add(c); return Task.CompletedTask; }, TestContext.Current.CancellationToken);
             }
 
             Assert.Equal(1, this._directory.Connects);
@@ -129,27 +130,32 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void Accounts_are_keyed_by_normalized_DN_and_need_a_password()
+        public void Without_a_writer_password_the_pool_cannot_write()
         {
-            using LdapConnectionPool pool = this.Create(workers: 3, maxConnections: 8, metrics: null,
-                Filter("groups", "CN=A1 , ou=accounts,o=sys", "cms:pw", workers: 12),
-                Filter("loopback-only", "cn=b,o=sys", password: null));
+            using LdapConnectionPool pool = this.Create(password: null);
 
-            Assert.True(pool.HasAccount("cn=A1,OU=accounts,o=sys"));
-            Assert.Equal(8, pool.SizeOf(A1));
-            Assert.False(pool.HasAccount("cn=b,o=sys"));
-            Assert.Single(pool.Snapshot());
+            Assert.False(pool.CanWrite);
+            Assert.Null(pool.AccountDn);
+            Assert.Equal(0, pool.Size);
+            Assert.Empty(pool.Snapshot());
             InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
-                pool.ExecuteAsync("cn=b,o=sys", Noop, CancellationToken.None).GetAwaiter().GetResult());
-            Assert.Contains("not a filter account with a password", ex.Message);
+                pool.ExecuteAsync(Noop, CancellationToken.None).GetAwaiter().GetResult());
+            Assert.Contains("Beryllium:WriterAccount", ex.Message);
+            Assert.Equal(0, this._directory.Connects);
         }
 
         [Fact]
-        public void An_account_gets_as_many_connections_as_its_filters_have_workers()
+        public void The_pool_gets_as_many_connections_as_all_filters_have_workers_up_to_the_maximum()
         {
-            using LdapConnectionPool pool = this.Create(workers: 3);
+            using LdapConnectionPool three = this.Create(workers: 3);
+            using LdapConnectionPool five = this.Create(workers: 3, more: Filter("groups", workers: 2));
+            using LdapConnectionPool capped = this.Create(workers: 3, maxConnections: 4, more: Filter("groups", workers: 12));
 
-            Assert.Equal(3, pool.SizeOf(A1));
+            Assert.True(three.CanWrite);
+            Assert.Equal(A1, three.AccountDn);
+            Assert.Equal(3, three.Size);
+            Assert.Equal(5, five.Size);
+            Assert.Equal(4, capped.Size);
         }
 
         [Fact]
@@ -160,9 +166,9 @@ namespace Beryllium.Tests
             TaskCompletionSource firstRunning = new(TaskCreationOptions.RunContinuationsAsynchronously);
             bool secondRan = false;
 
-            Task first = pool.ExecuteAsync(A1, async (_, _) => { firstRunning.SetResult(); await release.Task; }, CancellationToken.None);
+            Task first = pool.ExecuteAsync(async (_, _) => { firstRunning.SetResult(); await release.Task; }, CancellationToken.None);
             await firstRunning.Task;
-            Task second = pool.ExecuteAsync(A1, (_, _) => { secondRan = true; return Task.CompletedTask; }, CancellationToken.None);
+            Task second = pool.ExecuteAsync((_, _) => { secondRan = true; return Task.CompletedTask; }, CancellationToken.None);
             await Task.Delay(50, TestContext.Current.CancellationToken);
             Assert.False(secondRan);
             Assert.Equal((A1, 1, 0), Assert.Single(pool.Snapshot()));
@@ -182,7 +188,7 @@ namespace Beryllium.Tests
             using LdapConnectionPool pool = this.Create(metrics: metrics);
             int runs = 0;
 
-            await pool.ExecuteAsync(A1, (_, _) => ++runs == 1 ? throw FakeLdap.Error(LdapException.ServerDown) : Task.CompletedTask,
+            await pool.ExecuteAsync((_, _) => ++runs == 1 ? throw FakeLdap.Error(LdapException.ServerDown) : Task.CompletedTask,
                 TestContext.Current.CancellationToken);
 
             Assert.Equal(2, runs);
@@ -200,7 +206,7 @@ namespace Beryllium.Tests
             using LdapConnectionPool pool = this.Create();
             int runs = 0;
 
-            LdapException ex = await Assert.ThrowsAsync<LdapException>(() => pool.ExecuteAsync(A1,
+            LdapException ex = await Assert.ThrowsAsync<LdapException>(() => pool.ExecuteAsync(
                 (_, _) => { runs++; throw FakeLdap.Error(resultCode); }, TestContext.Current.CancellationToken));
 
             Assert.Equal(resultCode, ex.ResultCode);
@@ -215,7 +221,7 @@ namespace Beryllium.Tests
             using LdapConnectionPool pool = this.Create();
             int runs = 0;
 
-            await pool.ExecuteAsync(A1, (_, _) => ++runs == 1 ? throw new IOException("reset") : Task.CompletedTask,
+            await pool.ExecuteAsync((_, _) => ++runs == 1 ? throw new IOException("reset") : Task.CompletedTask,
                 TestContext.Current.CancellationToken);
 
             Assert.Equal(2, runs);
@@ -226,9 +232,9 @@ namespace Beryllium.Tests
         {
             using LdapConnectionPool pool = this.Create();
 
-            await Assert.ThrowsAsync<LdapException>(() => pool.ExecuteAsync(A1,
+            await Assert.ThrowsAsync<LdapException>(() => pool.ExecuteAsync(
                 (_, _) => throw FakeLdap.Error(LdapException.NoSuchObject), TestContext.Current.CancellationToken));
-            await pool.ExecuteAsync(A1, Noop, TestContext.Current.CancellationToken);
+            await pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken);
 
             Assert.Equal(1, this._directory.Connects);
             Assert.False(this._directory.Opened[0].Disposed);
@@ -240,12 +246,12 @@ namespace Beryllium.Tests
             using LdapConnectionPool pool = this.Create();
             using CancellationTokenSource stop = new();
 
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pool.ExecuteAsync(A1, async (_, ct) =>
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pool.ExecuteAsync(async (_, ct) =>
             {
                 await stop.CancelAsync();
                 ct.ThrowIfCancellationRequested();
             }, stop.Token));
-            await pool.ExecuteAsync(A1, Noop, TestContext.Current.CancellationToken);
+            await pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken);
 
             Assert.Equal(2, this._directory.Connects);
             Assert.True(this._directory.Opened[0].Disposed);
@@ -257,9 +263,9 @@ namespace Beryllium.Tests
             using LdapConnectionPool pool = this.Create(workers: 1);
             this._directory.ConnectError = FakeLdap.Error(LdapException.ConnectError);
 
-            await Assert.ThrowsAsync<LdapException>(() => pool.ExecuteAsync(A1, Noop, TestContext.Current.CancellationToken));
+            await Assert.ThrowsAsync<LdapException>(() => pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken));
             this._directory.ConnectError = null;
-            await pool.ExecuteAsync(A1, Noop, TestContext.Current.CancellationToken);
+            await pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken);
 
             Assert.Equal(2, this._directory.Connects);
             Assert.Single(this._directory.Opened);
@@ -269,14 +275,14 @@ namespace Beryllium.Tests
         public async Task A_connection_idle_past_the_validation_time_is_checked_before_use()
         {
             using LdapConnectionPool pool = this.Create();
-            await pool.ExecuteAsync(A1, Noop, TestContext.Current.CancellationToken);
+            await pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken);
 
             this._time.Advance(TimeSpan.FromSeconds(59));
-            await pool.ExecuteAsync(A1, Noop, TestContext.Current.CancellationToken);
+            await pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken);
             Assert.Equal(0, this._directory.Opened[0].Pings);
 
             this._time.Advance(TimeSpan.FromSeconds(60));
-            await pool.ExecuteAsync(A1, Noop, TestContext.Current.CancellationToken);
+            await pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken);
             Assert.Equal(1, this._directory.Opened[0].Pings);
             Assert.Equal(1, this._directory.Connects);
         }
@@ -287,12 +293,12 @@ namespace Beryllium.Tests
             using BerylliumMetrics metrics = new();
             using MetricCapture capture = new(metrics);
             using LdapConnectionPool pool = this.Create(metrics: metrics);
-            await pool.ExecuteAsync(A1, Noop, TestContext.Current.CancellationToken);
+            await pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken);
             this._directory.Opened[0].PingError = FakeLdap.Error(LdapException.ServerDown);
 
             this._time.Advance(TimeSpan.FromSeconds(61));
             IPooledLdapConnection? used = null;
-            await pool.ExecuteAsync(A1, (c, _) => { used = c; return Task.CompletedTask; }, TestContext.Current.CancellationToken);
+            await pool.ExecuteAsync((c, _) => { used = c; return Task.CompletedTask; }, TestContext.Current.CancellationToken);
 
             Assert.Equal(2, this._directory.Connects);
             Assert.True(this._directory.Opened[0].Disposed);
@@ -304,10 +310,10 @@ namespace Beryllium.Tests
         public async Task A_connection_known_to_be_closed_is_not_handed_out()
         {
             using LdapConnectionPool pool = this.Create();
-            await pool.ExecuteAsync(A1, Noop, TestContext.Current.CancellationToken);
+            await pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken);
             this._directory.Opened[0].Connected = false;
 
-            await pool.ExecuteAsync(A1, Noop, TestContext.Current.CancellationToken);
+            await pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken);
 
             Assert.Equal(2, this._directory.Connects);
         }
@@ -318,7 +324,7 @@ namespace Beryllium.Tests
             using BerylliumMetrics metrics = new();
             using MetricCapture capture = new(metrics);
             using LdapConnectionPool pool = this.Create(metrics: metrics);
-            await pool.ExecuteAsync(A1, Noop, TestContext.Current.CancellationToken);
+            await pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken);
             Assert.Equal(1, capture.Value("beryllium.ldap.pool.connections", "state", "idle"));
 
             this._time.Advance(TimeSpan.FromSeconds(240));
@@ -334,12 +340,12 @@ namespace Beryllium.Tests
         public async Task Disposing_the_pool_closes_its_connections()
         {
             LdapConnectionPool pool = this.Create();
-            await pool.ExecuteAsync(A1, Noop, TestContext.Current.CancellationToken);
+            await pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken);
 
             pool.Dispose();
 
             Assert.True(this._directory.Opened[0].Disposed);
-            await Assert.ThrowsAsync<ObjectDisposedException>(() => pool.ExecuteAsync(A1, Noop, CancellationToken.None));
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => pool.ExecuteAsync(Noop, CancellationToken.None));
         }
     }
 }

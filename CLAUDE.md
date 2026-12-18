@@ -79,8 +79,8 @@ Naming
 - Delivery is at least once. An event is committed to `pending.db` before it is queued and deleted only after the handler returns. `DeliveryId` is stable across retries and restarts. `EventId` is not unique.
 - An entry's events are always checked and delivered in order: one check thread and one worker per entry DN (a rename or move follows the new DN). Filters never block each other.
 - Values of password attributes (`PasswordAttributes`) are never reported, logged or spooled. The seed and passwords are never logged.
-- Changes made by a filter's `Account` are dropped for that filter only (loopback prevention).
-- Write-back records are applied only from a 2xx answer signed like a request (same seed, the request's delivery id, raw answer bytes, 5-minute window), only after the whole script parsed, and only as the filter's `Account`. Values from the script are never logged.
+- Changes made by `WriterAccount` are dropped for all filters (loopback prevention).
+- Write-back records are applied only from a 2xx answer signed like a request (same seed, the request's delivery id, raw answer bytes, 5-minute window), only after the whole script parsed, and only as `WriterAccount`, the one account of the write-back pool. Values from the script are never logged.
 - REST URLs must be `https`, or `http` to localhost. Redirects are not followed. Every attempt is re-signed over `{timestamp}.{deliveryId}.{rawBody}`.
 - All LDAP traffic uses `Novell.Directory.Ldap.NETStandard`, not `System.DirectoryServices.Protocols`, which cannot receive Monitor Events' intermediate responses.
 

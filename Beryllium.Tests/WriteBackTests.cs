@@ -87,9 +87,8 @@ namespace Beryllium.Tests
                 Name = "users",
                 BaseDn = "ou=users,o=org",
                 Url = "https://idm.example/users",
-                Account = new Credentials { User = A1, Password = password },
             };
-            BerylliumOptions options = new() { Filters = [filter] };
+            BerylliumOptions options = new() { WriterAccount = new Credentials { User = A1, Password = password }, Filters = [filter] };
             this._pool = new LdapConnectionPool(options, this._directory.ConnectAsync, new FakeTimeProvider(), NullLogger.Instance, this._metrics);
             RestHandler handler = new(filter, new Http(() => { this._posts++; return answer(); }), new RequestSigner(Key, this._clock), options,
                 NullLogger<RestHandler>.Instance, this._metrics, this._pool)

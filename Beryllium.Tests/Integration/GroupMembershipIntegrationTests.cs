@@ -18,10 +18,10 @@ namespace Beryllium.Tests.Integration
     /// <summary>
     /// The users filter with <see cref="GroupMembershipResponder"/> as its receiver, against a live eDirectory: the
     /// monitor's account changes a user's <c>groupMembership</c>, the monitor reports it, the responder answers with
-    /// LDIF, and Beryllium writes it back as the users filter's <c>Account</c>, so the groups' <c>member</c> follows.
+    /// LDIF, and Beryllium writes it back as the <c>WriterAccount</c>, so the groups' <c>member</c> follows.
     /// It CREATES objects, only inside a temporary container ou=beryllium-test-&lt;id&gt; under
-    /// IntegrationTest:TempParentDn (default o=org), which it removes again. Needs a users filter in Beryllium:Filters
-    /// whose Account has a User other than the monitor's and a Password, with write rights on the groups.
+    /// IntegrationTest:TempParentDn (default o=org), which it removes again. Needs Beryllium:WriterAccount with a User
+    /// other than the monitor's and a Password, with write rights on the groups.
     /// Runs only when IntegrationTest:Enabled and IntegrationTest:CreateObjects are true.
     /// </summary>
     [Collection(LiveDirectory.Collection)]
@@ -52,9 +52,9 @@ namespace Beryllium.Tests.Integration
             BerylliumOptions options = new();
             config.GetSection(BerylliumOptions.SectionName).Bind(options);
             options.PersistPendingEvents = false; // a test run must not leave or replay events in the service's folder
-            Credentials? account = options.Filters.FirstOrDefault(static f => f.Name == "users")?.Account;
+            Credentials? account = options.WriterAccount;
             Assert.True(account is { Dn: not null, Password: not null } && !DN.Comparer.Equals(account.Dn, options.Credentials?.Dn),
-                "Needs a filter \"users\" in Beryllium:Filters whose Account has a User other than Beryllium:Credentials and a Password.");
+                "Needs Beryllium:WriterAccount with a User other than Beryllium:Credentials and a Password.");
             output?.WriteLine($"Changes made as {options.Credentials?.Dn}, written back as {account!.Dn}, under {root}");
 
             MonitoredSearch filter = new()
@@ -65,7 +65,6 @@ namespace Beryllium.Tests.Integration
                 Filter = "(objectClass=inetOrgPerson)",
                 Attributes = [GroupMembershipResponder.Attribute],
                 Url = "https://receiver.test/users",
-                Account = account,
             };
             options.Filters = [filter];
 

@@ -82,8 +82,7 @@ public sealed class Startup(IConfiguration configuration, IHostEnvironment envir
             .Validate(o => o.Filters.All(s => s.Name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0),
                 "Names in Beryllium:Filters must not contain characters a file name cannot hold (\\ / : * ? \" < > |); they name the pending-events folders.")
             .ValidateOnStart();
-        services.AddSingleton<IValidateOptions<BerylliumOptions>, SettingsValidator>(); // monitor password, filter Account and Url
-        services.AddSingleton<IValidateOptions<BerylliumOptions>>(new AccountFormValidator(Configuration)); // Account as a DN string
+        services.AddSingleton<IValidateOptions<BerylliumOptions>, SettingsValidator>(); // monitor password, writer account and Url
 
         // RestHandler sets its own timeout per attempt; the client's per-request log lines would repeat every event.
         services.TryAddSingleton(TimeProvider.System);

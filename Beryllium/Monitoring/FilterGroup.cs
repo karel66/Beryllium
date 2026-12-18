@@ -54,9 +54,6 @@ internal sealed class FilterGroup : IQueueGauge
     /// <summary>Base DN, scope, change type and attribute checks (the same for every lane).</summary>
     public bool Accepts(ClassifiedEvent change) => _lanes[0].Accepts(change);
 
-    /// <summary>True when the change was made by the filter's own account (loopback prevention).</summary>
-    public bool IsOwnChange(string? perpetrator) => _lanes[0].IsOwnChange(perpetrator);
-
     /// <summary>Delivers a change without a filter check (it is taken as matching): saves and queues it on its entry's lane.</summary>
     public void Post(EdirEvent e, ClassifiedEvent change) => Deliver(PendingEvent.From(e, change, DateTimeOffset.UtcNow));
 

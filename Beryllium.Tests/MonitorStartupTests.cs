@@ -189,6 +189,57 @@ public sealed class MonitorStartupTests : IDisposable
         await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
     }
 
+    [Fact]
+    public async Task Changes_by_the_writer_account_reach_no_filter()
+    {
+        var options = new BerylliumOptions
+        {
+            Host = "localhost",
+            PersistPendingEvents = false,
+            ReconnectDelaySeconds = 60,
+            WriterAccount = new Credentials { User = "cn=writer,o=x" },
+            Filters = [new() { Name = "users", BaseDn = "ou=users,o=x" }, new() { Name = "people", BaseDn = "o=x" }],
+        };
+        var handled = new List<(string Filter, string Dn)>();
+        var bothDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new DelegateHandler((change, _) =>
+        {
+            lock (handled)
+            {
+                handled.Add((change.SearchName, change.Dn));
+                if (handled.Count == 2)
+                {
+                    bothDone.TrySetResult();
+                }
+            }
+            return Task.CompletedTask;
+        });
+
+        using var stop = new CancellationTokenSource();
+        var monitor = new EventMonitor(options,
+            new LdapConnectionFactory(MsOptions.Create(options), NullLogger<LdapConnectionFactory>.Instance),
+            new Factory(_ => handler), NullLogger<EventMonitor>.Instance)
+        {
+            ConnectReader = _ => Task.FromResult<LdapConnection?>(null),
+            StartStream = (writer, _) =>
+            {
+                // One worker per filter: had the writer's change been queued, it would be handled before the admin's.
+                writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData,
+                    Perpetrator: "CN=Writer, O=x", Entry: "cn=written,ou=users,o=x"));
+                writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData,
+                    Perpetrator: "cn=admin,o=x", Entry: "cn=made,ou=users,o=x"));
+                return Task.FromResult<IAsyncDisposable>(new NoopStream());
+            },
+        };
+
+        var run = monitor.RunAsync(stop.Token);
+        await bothDone.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        await stop.CancelAsync();
+        await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.Equal([("people", "cn=made,ou=users,o=x"), ("users", "cn=made,ou=users,o=x")], handled.Order());
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(3)]

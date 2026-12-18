@@ -41,6 +41,7 @@ public sealed class EventMonitor
     private readonly BerylliumMetrics? _metrics;
     private readonly HashSet<string> _ignored;
     private readonly HashSet<string> _passwordAttributes;
+    private readonly string? _writer; // normalized WriterAccount DN, or null
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private DateTimeOffset? _gapStart;
     private readonly List<FilterWorker> _stuck = [];
@@ -74,6 +75,7 @@ public sealed class EventMonitor
         _metrics = metrics;
         _ignored = new HashSet<string>(options.IgnoredAttributes, StringComparer.OrdinalIgnoreCase);
         _passwordAttributes = new HashSet<string>(options.EffectivePasswordAttributes, StringComparer.OrdinalIgnoreCase);
+        _writer = options.WriterDn is { } writer ? DN.Normalize(writer) : null;
         StartStream = async (writer, ct) =>
         {
             var stream = new EdirEventStream(_options, _connectionFactory, _logger);
@@ -179,7 +181,7 @@ public sealed class EventMonitor
 
     /// <summary>
     /// The pending-events database, or null when events are not persisted. Warns about events of filters no longer
-    /// configured, and about event files left by earlier versions (one folder per filter), which are not handled.
+    /// configured, which are not handled.
     /// </summary>
     private SpoolStore? OpenStore()
     {
@@ -211,15 +213,6 @@ public sealed class EventMonitor
             if (poison > 0)
             {
                 _logger.LogWarning("[{Filter}] {Count} events are set aside in the poison_events table of {Path}", filter, poison, store.DatabasePath);
-            }
-        }
-        foreach (var folder in Directory.EnumerateDirectories(root))
-        {
-            int left = Directory.EnumerateFiles(folder, "*.json").Count();
-            if (left > 0)
-            {
-                _logger.LogWarning("{Folder} holds {Count} event files saved by an earlier version of Beryllium; they are not handled",
-                    folder, left);
             }
         }
         return store;
@@ -520,6 +513,14 @@ public sealed class EventMonitor
         _stuck.Clear();
     }
 
+    /// <summary>
+    /// True when the change was made by the writer account (<paramref name="writer"/>, normalized), so it is reported to
+    /// no filter: no receiver reacts to a write-back, its own or another's (loopback prevention). DNs are compared
+    /// case-insensitively, ignoring spaces around ',', '=' and '+'.
+    /// </summary>
+    internal static bool IsWriterChange(string? writer, string? perpetrator) =>
+        writer is not null && !string.IsNullOrEmpty(perpetrator) && DN.Normalize(perpetrator) == writer;
+
     /// <summary>Runs on the event reader: map the event once, hand it to every filter it concerns.</summary>
     private void Dispatch(EdirEvent e, List<FilterGroup> groups, CheckStage checks)
     {
@@ -539,6 +540,12 @@ public sealed class EventMonitor
             return;
         }
 
+        if (IsWriterChange(_writer, e.Perpetrator))
+        {
+            _logger.LogDebug("{Type} on {Dn} skipped: made by the writer account", e.TypeName, change.Dn);
+            return;
+        }
+
         foreach (var group in groups)
         {
             if (!group.Accepts(change))
@@ -546,11 +553,6 @@ public sealed class EventMonitor
                 continue;
             }
 
-            if (group.IsOwnChange(e.Perpetrator))
-            {
-                _logger.LogDebug("[{Filter}] {Type} on {Dn} skipped: made by the filter's own service account", group.Name, e.TypeName, change.Dn);
-                continue;
-            }
             checks.Post(group, PendingEvent.From(e, change, DateTimeOffset.UtcNow));
         }
     }

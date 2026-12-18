@@ -1,0 +1,114 @@
+using Beryllium.Options;
+
+using Microsoft.Extensions.Configuration;
+
+namespace Beryllium.Tests
+{
+    public class WriterAccountTests
+    {
+        private const string Seed = RequestSignerTests.TestSeed;
+
+        private static MonitoredSearch Filter(string name) => new()
+        {
+            Name = name,
+            BaseDn = "o=org",
+            Url = "https://idm.example/" + name,
+        };
+
+        private static string Protected(string password) => ProtectedPassword.Protect(password, [TestCertificates.Default]);
+
+        private static BerylliumOptions Options(string? user, string? password = null) => new()
+        {
+            WriterAccount = user is null && password is null ? null : new Credentials { User = user, Password = password },
+            Filters = [Filter("users")],
+            Rest = { Seed = Seed },
+        };
+
+        private static List<string> Problems(BerylliumOptions options) =>
+            new SettingsValidator().Validate(null, options).Failures?.ToList() ?? [];
+
+        private static IConfiguration Configuration(Dictionary<string, string?> values) =>
+            new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+
+        [Fact]
+        public void Without_a_writer_account_nothing_is_written_or_skipped()
+        {
+            BerylliumOptions options = Options(user: null);
+
+            Assert.Empty(Problems(options));
+            Assert.Null(options.WriterDn);
+            Assert.False(options.CanWriteBack);
+        }
+
+        [Fact]
+        public void A_writer_account_without_a_password_is_for_loopback_only()
+        {
+            BerylliumOptions options = Options(" cn=a1,o=sys ");
+
+            Assert.Empty(Problems(options));
+            Assert.Equal("cn=a1,o=sys", options.WriterDn);
+            Assert.False(options.CanWriteBack);
+        }
+
+        [Fact]
+        public void A_writer_account_with_a_password_can_write_back()
+        {
+            BerylliumOptions options = Options("cn=a1,o=sys", Protected("pw"));
+
+            Assert.Empty(Problems(options));
+            Assert.True(options.CanWriteBack);
+        }
+
+        [Fact]
+        public void A_writer_account_that_is_not_a_DN_has_no_user_or_does_not_decrypt_is_rejected()
+        {
+            Assert.Contains(Problems(Options("a1.sys")),
+                static p => p.StartsWith("Beryllium:WriterAccount (writer account): User \"a1.sys\" is not an LDAP DN", StringComparison.Ordinal));
+            Assert.Contains(Problems(Options(null, Protected("pw"))),
+                static p => p.StartsWith("Beryllium:WriterAccount (writer account) has a Password but no User", StringComparison.Ordinal));
+            Assert.Contains(Problems(Options("cn=a1,o=sys", "plain")),
+                static p => p.Contains("Password cannot be decrypted", StringComparison.Ordinal));
+        }
+
+        [Theory]
+        [InlineData(0, 60, 300, 30, 300, "MaxConnections 0")]
+        [InlineData(65, 60, 300, 30, 300, "MaxConnections 65")]
+        [InlineData(8, -1, 300, 30, 300, "ValidateAfterSeconds -1")]
+        [InlineData(8, 60, 0, 30, 300, "IdleTimeoutSeconds 0")]
+        [InlineData(8, 60, 300, 0, 300, "OperationTimeoutSeconds 0")]
+        [InlineData(8, 60, 300, 3601, 300, "OperationTimeoutSeconds 3601")]
+        [InlineData(8, 60, 300, 30, -1, "BindPauseSeconds -1")]
+        public void Pool_settings_out_of_range_are_rejected(int maxConnections, int validateAfter, int idleTimeout, int operationTimeout,
+            int bindPause, string problem)
+        {
+            BerylliumOptions options = Options("cn=a1,o=sys");
+            options.Pool.MaxConnections = maxConnections;
+            options.Pool.ValidateAfterSeconds = validateAfter;
+            options.Pool.IdleTimeoutSeconds = idleTimeout;
+            options.Pool.OperationTimeoutSeconds = operationTimeout;
+            options.Pool.BindPauseSeconds = bindPause;
+
+            string failure = Assert.Single(Problems(options));
+            Assert.StartsWith("Beryllium:Pool: " + problem, failure);
+        }
+
+        [Fact]
+        public void The_writer_account_binds_from_configuration()
+        {
+            IConfiguration configuration = Configuration(new()
+            {
+                ["Beryllium:WriterAccount:User"] = "cn=a1,o=sys",
+                ["Beryllium:WriterAccount:Password"] = "cms:x",
+                ["Beryllium:Filters:0:Name"] = "users",
+                ["Beryllium:Pool:IdleTimeoutSeconds"] = "120",
+            });
+            BerylliumOptions options = new();
+            configuration.GetSection(BerylliumOptions.SectionName).Bind(options);
+
+            Assert.Equal("cn=a1,o=sys", options.WriterDn);
+            Assert.True(options.CanWriteBack);
+            Assert.Equal(120, options.Pool.IdleTimeoutSeconds);
+            Assert.Equal(8, options.Pool.MaxConnections);
+        }
+    }
+}

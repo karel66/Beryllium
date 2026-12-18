@@ -18,10 +18,10 @@ namespace Beryllium.Tests.Integration;
 /// IntegrationTest:TempParentDn (default o=org) holding one organizationalRole. Nothing outside that container is
 /// touched, and the container is deleted afterwards.
 ///
-/// Two filters watch the container: "own" has the monitor's account (Beryllium:Credentials:User) as its Account, "other"
-/// the first filter Account in Beryllium:Filters that differs from it (e.g. a1). The monitor's account changes the
-/// entry's description; the change must reach only "other". Beryllium never binds as a filter Account, so no other
-/// password is needed.
+/// Two filters, "users" and "people", watch the container. The monitor's account (Beryllium:Credentials) changes the
+/// entry's description, and the change must reach both; then Beryllium:WriterAccount, which must differ from it and have
+/// a Password, changes it, and that change must reach neither. Each filter's one worker handles its events in order,
+/// so a third change by the monitor's account, seen by both, shows the writer's change was skipped and not just late.
 ///
 /// Runs only when both IntegrationTest:Enabled and IntegrationTest:CreateObjects are true.
 /// </summary>
@@ -32,7 +32,7 @@ public sealed class LoopbackIntegrationTests
     private static readonly TimeSpan EventTimeout = TimeSpan.FromSeconds(15);
 
     [Fact]
-    public async Task Changes_made_by_a_filters_own_account_are_not_reported_to_it()
+    public async Task Changes_made_by_the_writer_account_are_reported_to_no_filter()
     {
         var config = new ConfigurationBuilder()
             .SetBasePath(AppContext.BaseDirectory)
@@ -58,25 +58,23 @@ public sealed class LoopbackIntegrationTests
         options.PersistPendingEvents = false; // a test run must not leave or replay events in the service's folder
 
         string? monitorAccount = options.Credentials?.Dn;
-        string? otherAccount = options.Filters
-            .Select(f => f.ServiceAccountDn)
-            .FirstOrDefault(dn => dn is not null && monitorAccount is not null && !DN.Comparer.Equals(dn, monitorAccount));
-        Assert.True(monitorAccount is not null && otherAccount is not null,
-            "Needs Beryllium:Credentials:User (the monitor's account) and a filter in Beryllium:Filters with a different Account.");
+        Credentials? writerAccount = options.WriterAccount;
+        Assert.True(monitorAccount is not null && writerAccount is { Dn: not null, Password: not null }
+            && !DN.Comparer.Equals(writerAccount.Dn, monitorAccount),
+            "Needs Beryllium:Credentials:User (the monitor's account) and Beryllium:WriterAccount with another User and a Password.");
 
-        var own = Filter("own", root, monitorAccount);
-        var other = Filter("other", root, otherAccount);
-        options.Filters = [own, other];
-        output?.WriteLine($"own = {own.ServiceAccountDn}, other = {other.ServiceAccountDn}");
+        options.Filters = [Filter("users", root), Filter("people", root)];
+        output?.WriteLine($"monitor = {monitorAccount}, writer = {options.WriterDn}");
 
-        var ownHandler = new CapturingHandler();
-        var otherHandler = new CapturingHandler();
+        var usersHandler = new CapturingHandler();
+        var peopleHandler = new CapturingHandler();
         var factory = new LdapConnectionFactory(MsOptions.Create(options), NullLogger<LdapConnectionFactory>.Instance);
         var monitor = new EventMonitor(options, factory,
-            new PerFilterHandlerFactory(new() { ["own"] = ownHandler, ["other"] = otherHandler }),
+            new PerFilterHandlerFactory(new() { ["users"] = usersHandler, ["people"] = peopleHandler }),
             NullLogger<EventMonitor>.Instance);
 
         using var admin = await factory.CreateBoundConnectionAsync(ct);
+        using var writer = await factory.CreateBoundConnectionAsync(writerAccount, ct);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Task? run = null;
         try
@@ -96,17 +94,28 @@ public sealed class LoopbackIntegrationTests
             run = monitor.RunAsync(stop.Token);
             await monitor.Ready.WaitAsync(ReadyTimeout, ct);
 
-            // Written by the monitor's account: reported to "other" only.
+            // By the monitor's account: reported to both filters.
             await SetDescriptionAsync(admin, item, "by-monitor", ct);
-            var seen = await otherHandler.WaitForAsync(e => Sets(e, item, "by-monitor"), EventTimeout, ct);
-            output?.WriteLine($"other: {CapturingHandler.Describe(seen)} by {seen.Perpetrator}");
-            Assert.Equal(monitorAccount, seen.Perpetrator, DN.Comparer);
+            foreach (CapturingHandler handler in new[] { usersHandler, peopleHandler })
+            {
+                var seen = await handler.WaitForAsync(e => Sets(e, item, "by-monitor"), EventTimeout, ct);
+                Assert.Equal(monitorAccount, seen.Perpetrator, DN.Comparer);
+            }
 
-            // Skipping happens on the reader before dispatch; a short wait covers anything still being handled.
-            await Task.Delay(TimeSpan.FromSeconds(2), ct);
-            output?.WriteLine($"own received {ownHandler.Received.Count} change(s), other {otherHandler.Received.Count}");
-            Assert.DoesNotContain(ownHandler.Received, e => DN.Comparer.Equals(e.Perpetrator ?? "", monitorAccount));
-            Assert.DoesNotContain(ownHandler.Received, e => Sets(e, item, "by-monitor"));
+            // By the writer account: reported to neither. The change after it, by the monitor's account again, is
+            // handled after it would have been, so once both filters have that one, the writer's was skipped.
+            await SetDescriptionAsync(writer, item, "by-writer", ct);
+            await SetDescriptionAsync(admin, item, "after-writer", ct);
+            foreach (CapturingHandler handler in new[] { usersHandler, peopleHandler })
+            {
+                await handler.WaitForAsync(e => Sets(e, item, "after-writer"), EventTimeout, ct);
+            }
+            output?.WriteLine($"users received {usersHandler.Received.Count} change(s), people {peopleHandler.Received.Count}");
+            foreach (CapturingHandler handler in new[] { usersHandler, peopleHandler })
+            {
+                Assert.DoesNotContain(handler.Received, e => Sets(e, item, "by-writer"));
+                Assert.DoesNotContain(handler.Received, e => DN.Comparer.Equals(e.Perpetrator ?? "", writerAccount.Dn!));
+            }
         }
         finally
         {
@@ -120,12 +129,11 @@ public sealed class LoopbackIntegrationTests
         }
     }
 
-    private static MonitoredSearch Filter(string name, string root, string account) => new()
+    private static MonitoredSearch Filter(string name, string root) => new()
     {
         Name = name,
         BaseDn = root,
         Scope = SearchScope.Subtree,
-        Account = new Credentials { User = account },
     };
 
     private static Task SetDescriptionAsync(LdapConnection connection, string dn, string value, CancellationToken ct) =>

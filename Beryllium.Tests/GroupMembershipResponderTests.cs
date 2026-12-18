@@ -30,7 +30,7 @@ namespace Beryllium.Tests
         }
 
         private static RestEventPayload Payload(DirectoryChangeType type, params AttributeChange[] changes) =>
-            new("users", "cn=a1,o=sys", Guid.NewGuid(), type, "AddValue", Jane, null, changes, "cn=admin,o=sys", "inetOrgPerson",
+            new("users", Guid.NewGuid(), type, "AddValue", Jane, null, changes, "cn=admin,o=sys", "inetOrgPerson",
                 DateTimeOffset.UnixEpoch, false);
 
         private static DirectoryChangeEvent Change(params AttributeChange[] changes) =>
@@ -48,9 +48,8 @@ namespace Beryllium.Tests
                 Name = "users",
                 BaseDn = "ou=users,o=org",
                 Url = "https://idm.example/users",
-                Account = new Credentials { User = "cn=a1,o=sys", Password = "cms:pw" },
             };
-            BerylliumOptions options = new() { Filters = [filter] };
+            BerylliumOptions options = new() { WriterAccount = new Credentials { User = "cn=a1,o=sys", Password = "cms:pw" }, Filters = [filter] };
             this._pool = new LdapConnectionPool(options, this._directory.ConnectAsync, new FakeTimeProvider(), NullLogger.Instance, this._metrics);
             GroupMembershipResponder responder = new(Key, this._clock);
             RestHandler handler = new(filter, responder, new RequestSigner(requestKey ?? Key, this._clock), options,

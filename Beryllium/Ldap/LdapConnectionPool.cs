@@ -33,12 +33,12 @@ namespace Beryllium.Ldap
     }
 
     /// <summary>
-    /// Bound LDAP connections per filter account (<see cref="MonitoredSearch.Account"/> with a password), keyed by the
-    /// account's normalized DN, so write-back does not open, secure and bind a connection for every change. One pool
-    /// serves the whole service (a singleton); filters with the same account share its connections.
+    /// Bound LDAP connections for the one account Beryllium writes as (<see cref="BerylliumOptions.WriterAccount"/>, with
+    /// a password), so write-back does not open, secure and bind a connection for every change. One pool serves the
+    /// whole service (a singleton), and all filters share its connections.
     /// <list type="bullet">
-    /// <item>An account has at most as many connections as its filters have workers, up to
-    /// <see cref="LdapPoolOptions.MaxConnectionsPerAccount"/>; more callers wait for one to be free. Each caller has its
+    /// <item>The pool has at most as many connections as all filters have workers together, up to
+    /// <see cref="LdapPoolOptions.MaxConnections"/>; more callers wait for one to be free. Each caller has its
     /// connection to itself until it returns, so one event's records go over one connection, in order.</item>
     /// <item>Connections are opened when first needed. eDirectory, firewalls and load balancers drop idle connections
     /// without a word, so one idle longer than <see cref="LdapPoolOptions.ValidateAfterSeconds"/> is checked with a
@@ -55,7 +55,7 @@ namespace Beryllium.Ldap
     /// </summary>
     public sealed class LdapConnectionPool : IPoolGauge, IDisposable
     {
-        private readonly Dictionary<string, Account> _accounts = new(StringComparer.Ordinal);
+        private readonly Account? _account;
         private readonly Func<Credentials, CancellationToken, Task<IPooledLdapConnection>> _connect;
         private readonly TimeProvider _time;
         private readonly ILogger _logger;
@@ -89,11 +89,11 @@ namespace Beryllium.Ldap
             this._operationTimeout = TimeSpan.FromSeconds(options.Pool.OperationTimeoutSeconds);
             this._bindPause = TimeSpan.FromSeconds(options.Pool.BindPauseSeconds);
 
-            foreach (IGrouping<string, MonitoredSearch> filters in options.Filters.Where(static f => f.CanWriteBack)
-                .GroupBy(static f => DN.Normalize(f.ServiceAccountDn!), StringComparer.Ordinal))
+            if (options.CanWriteBack)
             {
-                int size = Math.Clamp(filters.Max(static f => f.Workers), 1, options.Pool.MaxConnectionsPerAccount);
-                this._accounts[filters.Key] = new Account(filters.First().ServiceAccountDn!, filters.First().Account!, size);
+                // Every worker of every filter may be writing back at the same time.
+                int size = Math.Clamp(options.Filters.Sum(static f => f.Workers), 1, options.Pool.MaxConnections);
+                this._account = new Account(options.WriterDn!, options.WriterAccount!, size);
             }
 
             TimeSpan period = TimeSpan.FromTicks(Math.Clamp(this._idleTimeout.Ticks / 2, TimeSpan.TicksPerSecond, TimeSpan.TicksPerMinute));
@@ -101,31 +101,32 @@ namespace Beryllium.Ldap
             metrics?.TrackPool(this);
         }
 
-        /// <summary>Whether <paramref name="accountDn"/> is a filter account with a password, so the pool can bind as it.</summary>
-        public bool HasAccount(string accountDn) => this._accounts.ContainsKey(DN.Normalize(accountDn));
+        /// <summary>Whether a writer account with a password is set, so the pool can bind as it.</summary>
+        public bool CanWrite => this._account is not null;
+
+        /// <summary>The DN the pool binds as, or null when <see cref="CanWrite"/> is false.</summary>
+        public string? AccountDn => this._account?.Dn;
 
         /// <summary>The pooled connection behind the one the work is handed (tests).</summary>
         internal static IPooledLdapConnection Unwrap(IPooledLdapConnection connection) =>
             connection is TimedConnection timed ? timed.Inner : connection;
 
-        /// <summary>Most connections the account may have (tests).</summary>
-        internal int SizeOf(string accountDn) => this._accounts[DN.Normalize(accountDn)].Size;
+        /// <summary>Most connections the pool may open (tests); 0 without a writer account.</summary>
+        internal int Size => this._account?.Size ?? 0;
 
         /// <summary>
-        /// Runs <paramref name="work"/> on a connection bound as <paramref name="accountDn"/>, waiting for one to be free.
+        /// Runs <paramref name="work"/> on a connection bound as the writer account, waiting for one to be free.
         /// When it fails with a connection error, the connection is closed and the work runs once more on a new one; a
         /// second connection error, a failed connect or bind, and any other error go to the caller. A connection is kept
         /// after an LDAP error about the operation (no such object, ...), since it still works. Each operation the work
         /// runs is limited to <see cref="LdapPoolOptions.OperationTimeoutSeconds"/>.
         /// </summary>
-        /// <exception cref="InvalidOperationException">The account is not one the pool binds as.</exception>
-        public async Task ExecuteAsync(string accountDn, Func<IPooledLdapConnection, CancellationToken, Task> work, CancellationToken cancellationToken)
+        /// <exception cref="InvalidOperationException">No writer account with a password is set.</exception>
+        public async Task ExecuteAsync(Func<IPooledLdapConnection, CancellationToken, Task> work, CancellationToken cancellationToken)
         {
             ObjectDisposedException.ThrowIf(this._disposed, this);
-            if (!this._accounts.TryGetValue(DN.Normalize(accountDn), out Account? account))
-            {
-                throw new InvalidOperationException($"{accountDn} is not a filter account with a password.");
-            }
+            Account account = this._account
+                ?? throw new InvalidOperationException($"No {BerylliumOptions.SectionName}:WriterAccount with a Password is set.");
 
             this.ThrowIfBindPaused(account);
             await account.Slots.WaitAsync(cancellationToken);
@@ -179,18 +180,17 @@ namespace Beryllium.Ldap
             _ => false,
         };
 
-        /// <summary>Open connections per account, busy and idle (for the metrics).</summary>
+        /// <summary>Open connections, busy and idle, tagged with the account (for the metrics); empty without one.</summary>
         public IReadOnlyList<(string Account, int Busy, int Idle)> Snapshot()
         {
-            List<(string, int, int)> result = [];
-            foreach (Account account in this._accounts.Values)
+            if (this._account is not { } account)
             {
-                lock (account.Gate)
-                {
-                    result.Add((account.Dn, account.Open - account.Idle.Count, account.Idle.Count));
-                }
+                return [];
             }
-            return result;
+            lock (account.Gate)
+            {
+                return [(account.Dn, account.Open - account.Idle.Count, account.Idle.Count)];
+            }
         }
 
         private async Task<IPooledLdapConnection> TakeAsync(Account account, CancellationToken cancellationToken)
@@ -252,7 +252,7 @@ namespace Beryllium.Ldap
                     account.BindRefusedAt = this._time.GetTimestamp();
                 }
                 this._logger.LogError("eDirectory refused the bind as {Account} ({Error}); write-back does not bind as it again for {Pause}. " +
-                    "Check the filter Account's Password and whether the account is locked or expired.", account.Dn, Describe(ex), this._bindPause);
+                    "Check the WriterAccount's Password and whether the account is locked or expired.", account.Dn, Describe(ex), this._bindPause);
                 throw;
             }
             lock (account.Gate)
@@ -317,7 +317,7 @@ namespace Beryllium.Ldap
         /// <summary>Closes connections idle longer than the idle timeout (the oldest are at the start of the list).</summary>
         internal void CloseIdle()
         {
-            foreach (Account account in this._accounts.Values)
+            if (this._account is { } account)
             {
                 List<IPooledLdapConnection> expired = [];
                 lock (account.Gate)
