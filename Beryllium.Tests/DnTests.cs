@@ -1,4 +1,4 @@
-using Beryllium.Monitoring;
+using Beryllium.Ldap;
 using Beryllium.Options;
 
 namespace Beryllium.Tests;

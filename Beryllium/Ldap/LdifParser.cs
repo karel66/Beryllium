@@ -1,7 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
 
-using Beryllium.Monitoring;
 
 namespace Beryllium.Ldap
 {

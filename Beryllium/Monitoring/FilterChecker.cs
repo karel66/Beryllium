@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 
 using Beryllium.API;
+using Beryllium.Diagnostics;
 
 using Novell.Directory.Ldap;
 
@@ -62,7 +63,7 @@ internal sealed class CheckStage
 /// When a session ends or the service stops, those not checked yet are saved to disk unchecked and checked when read
 /// back. A crash loses them.
 /// </summary>
-internal sealed class FilterChecker : IDisposable
+internal sealed class FilterChecker : IQueueGauge, IDisposable
 {
     /// <summary>Events a checker queues before the event reader waits for it.</summary>
     internal const int Capacity = 10_000;

@@ -105,7 +105,8 @@ public sealed class EventMonitor
             store = OpenStore();
             if (store is not null)
             {
-                _metrics?.TrackSpool(store.Directory, _options.Filters.Select(f => f.Name));
+                string directory = store.Directory;
+                _metrics?.TrackSpool(() => SpoolStore.CountsOf(directory, BerylliumMetrics.SpoolBusyTimeout), _options.Filters.Select(f => f.Name));
             }
 
             spools = store is null ? null

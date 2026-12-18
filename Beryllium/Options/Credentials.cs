@@ -42,7 +42,7 @@ public sealed class Credentials
             yield return $"{at} has a Password but no User.";
         }
 
-        if (user && !Monitoring.DN.LooksLikeLdapDn(Dn!))
+        if (user && !Ldap.DN.LooksLikeLdapDn(Dn!))
         {
             yield return $"{at}: User \"{Dn}\" is not an LDAP DN (cn=name,ou=unit,o=org).";
         }

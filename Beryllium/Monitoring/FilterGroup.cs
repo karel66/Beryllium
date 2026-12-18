@@ -1,3 +1,4 @@
+using Beryllium.Diagnostics;
 using Beryllium.Ldap;
 using Beryllium.Options;
 
@@ -11,7 +12,7 @@ namespace Beryllium.Monitoring;
 /// where the entry's later changes go too; changes still queued under the old DN may run alongside it.
 /// With one lane this is exactly one <see cref="FilterWorker"/>.
 /// </summary>
-internal sealed class FilterGroup
+internal sealed class FilterGroup : IQueueGauge
 {
     private const string MatchAllFilter = "(objectClass=*)";
 
@@ -46,6 +47,9 @@ internal sealed class FilterGroup
     public EventSpool? Spool { get; }
 
     public IReadOnlyList<FilterWorker> Lanes => _lanes;
+
+    /// <summary>Events waiting in memory for delivery, in all lanes.</summary>
+    public int Pending => _lanes.Sum(static l => l.Pending);
 
     /// <summary>Base DN, scope, change type and attribute checks (the same for every lane).</summary>
     public bool Accepts(ClassifiedEvent change) => _lanes[0].Accepts(change);

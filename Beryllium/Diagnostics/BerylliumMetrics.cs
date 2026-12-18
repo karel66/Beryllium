@@ -1,8 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 
-using Beryllium.Monitoring;
-
 namespace Beryllium.Diagnostics;
 
 /// <summary>
@@ -29,7 +27,7 @@ namespace Beryllium.Diagnostics;
 /// <item><c>beryllium.delivery.lag</c> (s, per filter): from the moment the service read the event to its delivery,
 /// including any time it spent pending across restarts.</item>
 /// <item><c>beryllium.ldap.pool.connections</c> (per <c>account</c> and <c>state</c>: <c>busy</c>, <c>idle</c>): open
-/// connections of the write-back pool (<see cref="Ldap.LdapConnectionPool"/>).</item>
+/// connections of the write-back pool (<see cref="IPoolGauge"/>).</item>
 /// <item><c>beryllium.ldap.pool.reconnects</c> (per account and <c>reason</c>: <c>connection-error</c>, <c>stale</c>):
 /// pooled connections found broken and replaced.</item>
 /// <item><c>beryllium.writeback.records</c> (per filter, <c>change_type</c> and outcome: <c>applied</c>, <c>failed</c>):
@@ -67,7 +65,7 @@ public sealed class BerylliumMetrics : IDisposable
     private readonly Counter<long> _poolReconnects;
     private readonly Counter<long> _writeBackRecords;
     private readonly Counter<long> _writeBackRefused;
-    private volatile Ldap.LdapConnectionPool? _pool;
+    private volatile IPoolGauge? _pool;
 
     private volatile Session? _session;
     private volatile SpoolSource? _spool;
@@ -129,17 +127,17 @@ public sealed class BerylliumMetrics : IDisposable
     internal Meter Meter => _meter;
 
     /// <summary>A session's stages: its checkers and filters, while they run.</summary>
-    private sealed class Session(IReadOnlyList<FilterChecker> checkers, IReadOnlyList<FilterGroup> groups)
+    private sealed class Session(IReadOnlyList<IQueueGauge> checkers, IReadOnlyList<IQueueGauge> filters)
     {
-        public IReadOnlyList<FilterChecker> Checkers { get; } = checkers;
-        public IReadOnlyList<FilterGroup> Groups { get; } = groups;
+        public IReadOnlyList<IQueueGauge> Checkers { get; } = checkers;
+        public IReadOnlyList<IQueueGauge> Filters { get; } = filters;
         public volatile bool Connected = true;
     }
 
     /// <summary>The pending-events database and the filters to report (0 when they have no rows).</summary>
-    private sealed class SpoolSource(string directory, IReadOnlyList<string> filters)
+    private sealed class SpoolSource(Func<Dictionary<string, (int Pending, int Poison)>?> readCounts, IReadOnlyList<string> filters)
     {
-        public string Directory { get; } = directory;
+        public Func<Dictionary<string, (int Pending, int Poison)>?> ReadCounts { get; } = readCounts;
         public IReadOnlyList<string> Filters { get; } = filters;
         public readonly Lock Gate = new();
         public long ReadAt;
@@ -149,11 +147,11 @@ public sealed class BerylliumMetrics : IDisposable
 
     // ---- Event stream ----
 
-    /// <summary>A stream is open and its checkers and workers run.</summary>
-    internal void SessionStarted(IReadOnlyList<FilterChecker> checkers, IReadOnlyList<FilterGroup> groups)
+    /// <summary>A stream is open and its checkers and filters' workers run.</summary>
+    internal void SessionStarted(IReadOnlyList<IQueueGauge> checkers, IReadOnlyList<IQueueGauge> filters)
     {
         Volatile.Write(ref _lastActivity, Stopwatch.GetTimestamp());
-        _session = new Session(checkers, groups);
+        _session = new Session(checkers, filters);
         _sessions.Add(1);
     }
 
@@ -210,13 +208,18 @@ public sealed class BerylliumMetrics : IDisposable
             return [];
         }
 
-        return session.Groups.Select(g => new Measurement<int>(g.Lanes.Sum(l => l.Pending), Filter(g.Name))).ToList();
+        return session.Filters.Select(f => new Measurement<int>(f.Pending, Filter(f.Name))).ToList();
     }
 
     // ---- Pending-events database ----
 
-    /// <summary>Reports the counts of pending.db in <paramref name="directory"/> for these filters (and any other it holds).</summary>
-    internal void TrackSpool(string directory, IEnumerable<string> filters) => _spool = new SpoolSource(directory, [.. filters]);
+    /// <summary>
+    /// Reports the counts of pending.db for these filters (and any other it holds). <paramref name="readCounts"/> reads
+    /// them (null: no database yet), waiting at most <see cref="SpoolBusyTimeout"/> for a busy database; it is called at
+    /// most every <see cref="SpoolCacheTime"/>.
+    /// </summary>
+    internal void TrackSpool(Func<Dictionary<string, (int Pending, int Poison)>?> readCounts, IEnumerable<string> filters) =>
+        _spool = new SpoolSource(readCounts, [.. filters]);
 
     internal void UntrackSpool() => _spool = null;
 
@@ -235,7 +238,7 @@ public sealed class BerylliumMetrics : IDisposable
             {
                 try
                 {
-                    spool.Counts = SpoolStore.CountsOf(spool.Directory, SpoolBusyTimeout) ?? [];
+                    spool.Counts = spool.ReadCounts() ?? [];
                 }
                 catch (Exception)
                 {
@@ -284,7 +287,7 @@ public sealed class BerylliumMetrics : IDisposable
     // ---- Write-back ----
 
     /// <summary>Reports the connections of <paramref name="pool"/>.</summary>
-    internal void TrackPool(Ldap.LdapConnectionPool pool) => _pool = pool;
+    internal void TrackPool(IPoolGauge pool) => _pool = pool;
 
     private IEnumerable<Measurement<int>> ObservePool()
     {

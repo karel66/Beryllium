@@ -6,11 +6,11 @@ Beryllium is a .NET 10 Windows service. It watches NetIQ/OpenText eDirectory thr
 
 - `Beryllium/`: the service (`Microsoft.NET.Sdk.Worker`, `net10.0-windows`)
   - `Program.cs`: entry point, plus the `--protect` (encrypt a password or seed) and `--pending` (list spooled events) commands. `Startup.cs`: settings, logging, DI.
-  - `Ldap/`: connections and TLS (`LdapConnectionFactory`), the write-back connection pool (`LdapConnectionPool`), the LDIF parser (`LdifParser`), the Monitor Events stream (`EdirEventStream`), the BER decoder (`Ber`, `EdirEvents`)
-  - `Monitoring/`: `EventMonitor` (session and reconnect), `FilterGroup`/`EventClassifier` (scope matching), `FilterChecker` (LDAP filter check threads), `FilterWorker` (delivery workers), `EventSpool` (SQLite `pending.db`), `DN` helpers. The change types themselves are in `Beryllium.API`.
+  - `Ldap/`: connections and TLS (`LdapConnectionFactory`), the write-back connection pool (`LdapConnectionPool`), the LDIF parser (`LdifParser`), the Monitor Events stream (`EdirEventStream`), the BER decoder (`Ber`, `EdirEvents`), the `DN` helpers. It does not depend on `Monitoring/`.
+  - `Monitoring/`: `EventMonitor` (session and reconnect), `FilterGroup`/`EventClassifier` (scope matching), `FilterChecker` (LDAP filter check threads), `FilterWorker` (delivery workers), `EventSpool` (SQLite `pending.db`). The change types themselves are in `Beryllium.API`.
   - `Handlers/`: `RestHandler` (POST, retries; the body is `Beryllium.API.RestEventPayload`), `ReceiverGate` (one retry gate per filter), `WriteBack` (applies the LDIF records a receiver answers with), `FilterHandlerFactory`
   - `Http/`: `RequestSigner` (reads the seed setting, which may be `cms:` encrypted, and signs with `Beryllium.API.BerylliumSignature`)
-  - `Options/`, `Diagnostics/` (metrics, telemetry error log), `Logging/` (Serilog rolling files)
+  - `Options/`, `Diagnostics/` (metrics, telemetry error log; the pipeline and the pool report to the metrics through `IQueueGauge`/`IPoolGauge`, so `Diagnostics/` depends on no other folder), `Logging/` (Serilog rolling files)
 - `Beryllium.API/`: class library (`net10.0`, no Windows dependency) with the public types a change is reported as: `DirectoryChangeEvent` (with `DirectoryChangeType`, `AttributeChange`, `AttributeChangeKind`) and `RestEventPayload`, the JSON body posted to receivers, plus `BerylliumSignature` (the HMAC-SHA256 request signature: sign, verify, key from the seed) and `Base32`, so a receiver checks requests with the code that signs them. Namespace `Beryllium.API`. Changing these types changes what receivers get. Keep the project free of service dependencies so that receivers can reference it.
 - `Beryllium.Tests/`: xUnit v3 on Microsoft.Testing.Platform (set in `global.json`). `Integration/` holds the live-directory tests.
 - `config/appsettings.json`: template for the server settings file. `dotnet run` picks it up too.

@@ -3,7 +3,6 @@ using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 
 using Beryllium.Diagnostics;
-using Beryllium.Monitoring;
 using Beryllium.Options;
 
 using Microsoft.Extensions.Options;
@@ -54,7 +53,7 @@ namespace Beryllium.Ldap
     /// password does not turn into a stream of failed binds that locks the account.</item>
     /// </list>
     /// </summary>
-    public sealed class LdapConnectionPool : IDisposable
+    public sealed class LdapConnectionPool : IPoolGauge, IDisposable
     {
         private readonly Dictionary<string, Account> _accounts = new(StringComparer.Ordinal);
         private readonly Func<Credentials, CancellationToken, Task<IPooledLdapConnection>> _connect;
@@ -181,7 +180,7 @@ namespace Beryllium.Ldap
         };
 
         /// <summary>Open connections per account, busy and idle (for the metrics).</summary>
-        internal IReadOnlyList<(string Account, int Busy, int Idle)> Snapshot()
+        public IReadOnlyList<(string Account, int Busy, int Idle)> Snapshot()
         {
             List<(string, int, int)> result = [];
             foreach (Account account in this._accounts.Values)

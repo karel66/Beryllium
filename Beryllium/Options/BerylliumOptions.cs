@@ -293,7 +293,7 @@ public sealed class SettingsValidator : Microsoft.Extensions.Options.IValidateOp
         var groups = filters
             .Select((filter, index) => (filter, index))
             .Where(f => f.filter.CanWriteBack && ProtectedPassword.Problem(f.filter.Account!.Password!) is null)
-            .GroupBy(f => Monitoring.DN.Normalize(f.filter.ServiceAccountDn!), StringComparer.Ordinal);
+            .GroupBy(f => DN.Normalize(f.filter.ServiceAccountDn!), StringComparer.Ordinal);
         foreach (var group in groups)
         {
             var first = group.First();

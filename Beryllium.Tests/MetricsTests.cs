@@ -19,6 +19,10 @@ public sealed class MetricsTests : IDisposable
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "beryllium-metrics-" + Guid.NewGuid().ToString("N"));
     private readonly FakeTimeProvider _time = new();
     private readonly BerylliumMetrics _metrics;
+
+    /// <summary>Reports pending.db in <paramref name="directory"/>, read as the service reads it.</summary>
+    private void TrackSpool(string directory, string[] filters) =>
+        _metrics.TrackSpool(() => SpoolStore.CountsOf(directory, BerylliumMetrics.SpoolBusyTimeout), filters);
     private readonly MetricCapture _capture;
 
     public MetricsTests()
@@ -55,7 +59,7 @@ public sealed class MetricsTests : IDisposable
             store.For("old").Add(Mail("cn=d,ou=users,o=x", "4"));
             store.Flush();
 
-            _metrics.TrackSpool(_dir, ["users", "groups"]);
+            TrackSpool(_dir, ["users", "groups"]);
 
             Assert.Equal(2, _capture.Value("beryllium.spool.pending", "filter", "users"));
             Assert.Equal(0, _capture.Value("beryllium.spool.pending", "filter", "groups"));
@@ -74,7 +78,7 @@ public sealed class MetricsTests : IDisposable
         using var store = new SpoolStore(_dir, NullLogger.Instance);
         var users = store.For("users");
         users.Add(Mail("cn=a,ou=users,o=x", "1"));
-        _metrics.TrackSpool(_dir, ["users"]);
+        TrackSpool(_dir, ["users"]);
         Assert.Equal(1, _capture.Value("beryllium.spool.pending", "filter", "users"));
 
         users.Add(Mail("cn=b,ou=users,o=x", "2"));
@@ -91,7 +95,7 @@ public sealed class MetricsTests : IDisposable
         Directory.CreateDirectory(_dir);
         string path = Path.Combine(_dir, SpoolStore.DatabaseName);
         File.WriteAllText(path, "this is not a SQLite database, just text long enough to have a header of 100 bytes and more........");
-        _metrics.TrackSpool(_dir, ["users"]);
+        TrackSpool(_dir, ["users"]);
 
         Assert.Empty(_capture.Observe("beryllium.spool.pending"));
         Assert.Empty(_capture.Observe("beryllium.spool.poison"));
@@ -110,7 +114,7 @@ public sealed class MetricsTests : IDisposable
     [Fact]
     public void Without_a_database_the_spool_counts_are_zero()
     {
-        _metrics.TrackSpool(_dir, ["users"]);
+        TrackSpool(_dir, ["users"]);
 
         Assert.Equal(0, _capture.Value("beryllium.spool.pending", "filter", "users"));
     }

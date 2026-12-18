@@ -3,7 +3,7 @@ using System.Text;
 
 using Beryllium.Options;
 
-namespace Beryllium.Monitoring;
+namespace Beryllium.Ldap;
 
 /// <summary>DN helpers: normalization for comparison, parent lookup and scope checks.</summary>
 public static class DN
