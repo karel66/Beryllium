@@ -208,6 +208,30 @@ public sealed class CheckStageTests : IDisposable
         checker.Dispose();
     }
 
+    [Fact]
+    public void Events_left_unchecked_are_saved_together_in_order()
+    {
+        using var spool = new EventSpool(_dir, NullLogger.Instance);
+        using var pipeline = new Pipeline(new GatedHandler(), new FakeDirectory(), spool);
+        var group = pipeline.Group;
+        var stored = group.SaveUnchecked(Mail("cn=nicole,ou=users,o=x", "stored"));
+        var left = Enumerable.Range(1, 3000).Select(i => Mail($"cn=u{i},ou=users,o=x", i.ToString())).Prepend(stored).ToList();
+
+        Assert.Equal(3001, group.SaveUnchecked(left));
+
+        var saved = spool.Load();
+        Assert.Equal(left.Select(e => e.Change.Attribute!.AddedValues[0]), saved.Select(e => e.Change.Attribute!.AddedValues[0]));
+        Assert.All(saved, e => Assert.False(e.Checked));
+    }
+
+    [Fact]
+    public void Events_left_unchecked_without_a_spool_are_not_saved()
+    {
+        using var pipeline = new Pipeline(new GatedHandler(), new FakeDirectory(), null);
+
+        Assert.Equal(0, pipeline.Group.SaveUnchecked([Mail("cn=nicole,ou=users,o=x", "1")]));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(33)]

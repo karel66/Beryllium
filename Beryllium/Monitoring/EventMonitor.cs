@@ -476,7 +476,7 @@ public sealed class EventMonitor
                     group.Key.Name, group.Count());
                 continue;
             }
-            int saved = group.Count(i => group.Key.SaveUnchecked(i.Event).Sequence > 0);
+            int saved = group.Key.SaveUnchecked([.. group.Select(i => i.Event)]);
             _logger.LogInformation("[{Filter}] {Count} events not checked yet are kept for the next session", group.Key.Name, saved);
         }
     }
