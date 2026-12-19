@@ -79,7 +79,7 @@ public sealed class Startup(IConfiguration configuration, IHostEnvironment envir
             .Validate(o => o.Filters.Select(s => s.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() == o.Filters.Count,
                 "Names in Beryllium:Filters must be unique.")
             .Validate(o => o.Filters.All(s => s.Name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0),
-                "Names in Beryllium:Filters must not contain characters a file name cannot hold (\\ / : * ? \" < > |); they name the pending-events folders.")
+                "Names in Beryllium:Filters must not contain characters a file name cannot hold (\\ / : * ? \" < > |); they appear in logs, metrics and the --pending listing.")
             .ValidateOnStart();
         // One loader for the validation and the filters, so the handler classes checked at startup are the ones used.
         services.AddSingleton(_ => new HandlerAssemblyLoader(baseDirectory)); // Handlers:Path is relative to the service's folder

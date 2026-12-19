@@ -117,7 +117,7 @@ public sealed class BerylliumOptions
     public bool PersistPendingEvents { get; set; } = true;
 
     /// <summary>
-    /// Folder for those events, one subfolder per filter. Empty = %ProgramData%\Beryllium\PendingEvents;
+    /// Folder of pending.db, which holds the events of all filters. Empty = %ProgramData%\Beryllium\PendingEvents;
     /// a relative path is taken from the program folder.
     /// </summary>
     public string PendingEventsDirectory { get; set; } = "";
@@ -175,7 +175,7 @@ public enum ChangeTypes
 public sealed class MonitoredSearch
 {
     /// <summary>
-    /// Unique name, used in logs and sent with each change. It also names the filter's pending-events folder, so events
+    /// Unique name, used in logs and sent with each change. It also keys the filter's events in pending.db, so events
     /// still queued under an old name are not handled after a rename.
     /// </summary>
     public string Name { get; set; } = "";
