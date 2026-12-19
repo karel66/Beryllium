@@ -49,7 +49,7 @@ namespace Beryllium.Handlers
             Func<TimeSpan, CancellationToken, Task> delay, CancellationToken cancellationToken)
         {
             int next = 0, started = -1, failed = 0;
-            TimeSpan backoff = TimeSpan.FromSeconds(1);
+            TimeSpan backoff = Backoff.First;
             for (int attempt = 1; ; attempt++)
             {
                 try
@@ -88,8 +88,8 @@ namespace Beryllium.Handlers
                 }
                 catch (Exception ex) when (IsTransient(ex) && !cancellationToken.IsCancellationRequested)
                 {
-                    TimeSpan wait = this.Jittered(backoff);
-                    backoff = TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, maxDelay.Ticks));
+                    TimeSpan wait = Backoff.Jitter(backoff, maxDelay, this.Random());
+                    backoff = Backoff.Double(backoff, maxDelay);
                     logger.Log(attempt == 1 ? LogLevel.Warning : LogLevel.Error,
                         "[{Filter}] Write-back for {ChangeType} {Dn} as {Account} failed at {Record} (attempt {Attempt}): {Error}. " +
                         "{Done} of {Count} record(s) done; trying again from there in {Wait}.",
@@ -173,12 +173,6 @@ namespace Beryllium.Handlers
                 attribute.AddValue(value);
             }
             return attribute;
-        }
-
-        private TimeSpan Jittered(TimeSpan delay)
-        {
-            TimeSpan wait = TimeSpan.FromTicks((long)(delay.Ticks * (0.75 + (0.5 * Math.Clamp(this.Random(), 0, 1)))));
-            return wait < maxDelay ? wait : maxDelay;
         }
 
         internal static string Name(LdifChangeType type) => type.ToString().ToLowerInvariant();

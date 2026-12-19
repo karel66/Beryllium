@@ -3,16 +3,14 @@ using System.Security.Cryptography.X509Certificates;
 
 using Beryllium.Options;
 
-using Microsoft.Extensions.Options;
-
 using Novell.Directory.Ldap;
 
 namespace Beryllium.Ldap;
 
 /// <summary>Creates connected and bound LDAP v3 connections (Novell.Directory.Ldap.NETStandard).</summary>
-public sealed class LdapConnectionFactory(IOptions<BerylliumOptions> options, ILogger<LdapConnectionFactory> logger)
+public sealed class LdapConnectionFactory(BerylliumOptions options, ILogger<LdapConnectionFactory> logger)
 {
-    private readonly BerylliumOptions _options = options.Value;
+    private readonly BerylliumOptions _options = options;
     private bool _warnedAboutCertificates;
 
     /// <summary>

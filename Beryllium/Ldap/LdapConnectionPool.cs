@@ -5,8 +5,6 @@ using System.Runtime.CompilerServices;
 using Beryllium.Diagnostics;
 using Beryllium.Options;
 
-using Microsoft.Extensions.Options;
-
 using Novell.Directory.Ldap;
 
 namespace Beryllium.Ldap
@@ -69,9 +67,9 @@ namespace Beryllium.Ldap
         private readonly ITimer _reaper;
         private volatile bool _disposed;
 
-        public LdapConnectionPool(IOptions<BerylliumOptions> options, LdapConnectionFactory factory, TimeProvider time,
+        public LdapConnectionPool(BerylliumOptions options, LdapConnectionFactory factory, TimeProvider time,
             ILogger<LdapConnectionPool> logger, BerylliumMetrics? metrics = null)
-            : this(options.Value, async (credentials, ct) => new NovellConnection(await factory.CreateBoundConnectionAsync(credentials, ct)),
+            : this(options, async (credentials, ct) => new NovellConnection(await factory.CreateBoundConnectionAsync(credentials, ct)),
                 time, logger, metrics)
         {
         }

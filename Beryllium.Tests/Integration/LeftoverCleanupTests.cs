@@ -6,8 +6,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 using Novell.Directory.Ldap;
 
-using MsOptions = Microsoft.Extensions.Options.Options;
-
 namespace Beryllium.Tests.Integration;
 
 /// <summary>
@@ -39,7 +37,7 @@ public sealed class LeftoverCleanupTests
 
         var options = new BerylliumOptions();
         config.GetSection(BerylliumOptions.SectionName).Bind(options);
-        var factory = new LdapConnectionFactory(MsOptions.Create(options), NullLogger<LdapConnectionFactory>.Instance);
+        var factory = new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance);
         using var connection = await factory.CreateBoundConnectionAsync(ct);
 
         List<string> leftovers = [];

@@ -14,20 +14,18 @@ namespace Beryllium.Handlers;
 /// another transient failure opens it again with twice the wait.</item>
 /// </list>
 /// </summary>
-internal sealed class ReceiverGate(TimeSpan maxDelay)
+internal sealed class RetryGate(TimeSpan maxDelay)
 {
     private enum State { Closed, Open, Probing }
 
     /// <summary>The right to make one call; <see cref="IsProbe"/> when it tests whether the handler works again.</summary>
     internal readonly record struct Pass(long Generation, bool IsProbe);
 
-    private static readonly TimeSpan FirstDelay = TimeSpan.FromSeconds(1);
-
     private readonly Lock _lock = new();
     private State _state;
     private long _generation; // changes on every state change, so a late answer can tell it is out of date
     private long _openUntil; // TimeProvider timestamp
-    private TimeSpan _delay = FirstDelay;
+    private TimeSpan _delay = Backoff.First;
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Clock of the open wait (tests).</summary>
@@ -91,7 +89,7 @@ internal sealed class ReceiverGate(TimeSpan maxDelay)
     {
         lock (_lock)
         {
-            _delay = FirstDelay;
+            _delay = Backoff.First;
             if (_state == State.Closed)
             {
                 return false;
@@ -119,7 +117,7 @@ internal sealed class ReceiverGate(TimeSpan maxDelay)
             var wait = Jittered(_delay, retryAfter);
             _openUntil = Time.GetTimestamp() + (long)(wait.TotalSeconds * Time.TimestampFrequency);
             _state = State.Open;
-            _delay = TimeSpan.FromTicks(Math.Min(_delay.Ticks * 2, maxDelay.Ticks));
+            _delay = Backoff.Double(_delay, maxDelay);
             Changed();
             return wait;
         }
@@ -168,14 +166,13 @@ internal sealed class ReceiverGate(TimeSpan maxDelay)
     internal TimeSpan Jittered(TimeSpan delay, TimeSpan? retryAfter)
     {
         double r = Math.Clamp(Random(), 0, 1);
-        if (retryAfter is { } ra)
+        if (retryAfter is not { } ra)
         {
-            var asked = TimeSpan.FromTicks(Math.Clamp(ra.Ticks, delay.Ticks, maxDelay.Ticks));
-            var later = TimeSpan.FromTicks((long)(asked.Ticks * (1 + 0.25 * r)));
-            return later < maxDelay ? later : asked;
+            return Backoff.Jitter(delay, maxDelay, r);
         }
-        var wait = TimeSpan.FromTicks((long)(delay.Ticks * (0.75 + 0.5 * r)));
-        return wait < maxDelay ? wait : maxDelay;
+        var asked = TimeSpan.FromTicks(Math.Clamp(ra.Ticks, delay.Ticks, maxDelay.Ticks));
+        var later = TimeSpan.FromTicks((long)(asked.Ticks * (1 + 0.25 * r)));
+        return later < maxDelay ? later : asked;
     }
 
     private void Changed()

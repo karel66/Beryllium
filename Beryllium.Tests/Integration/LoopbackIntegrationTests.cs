@@ -9,8 +9,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 using Novell.Directory.Ldap;
 
-using MsOptions = Microsoft.Extensions.Options.Options;
-
 namespace Beryllium.Tests.Integration;
 
 /// <summary>
@@ -68,7 +66,7 @@ public sealed class LoopbackIntegrationTests
 
         var usersHandler = new CapturingHandler();
         var peopleHandler = new CapturingHandler();
-        var factory = new LdapConnectionFactory(MsOptions.Create(options), NullLogger<LdapConnectionFactory>.Instance);
+        var factory = new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance);
         var monitor = new EventMonitor(options, factory,
             new PerFilterHandlerFactory(new() { ["users"] = usersHandler, ["people"] = peopleHandler }),
             NullLogger<EventMonitor>.Instance);

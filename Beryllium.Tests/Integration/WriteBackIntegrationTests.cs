@@ -12,8 +12,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 using Novell.Directory.Ldap;
 
-using MsOptions = Microsoft.Extensions.Options.Options;
-
 namespace Beryllium.Tests.Integration
 {
     /// <summary>
@@ -64,10 +62,10 @@ namespace Beryllium.Tests.Integration
             options.WriterAccount = account;
             options.Filters = [filter];
 
-            LdapConnectionFactory factory = new(MsOptions.Create(options), NullLogger<LdapConnectionFactory>.Instance);
+            LdapConnectionFactory factory = new(options, NullLogger<LdapConnectionFactory>.Instance);
             using BerylliumMetrics metrics = new();
             using MetricCapture capture = new(metrics);
-            using LdapConnectionPool pool = new(MsOptions.Create(options), factory, TimeProvider.System,
+            using LdapConnectionPool pool = new(options, factory, TimeProvider.System,
                 new TestOutputLogger<LdapConnectionPool>(output), metrics);
             Queue<string> scripts = new();
             ScriptedHandler scripted = new((_, _) => Task.FromResult<string?>(scripts.Dequeue()));

@@ -18,7 +18,7 @@ namespace Beryllium.Handlers
     /// time up to <see cref="HandlersOptions.MaxRetryDelaySeconds"/> (or at least the exception's
     /// <see cref="TransientHandlerException.RetryAfter"/>), randomized by ±25 %, for as long as it takes. The filter's
     /// later events wait meanwhile, so the order is kept; they are kept in the pending-events store. One instance serves
-    /// all workers of a filter, and the wait holds them all (<see cref="ReceiverGate"/>): when it is over, one worker
+    /// all workers of a filter, and the wait holds them all (<see cref="RetryGate"/>): when it is over, one worker
     /// tries its event as a probe and the others go on once it gets through.</item>
     /// <item>It throws anything else: logged as an error, and the event is dropped, so one event the handler cannot take
     /// does not stop the filter.</item>
@@ -34,7 +34,7 @@ namespace Beryllium.Handlers
         private readonly IDirectoryChangeHandler _handler;
         private readonly ILogger _logger;
         private readonly BerylliumMetrics? _metrics;
-        private readonly ReceiverGate _gate;
+        private readonly RetryGate _gate;
         private readonly WriteBack? _writeBack;
 
         public PluginFilterHandler(MonitoredSearch filter, IDirectoryChangeHandler handler, BerylliumOptions options,
@@ -45,7 +45,7 @@ namespace Beryllium.Handlers
             this._logger = logger;
             this._metrics = metrics;
             TimeSpan maxDelay = TimeSpan.FromSeconds(Math.Max(1, options.Handlers.MaxRetryDelaySeconds));
-            this._gate = new ReceiverGate(maxDelay);
+            this._gate = new RetryGate(maxDelay);
             if (pool is { CanWrite: true })
             {
                 this._writeBack = new WriteBack(pool, logger, metrics, maxDelay);
@@ -62,7 +62,7 @@ namespace Beryllium.Handlers
         internal Func<TimeSpan, CancellationToken, Task> Delay { get; set; } = Task.Delay;
 
         /// <summary>The filter's circuit breaker, shared by its workers (tests set its clock and randomness).</summary>
-        internal ReceiverGate Gate => this._gate;
+        internal RetryGate Gate => this._gate;
 
         public async Task HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken)
         {
@@ -80,7 +80,7 @@ namespace Beryllium.Handlers
 
             for (int attempt = 1; ; attempt++)
             {
-                ReceiverGate.Pass pass = await this._gate.EnterAsync(this.Delay, cancellationToken);
+                RetryGate.Pass pass = await this._gate.EnterAsync(this.Delay, cancellationToken);
                 if (attempt > 1)
                 {
                     this._metrics?.Retrying(this._filter.Name); // after the wait: a stop during it means no retry
@@ -91,67 +91,59 @@ namespace Beryllium.Handlers
                 }
 
                 string? script;
-                TransientHandlerException? transient = null;
-                bool judged = false; // the call told whether the handler works (or not: transient)
                 long startedAt = Stopwatch.GetTimestamp();
                 try
                 {
                     script = await this._handler.HandleAsync(change, cancellationToken);
-                    judged = true;
-                    this._metrics?.HandlerEnded(this._filter.Name, "success", Stopwatch.GetElapsedTime(startedAt));
-                    this._metrics?.Delivered(this._filter.Name, change.DetectedAt);
-                    if (this._gate.Succeeded())
-                    {
-                        this._logger.LogInformation("[{Filter}] The handler works again; the filter's workers go on", this._filter.Name);
-                    }
-                    if (attempt > 1)
-                    {
-                        this._logger.LogInformation("[{Filter}] Handled {ChangeType} {Dn} on attempt {Attempt}",
-                            this._filter.Name, change.ChangeType, change.Dn, attempt);
-                    }
                 }
                 catch (TransientHandlerException ex)
                 {
-                    judged = true;
                     this._metrics?.HandlerEnded(this._filter.Name, "retry", Stopwatch.GetElapsedTime(startedAt));
-                    transient = ex;
-                    script = null;
+                    TimeSpan wait = this._gate.Failed(pass, ex.RetryAfter);
+                    this._logger.Log(attempt == 1 ? LogLevel.Warning : LogLevel.Error,
+                        "[{Filter}] The handler could not take {ChangeType} {Dn} for now (attempt {Attempt}): {Failure}. Trying again in {Wait}.",
+                        this._filter.Name, change.ChangeType, change.Dn, attempt, ex.Message, wait);
+                    continue;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
-                    // The handler works, it just cannot take this event: like a refusal, it closes the gate.
-                    judged = true;
+                    // The handler works, it just cannot take this event: like a success, it closes the gate.
                     this._metrics?.HandlerEnded(this._filter.Name, "failed", Stopwatch.GetElapsedTime(startedAt));
                     this._metrics?.Dropped(this._filter.Name);
-                    if (this._gate.Succeeded())
-                    {
-                        this._logger.LogInformation("[{Filter}] The handler answers again; the filter's workers go on", this._filter.Name);
-                    }
+                    this.CloseGate();
                     this._logger.LogError(ex, "[{Filter}] The handler failed for {ChangeType} {Dn} ({EventId}). The event is dropped.",
                         this._filter.Name, change.ChangeType, change.Dn, change.EventId);
                     return;
                 }
-                finally
+                catch
                 {
                     // Stopped before the call could be judged: a probe hands over to another worker.
-                    if (!judged)
-                    {
-                        this._gate.Abandoned(pass);
-                    }
+                    this._gate.Abandoned(pass);
+                    throw;
                 }
 
-                if (transient is null)
+                this._metrics?.HandlerEnded(this._filter.Name, "success", Stopwatch.GetElapsedTime(startedAt));
+                this._metrics?.Delivered(this._filter.Name, change.DetectedAt);
+                this.CloseGate();
+                if (attempt > 1)
                 {
-                    // Outside the call: nothing that happens while writing back (waiting for eDirectory, a stop) can be
-                    // taken for a failed call and hand the event over again.
-                    await this.WriteBackAsync(change, script, cancellationToken);
-                    return;
+                    this._logger.LogInformation("[{Filter}] Handled {ChangeType} {Dn} on attempt {Attempt}",
+                        this._filter.Name, change.ChangeType, change.Dn, attempt);
                 }
 
-                TimeSpan wait = this._gate.Failed(pass, transient.RetryAfter);
-                this._logger.Log(attempt == 1 ? LogLevel.Warning : LogLevel.Error,
-                    "[{Filter}] The handler could not take {ChangeType} {Dn} for now (attempt {Attempt}): {Failure}. Trying again in {Wait}.",
-                    this._filter.Name, change.ChangeType, change.Dn, attempt, transient.Message, wait);
+                // Outside the call: nothing that happens while writing back (waiting for eDirectory, a stop) can be taken
+                // for a failed call and hand the event over again.
+                await this.WriteBackAsync(change, script, cancellationToken);
+                return;
+            }
+        }
+
+        /// <summary>The handler answered with something other than a transient failure, so the filter's workers go on.</summary>
+        private void CloseGate()
+        {
+            if (this._gate.Succeeded())
+            {
+                this._logger.LogInformation("[{Filter}] The handler works again; the filter's workers go on", this._filter.Name);
             }
         }
 

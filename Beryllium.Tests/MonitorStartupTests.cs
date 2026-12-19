@@ -9,8 +9,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 using Novell.Directory.Ldap;
 
-using MsOptions = Microsoft.Extensions.Options.Options;
-
 namespace Beryllium.Tests;
 
 /// <summary>What happens before the monitor connects: handlers, spool folders and credentials. Nothing here reaches a server.</summary>
@@ -27,7 +25,7 @@ public sealed class MonitorStartupTests : IDisposable
     }
 
     private static EventMonitor Monitor(BerylliumOptions options, IFilterHandlerFactory handlers) =>
-        new(options, new LdapConnectionFactory(MsOptions.Create(options), NullLogger<LdapConnectionFactory>.Instance),
+        new(options, new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
             handlers, NullLogger<EventMonitor>.Instance);
 
     [Fact]
@@ -69,7 +67,7 @@ public sealed class MonitorStartupTests : IDisposable
     public async Task A_DN_without_a_password_is_never_bound_anonymously()
     {
         var options = new BerylliumOptions { Host = "localhost" };
-        var factory = new LdapConnectionFactory(MsOptions.Create(options), NullLogger<LdapConnectionFactory>.Instance);
+        var factory = new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             factory.CreateBoundConnectionAsync("cn=a1,ou=accounts,o=x", "", TestContext.Current.CancellationToken));
@@ -116,7 +114,7 @@ public sealed class MonitorStartupTests : IDisposable
 
         using var stop = new CancellationTokenSource();
         var monitor = new EventMonitor(options,
-            new LdapConnectionFactory(MsOptions.Create(options), NullLogger<LdapConnectionFactory>.Instance),
+            new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
             new Factory(_ => handler), NullLogger<EventMonitor>.Instance)
         {
             ConnectReader = _ => Task.FromResult<LdapConnection?>(null),
@@ -168,7 +166,7 @@ public sealed class MonitorStartupTests : IDisposable
 
         using var stop = new CancellationTokenSource();
         var monitor = new EventMonitor(options,
-            new LdapConnectionFactory(MsOptions.Create(options), NullLogger<LdapConnectionFactory>.Instance),
+            new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
             new Factory(_ => handler), NullLogger<EventMonitor>.Instance)
         {
             ConnectReader = _ => Task.FromResult<LdapConnection?>(null),
@@ -217,7 +215,7 @@ public sealed class MonitorStartupTests : IDisposable
 
         using var stop = new CancellationTokenSource();
         var monitor = new EventMonitor(options,
-            new LdapConnectionFactory(MsOptions.Create(options), NullLogger<LdapConnectionFactory>.Instance),
+            new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
             new Factory(_ => handler), NullLogger<EventMonitor>.Instance)
         {
             ConnectReader = _ => Task.FromResult<LdapConnection?>(null),
@@ -263,7 +261,7 @@ public sealed class MonitorStartupTests : IDisposable
 
         using var stop = new CancellationTokenSource();
         var monitor = new EventMonitor(options,
-            new LdapConnectionFactory(MsOptions.Create(options), NullLogger<LdapConnectionFactory>.Instance),
+            new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
             new Factory(_ => handler), NullLogger<EventMonitor>.Instance)
         {
             StopTimeout = TimeSpan.FromSeconds(30),
@@ -324,7 +322,7 @@ public sealed class MonitorStartupTests : IDisposable
         int readerCall = 0;
         using var stop = new CancellationTokenSource();
         var monitor = new EventMonitor(options,
-            new LdapConnectionFactory(MsOptions.Create(options), NullLogger<LdapConnectionFactory>.Instance),
+            new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
             factory, NullLogger<EventMonitor>.Instance)
         {
             ConnectReader = _ =>
@@ -383,7 +381,7 @@ public sealed class MonitorStartupTests : IDisposable
         using var capture = new MetricCapture(metrics);
         using var stop = new CancellationTokenSource();
         var monitor = new EventMonitor(options,
-            new LdapConnectionFactory(MsOptions.Create(options), NullLogger<LdapConnectionFactory>.Instance),
+            new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
             new Factory(_ => handler), NullLogger<EventMonitor>.Instance, metrics)
         {
             ConnectReader = _ => Task.FromResult<LdapConnection?>(null),

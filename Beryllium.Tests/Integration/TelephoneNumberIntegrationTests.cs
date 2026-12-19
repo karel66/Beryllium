@@ -9,8 +9,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 using Novell.Directory.Ldap;
 
-using MsOptions = Microsoft.Extensions.Options.Options;
-
 namespace Beryllium.Tests.Integration;
 
 /// <summary>
@@ -126,7 +124,7 @@ public sealed class TelephoneNumberIntegrationTests
                                      && (f.Attributes.Count == 0 || f.Attributes.Contains(attribute, StringComparer.OrdinalIgnoreCase))),
             $"No entry in Beryllium:Filters covers {entryDn} and monitors {attribute}.");
 
-        var factory = new LdapConnectionFactory(MsOptions.Create(options), NullLogger<LdapConnectionFactory>.Instance);
+        var factory = new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance);
         var handler = new CapturingHandler();
         var monitor = new EventMonitor(options, factory,
             new SingleHandlerFactory(handler),

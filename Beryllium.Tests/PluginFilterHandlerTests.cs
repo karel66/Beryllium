@@ -105,10 +105,10 @@ namespace Beryllium.Tests
         [InlineData(0.999, 1.2495)]
         public void Backoff_waits_are_randomized_by_a_quarter(double random, double factor)
         {
-            ReceiverGate gate = new(TimeSpan.FromSeconds(300)) { Random = () => random };
+            RetryGate gate = new(TimeSpan.FromSeconds(300)) { Random = () => random };
 
             Assert.Equal(TimeSpan.FromSeconds(8 * factor), gate.Jittered(TimeSpan.FromSeconds(8), null));
-            Assert.Equal(TimeSpan.FromSeconds(300), new ReceiverGate(TimeSpan.FromSeconds(300)) { Random = () => 0.999 }
+            Assert.Equal(TimeSpan.FromSeconds(300), new RetryGate(TimeSpan.FromSeconds(300)) { Random = () => 0.999 }
                 .Jittered(TimeSpan.FromSeconds(300), null)); // never above the maximum
         }
 
@@ -117,7 +117,7 @@ namespace Beryllium.Tests
         [InlineData(0.5, 22.5)]
         public void Retry_after_waits_are_never_earlier_than_asked(double random, double seconds)
         {
-            ReceiverGate gate = new(TimeSpan.FromSeconds(300)) { Random = () => random };
+            RetryGate gate = new(TimeSpan.FromSeconds(300)) { Random = () => random };
 
             Assert.Equal(TimeSpan.FromSeconds(seconds), gate.Jittered(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(20)));
             // 290 plus jitter would pass the maximum: the wait is what was asked.
@@ -172,23 +172,23 @@ namespace Beryllium.Tests
         public async Task While_the_gate_is_open_no_worker_calls_until_the_probe_gets_through()
         {
             FakeTimeProvider clock = new();
-            ReceiverGate gate = new(TimeSpan.FromSeconds(300)) { Time = clock, Random = () => 0.5 };
+            RetryGate gate = new(TimeSpan.FromSeconds(300)) { Time = clock, Random = () => 0.5 };
             CancellationToken ct = TestContext.Current.CancellationToken;
             Task RealDelay(TimeSpan wait, CancellationToken token) => Task.Delay(wait, clock, token);
 
-            ReceiverGate.Pass first = await gate.EnterAsync(RealDelay, ct);
+            RetryGate.Pass first = await gate.EnterAsync(RealDelay, ct);
             Assert.Equal(TimeSpan.FromSeconds(1), gate.Failed(first, null));
             Assert.Equal(TimeSpan.FromSeconds(1), gate.Failed(first, null)); // a second report of the same wave does not double it
 
-            Task<ReceiverGate.Pass> a = gate.EnterAsync(RealDelay, ct);
-            Task<ReceiverGate.Pass> b = gate.EnterAsync(RealDelay, ct);
+            Task<RetryGate.Pass> a = gate.EnterAsync(RealDelay, ct);
+            Task<RetryGate.Pass> b = gate.EnterAsync(RealDelay, ct);
             await Task.Delay(50, ct);
             Assert.False(a.IsCompleted || b.IsCompleted);
 
             clock.Advance(TimeSpan.FromSeconds(1));
-            ReceiverGate.Pass probe = await Task.WhenAny(a, b).Unwrap();
+            RetryGate.Pass probe = await Task.WhenAny(a, b).Unwrap();
             Assert.True(probe.IsProbe);
-            Task<ReceiverGate.Pass> other = a.IsCompleted && (await a).IsProbe ? b : a;
+            Task<RetryGate.Pass> other = a.IsCompleted && (await a).IsProbe ? b : a;
             await Task.Delay(50, ct);
             Assert.False(other.IsCompleted); // waits for the probe's outcome
 
@@ -199,14 +199,14 @@ namespace Beryllium.Tests
         [Fact]
         public async Task A_probe_that_is_stopped_hands_over_to_another_worker()
         {
-            ReceiverGate gate = new(TimeSpan.FromSeconds(300)) { Time = new FakeTimeProvider(), Random = () => 0.5 };
+            RetryGate gate = new(TimeSpan.FromSeconds(300)) { Time = new FakeTimeProvider(), Random = () => 0.5 };
             CancellationToken ct = TestContext.Current.CancellationToken;
             static Task Instant(TimeSpan wait, CancellationToken token) => Task.CompletedTask;
 
             gate.Failed(await gate.EnterAsync(Instant, ct), null);
-            ReceiverGate.Pass probe = await gate.EnterAsync(Instant, ct);
+            RetryGate.Pass probe = await gate.EnterAsync(Instant, ct);
             Assert.True(probe.IsProbe);
-            Task<ReceiverGate.Pass> waiting = gate.EnterAsync(Instant, ct);
+            Task<RetryGate.Pass> waiting = gate.EnterAsync(Instant, ct);
             await Task.Delay(50, ct);
             Assert.False(waiting.IsCompleted);
 

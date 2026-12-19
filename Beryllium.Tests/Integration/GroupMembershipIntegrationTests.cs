@@ -10,8 +10,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 using Novell.Directory.Ldap;
 
-using MsOptions = Microsoft.Extensions.Options.Options;
-
 namespace Beryllium.Tests.Integration
 {
     /// <summary>
@@ -66,10 +64,10 @@ namespace Beryllium.Tests.Integration
             };
             options.Filters = [filter];
 
-            LdapConnectionFactory factory = new(MsOptions.Create(options), NullLogger<LdapConnectionFactory>.Instance);
+            LdapConnectionFactory factory = new(options, NullLogger<LdapConnectionFactory>.Instance);
             using BerylliumMetrics metrics = new();
             using MetricCapture capture = new(metrics);
-            using LdapConnectionPool pool = new(MsOptions.Create(options), factory, TimeProvider.System,
+            using LdapConnectionPool pool = new(options, factory, TimeProvider.System,
                 new TestOutputLogger<LdapConnectionPool>(output), metrics);
             GroupMembershipResponder responder = new();
             PluginFilterHandler handler = new(filter, responder, options, new TestOutputLogger<PluginFilterHandler>(output), metrics, pool);
