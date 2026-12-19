@@ -1,0 +1,310 @@
+using System.Text;
+
+namespace Beryllium.API
+{
+    /// <summary>
+    /// What a handler asks Beryllium to write back to eDirectory after a change: a list of change records, applied in
+    /// order. The records are checked when they are built, in the handler, so a mistake fails the handler's own call and
+    /// nothing is half-applied. The response copies the list, so changing the handler's list afterwards changes nothing.
+    /// </summary>
+    public sealed class HandlerResponse
+    {
+        /// <summary>A response that writes nothing.</summary>
+        public static HandlerResponse None { get; } = new();
+
+        /// <summary>Creates a response of the given records.</summary>
+        /// <exception cref="ArgumentException">A record is null.</exception>
+        public HandlerResponse(params ChangeRecord[] records)
+            : this((IEnumerable<ChangeRecord>)records)
+        {
+        }
+
+        /// <summary>Creates a response of the given records.</summary>
+        /// <exception cref="ArgumentException">A record is null.</exception>
+        public HandlerResponse(IEnumerable<ChangeRecord> records)
+        {
+            ArgumentNullException.ThrowIfNull(records);
+            ChangeRecord[] copy = [.. records];
+            foreach (ChangeRecord record in copy)
+            {
+                if (record is null)
+                {
+                    throw new ArgumentException("A change record is null.", nameof(records));
+                }
+            }
+
+            this.Records = copy;
+        }
+
+        /// <summary>The records to apply, in order.</summary>
+        public IReadOnlyList<ChangeRecord> Records { get; }
+    }
+
+    /// <summary>
+    /// One change to write back. <see cref="object.ToString"/> returns the record as LDIF (RFC 2849), values included,
+    /// so do not log a record; log its <see cref="Dn"/> and <see cref="ChangeType"/>. The DN is not parsed here:
+    /// eDirectory decides whether it is valid, and refuses the record if not.
+    /// </summary>
+    public abstract record ChangeRecord(string Dn)
+    {
+        /// <summary>The entry the record changes. It must not be blank.</summary>
+        public string Dn { get; } = Require.NotBlank(Dn, nameof(Dn));
+
+        /// <summary>The LDIF change type: <c>add</c>, <c>delete</c>, <c>modify</c> or <c>modrdn</c>.</summary>
+        public abstract string ChangeType { get; }
+
+        /// <summary>Writes the lines after <c>changetype:</c>, each ending in a line feed.</summary>
+        protected abstract void WriteBody(StringBuilder text);
+
+        /// <summary>The record as LDIF, without a trailing blank line. Values that are not safe as text are base64.</summary>
+        public sealed override string ToString()
+        {
+            StringBuilder text = new();
+            Ldif.Line(text, "dn", Encoding.UTF8.GetBytes(this.Dn));
+            text.Append("changetype: ").Append(this.ChangeType).Append('\n');
+            this.WriteBody(text);
+            return text.ToString().TrimEnd('\n');
+        }
+
+        /// <summary>Writes <c>name: value</c> for each value.</summary>
+        private protected static void WriteValues(StringBuilder text, string name, IReadOnlyList<byte[]> values)
+        {
+            foreach (byte[] value in values)
+            {
+                Ldif.Line(text, name, value);
+            }
+        }
+    }
+
+    /// <summary>Creates an entry.</summary>
+    public sealed record AddEntry(string Dn, IReadOnlyList<EntryAttribute> Attributes) : ChangeRecord(Dn)
+    {
+        /// <summary>The attributes of the new entry. There must be at least one, usually <c>objectClass</c>.</summary>
+        public IReadOnlyList<EntryAttribute> Attributes { get; } = Require.NotEmpty(Attributes, nameof(Attributes));
+
+        /// <inheritdoc/>
+        public override string ChangeType => "add";
+
+        /// <inheritdoc/>
+        protected override void WriteBody(StringBuilder text)
+        {
+            foreach (EntryAttribute attribute in this.Attributes)
+            {
+                WriteValues(text, attribute.Name, attribute.Values);
+            }
+        }
+    }
+
+    /// <summary>Deletes an entry. eDirectory refuses it when the entry has subordinates.</summary>
+    public sealed record DeleteEntry(string Dn) : ChangeRecord(Dn)
+    {
+        /// <inheritdoc/>
+        public override string ChangeType => "delete";
+
+        /// <inheritdoc/>
+        protected override void WriteBody(StringBuilder text)
+        {
+        }
+    }
+
+    /// <summary>Changes the attributes of an entry, in order, all or none.</summary>
+    public sealed record ModifyEntry(string Dn, IReadOnlyList<AttributeModification> Modifications) : ChangeRecord(Dn)
+    {
+        /// <summary>The changes to make. There must be at least one.</summary>
+        public IReadOnlyList<AttributeModification> Modifications { get; } = Require.NotEmpty(Modifications, nameof(Modifications));
+
+        /// <inheritdoc/>
+        public override string ChangeType => "modify";
+
+        /// <inheritdoc/>
+        protected override void WriteBody(StringBuilder text)
+        {
+            foreach (AttributeModification modification in this.Modifications)
+            {
+                text.Append(modification.Kind.ToString().ToLowerInvariant()).Append(": ").Append(modification.Attribute).Append('\n');
+                WriteValues(text, modification.Attribute, modification.Values);
+                text.Append("-\n");
+            }
+        }
+    }
+
+    /// <summary>Renames an entry, and moves it when <see cref="NewSuperior"/> is set.</summary>
+    public sealed record RenameEntry(string Dn, string NewRdn, bool DeleteOldRdn = true, string? NewSuperior = null) : ChangeRecord(Dn)
+    {
+        /// <summary>The new RDN, for example <c>cn=jane</c>. It must not be blank.</summary>
+        public string NewRdn { get; } = Require.NotBlank(NewRdn, nameof(NewRdn));
+
+        /// <summary>Whether the old RDN value is removed from the entry (the default) or kept as an extra value.</summary>
+        public bool DeleteOldRdn { get; } = DeleteOldRdn;
+
+        /// <summary>The DN of the new parent, or null to keep the parent. It must not be blank when set.</summary>
+        public string? NewSuperior { get; } = NewSuperior is null ? null : Require.NotBlank(NewSuperior, nameof(NewSuperior));
+
+        /// <inheritdoc/>
+        public override string ChangeType => "modrdn";
+
+        /// <inheritdoc/>
+        protected override void WriteBody(StringBuilder text)
+        {
+            Ldif.Line(text, "newrdn", Encoding.UTF8.GetBytes(this.NewRdn));
+            text.Append("deleteoldrdn: ").Append(this.DeleteOldRdn ? '1' : '0').Append('\n');
+            if (this.NewSuperior is not null)
+            {
+                Ldif.Line(text, "newsuperior", Encoding.UTF8.GetBytes(this.NewSuperior));
+            }
+        }
+    }
+
+    /// <summary>
+    /// An attribute of a new entry. Values are bytes so that binary attributes work; use the string constructor for
+    /// text, which is UTF-8.
+    /// </summary>
+    public sealed record EntryAttribute(string Name, IReadOnlyList<byte[]> Values)
+    {
+        /// <summary>Creates an attribute of text values.</summary>
+        public EntryAttribute(string name, params string[] values)
+            : this(name, Require.Utf8(values))
+        {
+        }
+
+        /// <summary>The attribute name. It must not be blank.</summary>
+        public string Name { get; } = Require.NotBlank(Name, nameof(Name));
+
+        /// <summary>The values, copied. There must be at least one.</summary>
+        public IReadOnlyList<byte[]> Values { get; } = Require.Values(Values, nameof(Values), false);
+    }
+
+    /// <summary>What a modification does to an attribute.</summary>
+    public enum ModificationKind
+    {
+        /// <summary>Adds the values to the attribute.</summary>
+        Add,
+
+        /// <summary>Removes the values, or the whole attribute when there are none.</summary>
+        Delete,
+
+        /// <summary>Replaces all values with the given ones. With no values it removes the attribute.</summary>
+        Replace,
+    }
+
+    /// <summary>
+    /// One change to one attribute of an entry. Values are bytes so that binary attributes work; the static methods
+    /// taking strings write UTF-8.
+    /// </summary>
+    public sealed record AttributeModification(ModificationKind Kind, string Attribute, IReadOnlyList<byte[]> Values)
+    {
+        /// <summary>The kind of change.</summary>
+        public ModificationKind Kind { get; } = Enum.IsDefined(Kind) ? Kind : throw new ArgumentException("Unknown modification kind.", nameof(Kind));
+
+        /// <summary>The attribute name. It must not be blank.</summary>
+        public string Attribute { get; } = Require.NotBlank(Attribute, nameof(Attribute));
+
+        /// <summary>The values, copied. <see cref="ModificationKind.Add"/> needs at least one.</summary>
+        public IReadOnlyList<byte[]> Values { get; } = Require.Values(Values, nameof(Values), Kind != ModificationKind.Add);
+
+        /// <summary>Adds text values to an attribute.</summary>
+        public static AttributeModification Add(string attribute, params string[] values) => new(ModificationKind.Add, attribute, Require.Utf8(values));
+
+        /// <summary>Adds binary values to an attribute. The values are a list, not <c>params</c>, so that a call without values is not ambiguous with the text overload.</summary>
+        public static AttributeModification Add(string attribute, IReadOnlyList<byte[]> values) => new(ModificationKind.Add, attribute, values);
+
+        /// <summary>Removes text values from an attribute, or the whole attribute when there are none.</summary>
+        public static AttributeModification Delete(string attribute, params string[] values) => new(ModificationKind.Delete, attribute, Require.Utf8(values));
+
+        /// <summary>Removes binary values from an attribute, or the whole attribute when there are none.</summary>
+        public static AttributeModification Delete(string attribute, IReadOnlyList<byte[]> values) => new(ModificationKind.Delete, attribute, values);
+
+        /// <summary>Replaces the values of an attribute with text values. With no values it removes the attribute.</summary>
+        public static AttributeModification Replace(string attribute, params string[] values) => new(ModificationKind.Replace, attribute, Require.Utf8(values));
+
+        /// <summary>Replaces the values of an attribute with binary values. With no values it removes the attribute.</summary>
+        public static AttributeModification Replace(string attribute, IReadOnlyList<byte[]> values) => new(ModificationKind.Replace, attribute, values);
+    }
+
+    /// <summary>Argument checks that copy what they check, so a handler cannot change a record afterwards.</summary>
+    internal static class Require
+    {
+        public static string NotBlank(string? value, string name) => string.IsNullOrWhiteSpace(value) ? throw new ArgumentException("Must not be blank.", name) : value;
+
+        public static IReadOnlyList<T> NotEmpty<T>(IReadOnlyList<T>? items, string name)
+            where T : class
+        {
+            ArgumentNullException.ThrowIfNull(items, name);
+            T[] copy = [.. items];
+            if (copy.Length == 0)
+            {
+                throw new ArgumentException("Needs at least one item.", name);
+            }
+
+            if (Array.IndexOf(copy, null) >= 0)
+            {
+                throw new ArgumentException("Must not contain null.", name);
+            }
+
+            return copy;
+        }
+
+        public static IReadOnlyList<byte[]> Values(IReadOnlyList<byte[]>? values, string name, bool mayBeEmpty)
+        {
+            ArgumentNullException.ThrowIfNull(values, name);
+            byte[][] copy = new byte[values.Count][];
+            for (int i = 0; i < copy.Length; i++)
+            {
+                copy[i] = values[i]?.ToArray() ?? throw new ArgumentException("A value is null.", name);
+            }
+
+            if (copy.Length == 0 && !mayBeEmpty)
+            {
+                throw new ArgumentException("Needs at least one value.", name);
+            }
+
+            return copy;
+        }
+
+        public static IReadOnlyList<byte[]> Utf8(string[]? values)
+        {
+            ArgumentNullException.ThrowIfNull(values);
+            return [.. values.Select(static v => Encoding.UTF8.GetBytes(v ?? throw new ArgumentException("A value is null.", nameof(values))))];
+        }
+    }
+
+    /// <summary>Writes LDIF lines.</summary>
+    internal static class Ldif
+    {
+        /// <summary>Writes <c>name: value</c>, or <c>name:: base64</c> when the value is not an RFC 2849 SAFE-STRING.</summary>
+        public static void Line(StringBuilder text, string name, byte[] value)
+        {
+            if (IsSafe(value))
+            {
+                text.Append(name).Append(": ").Append(Encoding.ASCII.GetString(value)).Append('\n');
+            }
+            else
+            {
+                text.Append(name).Append(":: ").Append(Convert.ToBase64String(value)).Append('\n');
+            }
+        }
+
+        private static bool IsSafe(byte[] value)
+        {
+            if (value.Length == 0)
+            {
+                return true;
+            }
+
+            if (value[0] is (byte)' ' or (byte)':' or (byte)'<' || value[^1] == (byte)' ')
+            {
+                return false;
+            }
+
+            foreach (byte b in value)
+            {
+                if (b is 0 or 10 or 13 or > 0x7F)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
+}
