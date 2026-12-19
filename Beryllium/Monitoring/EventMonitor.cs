@@ -373,10 +373,11 @@ public sealed class EventMonitor
 
         await DrainAsync(checkers.Select(c => new Stage($"Filter check {c.Name}", () => c.Pending, c.Completion)).ToList(),
             deadline, workerStop, "{Name} still running {TimeoutSeconds} s after cancellation; the events it had queued are lost");
-        foreach (var checker in checkers.Where(c => c.Completion.IsCompleted))
+        // Saved in the order the events arrived, whichever checker had them, so they are read back in that order.
+        var stopped = checkers.Where(c => c.Completion.IsCompleted).ToList();
+        KeepUnchecked(CheckStage.InOrder(stopped.Select(c => c.TakeLeftovers())));
+        foreach (var checker in stopped)
         {
-
-            KeepUnchecked(checker.TakeLeftovers());
             checker.Dispose();
         }
 

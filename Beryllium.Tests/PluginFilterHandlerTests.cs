@@ -197,6 +197,28 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public async Task A_longer_retry_after_from_the_same_wave_makes_the_wait_longer()
+        {
+            FakeTimeProvider clock = new();
+            RetryGate gate = new(TimeSpan.FromSeconds(300)) { Time = clock, Random = () => 0 };
+            CancellationToken ct = TestContext.Current.CancellationToken;
+            static Task Instant(TimeSpan wait, CancellationToken token) => Task.CompletedTask;
+            RetryGate.Pass first = await gate.EnterAsync(Instant, ct);
+            RetryGate.Pass second = await gate.EnterAsync(Instant, ct); // both sent while the gate was closed
+
+            Assert.Equal(TimeSpan.FromSeconds(0.75), gate.Failed(first, null)); // 1 s less 25 %
+            Assert.Equal(TimeSpan.FromSeconds(30), gate.Failed(second, TimeSpan.FromSeconds(30)));
+            Assert.Equal(TimeSpan.FromSeconds(30), gate.Failed(first, TimeSpan.FromSeconds(5))); // a shorter one changes nothing
+
+            Task<RetryGate.Pass> waiting = gate.EnterAsync((wait, token) => Task.Delay(wait, clock, token), ct);
+            clock.Advance(TimeSpan.FromSeconds(29));
+            await Task.Delay(50, ct);
+            Assert.False(waiting.IsCompleted);
+            clock.Advance(TimeSpan.FromSeconds(1));
+            Assert.True((await waiting.WaitAsync(TimeSpan.FromSeconds(5), ct)).IsProbe);
+        }
+
+        [Fact]
         public async Task A_probe_that_is_stopped_hands_over_to_another_worker()
         {
             RetryGate gate = new(TimeSpan.FromSeconds(300)) { Time = new FakeTimeProvider(), Random = () => 0.5 };

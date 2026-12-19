@@ -216,8 +216,9 @@ public sealed class MonitoredSearch
 
     /// <summary>
     /// Configuration errors in the handler assembly (checked with <paramref name="loader"/> in
-    /// <paramref name="handlersPath"/>, and its constructor against <paramref name="services"/> when given) and workers
-    /// of the filter at <paramref name="index"/>.
+    /// <paramref name="handlersPath"/>, and its constructor against <paramref name="services"/> when given), the LDAP
+    /// filter and workers of the filter at <paramref name="index"/>. A filter that does not parse would fail the check
+    /// of every event, so it stops the service instead.
     /// </summary>
     public IEnumerable<string> Problems(int index, HandlerAssemblyLoader loader, string handlersPath, IServiceProviderIsService? services = null)
     {
@@ -231,6 +232,11 @@ public sealed class MonitoredSearch
             yield return $"{at}:Assembly (filter \"{Name}\"): {constructor}";
         }
 
+        if (FilterProblem(Filter) is { } filter)
+        {
+            yield return $"{at}:Filter (filter \"{Name}\"): {filter}";
+        }
+
         if (Workers is < 1 or > MaxWorkers)
         {
             yield return $"{at}:Workers (filter \"{Name}\"): {Workers} is not between 1 and {MaxWorkers}.";
@@ -238,6 +244,25 @@ public sealed class MonitoredSearch
     }
 
     public override string ToString() => $"{Name} → {Assembly}";
+
+    /// <summary>Why an LDAP filter does not parse (as the filter check would send it), or null. Empty matches everything.</summary>
+    internal static string? FilterProblem(string? filter)
+    {
+        if (string.IsNullOrWhiteSpace(filter))
+        {
+            return null;
+        }
+
+        try
+        {
+            _ = new Novell.Directory.Ldap.Rfc2251.RfcFilter(filter);
+            return null;
+        }
+        catch (Novell.Directory.Ldap.LdapException ex)
+        {
+            return $"\"{filter}\" is not a valid LDAP filter: {ex.LdapErrorMessage ?? ex.Message}";
+        }
+    }
 }
 
 /// <summary>

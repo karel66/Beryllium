@@ -21,15 +21,36 @@ internal enum FilterCheck
 }
 
 /// <summary>An event waiting for the filter check of one filter.</summary>
-internal sealed record CheckItem(FilterGroup Group, PendingEvent Event);
+internal sealed record CheckItem(FilterGroup Group, PendingEvent Event)
+{
+    /// <summary>Place in the order events reached the check stage, so leftovers of all checkers are saved in that order.</summary>
+    public long Order { get; init; }
+
+    /// <summary>A rename checked on another checker than its new DN's: completed once it is delivered or discarded.</summary>
+    public TaskCompletionSource? Done { get; init; }
+
+    /// <summary>
+    /// Not an event but a place held on the new DN's checker for a rename checked on <see cref="Holder"/>: the
+    /// entry's later events wait here until <see cref="Hold"/> completes.
+    /// </summary>
+    public Task? Hold { get; init; }
+
+    /// <summary>The checker that has the rename <see cref="Hold"/> waits for.</summary>
+    public FilterChecker? Holder { get; init; }
+}
 
 /// <summary>
 /// The first stage of the pipeline: <see cref="FilterChecker"/> threads shared by all filters. Each event goes to the
-/// thread chosen by its entry's DN, so an entry's events are checked in event order, whatever the filter.
+/// thread chosen by its entry's DN, so an entry's events are checked in event order, whatever the filter. A rename or
+/// move whose old and new DN fall to different threads is checked on the old DN's thread, after the entry's earlier
+/// events, while the new DN's thread holds its place: the entry's later events wait there until the rename is
+/// delivered. (Otherwise a modify of the old DN and the rename that follows it could overtake each other, even with one
+/// delivery worker.)
 /// </summary>
 internal sealed class CheckStage
 {
     private readonly FilterChecker[] _checkers;
+    private long _order;
 
     public CheckStage(IReadOnlyList<FilterChecker> checkers)
     {
@@ -43,13 +64,39 @@ internal sealed class CheckStage
 
     public IReadOnlyList<FilterChecker> Checkers => _checkers;
 
-    /// <summary>Queues a new event for the filter check. Waits while the checker's queue is full.</summary>
-    public void Post(FilterGroup group, PendingEvent e) => CheckerOf(e).Post(new CheckItem(group, e));
+    /// <summary>Queues a new event for the filter check. Waits while the checker's queue is full. Called by one thread.</summary>
+    public void Post(FilterGroup group, PendingEvent e) => Queue(group, e, static (c, item) => c.Post(item));
 
-    /// <summary>Queues an event read back from disk, ahead of new ones. Call before the checkers start.</summary>
-    public void Restore(FilterGroup group, PendingEvent e) => CheckerOf(e).Restore(new CheckItem(group, e));
+    /// <summary>
+    /// Queues an event read back from disk, ahead of new ones; one that passed its check before goes on without a new
+    /// one, but in its place. Call before the checkers start.
+    /// </summary>
+    public void Restore(FilterGroup group, PendingEvent e) => Queue(group, e, static (c, item) => c.Restore(item));
 
-    private FilterChecker CheckerOf(PendingEvent e) => _checkers[FilterGroup.LaneOf(e.Change.Dn, _checkers.Length)];
+    private void Queue(FilterGroup group, PendingEvent e, Action<FilterChecker, CheckItem> add)
+    {
+        var item = new CheckItem(group, e) { Order = Interlocked.Increment(ref _order) };
+        var checker = CheckerOf(e.Change.Dn);
+        if (e.Change.PreviousDn is { } previous && CheckerOf(previous) is var old && old != checker)
+        {
+            // The new DN's checker holds the place first, so none of the entry's later events gets past it.
+            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            add(checker, item with { Hold = done.Task, Holder = old });
+            add(old, item with { Done = done });
+            return;
+        }
+
+        add(checker, item);
+    }
+
+    /// <summary>
+    /// The leftovers of all checkers (<see cref="FilterChecker.TakeLeftovers"/>) in the order the events arrived, so
+    /// they are saved, and read back, in that order.
+    /// </summary>
+    public static List<CheckItem> InOrder(IEnumerable<List<CheckItem>> leftovers) =>
+        [.. leftovers.SelectMany(static l => l).OrderBy(static i => i.Order)];
+
+    private FilterChecker CheckerOf(string dn) => _checkers[FilterGroup.LaneOf(dn, _checkers.Length)];
 }
 
 /// <summary>
@@ -87,6 +134,7 @@ internal sealed class FilterChecker : IQueueGauge, IDisposable
     private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile LdapConnection? _reader;
     private volatile bool _started;
+    private volatile bool _halted;
     private volatile CheckItem? _current;
     private bool _reconnectFailed;
     private string? _lastError;
@@ -189,8 +237,12 @@ internal sealed class FilterChecker : IQueueGauge, IDisposable
         try { _reader?.Disconnect(); } catch { /* already broken */ }
     }
 
+    /// <summary>Completes when the thread has finished, even if it has not started yet (unlike <see cref="Completion"/>).</summary>
+    internal Task Finished => _done.Task;
+
     /// <summary>
-    /// The events not checked, in event order: the one being checked when the checker stopped, then those queued. Call
+    /// The events not checked, in event order: the one being checked when the checker stopped, then those queued
+    /// (without places held for renames on other checkers: the rename itself is among that checker's leftovers). Call
     /// once the thread has finished.
     /// </summary>
     public List<CheckItem> TakeLeftovers()
@@ -217,6 +269,7 @@ internal sealed class FilterChecker : IQueueGauge, IDisposable
             left.AddRange(_overflow);
             _overflow.Clear();
         }
+        left.RemoveAll(static i => i.Hold is not null);
         return left;
     }
 
@@ -237,14 +290,23 @@ internal sealed class FilterChecker : IQueueGauge, IDisposable
         var ct = _session.Token;
         try
         {
-            while (!ct.IsCancellationRequested && _restored.TryDequeue(out var restored))
+            while (!ct.IsCancellationRequested && !_halted && _restored.TryDequeue(out var restored))
             {
                 Check(restored, ct);
+            }
+
+            if (_halted)
+            {
+                return;
             }
 
             foreach (var item in _queue.GetConsumingEnumerable(ct))
             {
                 Check(item, ct);
+                if (_halted)
+                {
+                    return;
+                }
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -275,7 +337,24 @@ internal sealed class FilterChecker : IQueueGauge, IDisposable
     private void Check(CheckItem item, CancellationToken ct)
     {
         _current = item; // kept if the check does not finish, for TakeLeftovers
-        CheckAsync(item, ct).GetAwaiter().GetResult();
+        if (item.Hold is { } hold)
+        {
+            // The rename this place is held for is checked on another checker. If that one stops first, the rename is
+            // among its leftovers, so this checker stops too: the entry's later events are saved after it.
+            Task.WhenAny(hold, item.Holder!.Finished).WaitAsync(ct).GetAwaiter().GetResult();
+            if (!hold.IsCompleted)
+            {
+                _logger.LogDebug("Filter check {Checker}: stopping, the check of a rename on {Other} did not finish", Name, item.Holder.Name);
+                _queue.CompleteAdding(); // an event reader waiting on a full queue moves on
+                _halted = true;
+                return;
+            }
+        }
+        else
+        {
+            CheckAsync(item, ct).GetAwaiter().GetResult();
+            item.Done?.TrySetResult();
+        }
         _current = null;
     }
 
@@ -315,6 +394,12 @@ internal sealed class FilterChecker : IQueueGauge, IDisposable
     private async Task CheckAsync(CheckItem item, CancellationToken ct)
     {
         var (group, e) = item;
+        if (e.Checked && e.Sequence > 0)
+        {
+            group.Deliver(e); // passed its check before it was saved: not checked again
+            return;
+        }
+
         var change = e.Change;
         var check = change.ChangeType == DirectoryChangeType.Delete ? FilterCheck.Unreadable
             : CheckOverride is { } checkOverride ? await checkOverride(group, change, ct)
@@ -353,6 +438,7 @@ internal sealed class FilterChecker : IQueueGauge, IDisposable
         LdapException.InvalidCredentials,
         LdapException.AdminLimitExceeded,
         LdapException.TimeLimitExceeded,
+        LdapException.FilterError, // the filter itself (checked at startup), the same for every event
     ];
 
     /// <summary>

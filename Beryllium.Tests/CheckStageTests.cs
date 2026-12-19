@@ -165,13 +165,181 @@ public sealed class CheckStageTests : IDisposable
         using var reopened = new EventSpool(_dir, NullLogger.Instance);
         using var pipeline = new Pipeline(receiver, directory, reopened);
         Assert.Equal(3, pipeline.Group.RestorePending(pipeline.Checks));
-        Assert.Equal(2, pipeline.Checker.Pending);
+        Assert.Equal(3, pipeline.Checker.Pending); // all in saved order; "cn=checked" is not checked again
         pipeline.Start();
         pipeline.Finish();
 
-        Assert.Equal(["checked", "kept"], receiver.Handled.Select(c => c.AttributeChanges[0].AddedValues[0]));
+        Assert.Equal(["kept", "checked"], receiver.Handled.Select(c => c.AttributeChanges[0].AddedValues[0])); // as saved
         Assert.All(receiver.Handled, c => Assert.True(c.Replayed));
         Assert.Equal(0, reopened.Count);
+    }
+
+    [Fact]
+    public void An_entrys_events_read_back_are_delivered_in_the_order_they_were_saved_checked_or_not()
+    {
+        const string dn = "cn=nicole,ou=users,o=x";
+        using (var spool = new EventSpool(_dir, NullLogger.Instance))
+        {
+            spool.Add(Mail(dn, "1"));
+            spool.Add(Mail(dn, "2") with { Checked = true });
+            spool.Add(Mail(dn, "3"));
+        }
+        var directory = new FakeDirectory();
+        directory.Entries[dn] = true;
+        var receiver = new GatedHandler();
+        receiver.Open.Set();
+        using var reopened = new EventSpool(_dir, NullLogger.Instance);
+        using var pipeline = new Pipeline(receiver, directory, reopened);
+        pipeline.Group.RestorePending(pipeline.Checks);
+        pipeline.Start();
+        pipeline.Finish();
+
+        Assert.Equal(["1", "2", "3"], receiver.Handled.Select(c => c.AttributeChanges[0].AddedValues[0]));
+    }
+
+    /// <summary>Two DNs under ou=users,o=x whose events go to different checkers of <paramref name="checkers"/>.</summary>
+    private static (string Old, string New) OnDifferentCheckers(int checkers)
+    {
+        for (int i = 0; ; i++)
+        {
+            string old = $"cn=old{i},ou=users,o=x", renamed = $"cn=new{i},ou=users,o=x";
+            if (FilterGroup.LaneOf(old, checkers) != FilterGroup.LaneOf(renamed, checkers))
+            {
+                return (old, renamed);
+            }
+        }
+    }
+
+    private static PendingEvent Rename(string from, string to) =>
+        PendingEvent.From(ValueEvent(from, "rename") with { EventType = (int)EdirEventType.RenameEntry },
+            new ClassifiedEvent(DirectoryChangeType.ModDn, to, from, null), DateTimeOffset.UtcNow);
+
+    [Fact]
+    public void A_rename_is_delivered_after_the_entrys_earlier_events_and_before_its_later_ones_on_any_checker()
+    {
+        (string old, string renamed) = OnDifferentCheckers(2);
+        var slow = new ConcurrentDictionary<string, ManualResetEventSlim>(StringComparer.OrdinalIgnoreCase);
+        slow[old] = new ManualResetEventSlim(false); // the check of the old DN's modify takes a while
+        var receiver = new GatedHandler();
+        receiver.Open.Set();
+        using var session = new CancellationTokenSource();
+        var group = new FilterGroup(Users, [new FilterWorker(Users, receiver, NullLogger.Instance, session, null)], null);
+        Task<FilterCheck> Check(FilterGroup g, ClassifiedEvent c, CancellationToken ct)
+        {
+            if (c.ChangeType == DirectoryChangeType.Modify && slow.TryGetValue(c.Dn, out var gate))
+            {
+                gate.Wait(ct);
+            }
+            return Task.FromResult(FilterCheck.Match);
+        }
+        FilterChecker[] checkers = [.. Enumerable.Range(0, 2).Select(i =>
+            new FilterChecker(null, null, NullLogger.Instance, session, lane: i, lanes: 2) { CheckOverride = Check })];
+        var checks = new CheckStage(checkers);
+        group.Lanes[0].Start();
+        foreach (var checker in checkers)
+        {
+            checker.Start();
+        }
+
+        checks.Post(group, Mail(old, "before"));
+        checks.Post(group, Rename(old, renamed));
+        checks.Post(group, Mail(renamed, "after"));
+        Thread.Sleep(200);
+        slow[old].Set();
+        foreach (var checker in checkers)
+        {
+            checker.Complete();
+            Assert.True(checker.Completion.Within(TimeSpan.FromSeconds(10)));
+        }
+        group.Lanes[0].Complete();
+        Assert.True(group.Lanes[0].Completion.Within(TimeSpan.FromSeconds(10)));
+
+        Assert.Equal(["before", "rename", "after"],
+            receiver.Handled.Select(c => c.ChangeType == DirectoryChangeType.ModDn ? "rename" : c.AttributeChanges[0].AddedValues[0]));
+        foreach (var checker in checkers)
+        {
+            checker.Dispose();
+        }
+        group.Lanes[0].Dispose();
+    }
+
+    [Fact]
+    public void When_the_renames_checker_fails_the_new_dns_checker_stops_and_both_hand_back_their_events_in_order()
+    {
+        (string old, string renamed) = OnDifferentCheckers(2);
+        var receiver = new GatedHandler();
+        receiver.Open.Set();
+        using var session = new CancellationTokenSource();
+        var group = new FilterGroup(Users, [new FilterWorker(Users, receiver, NullLogger.Instance, session, null)], null);
+        static Task<FilterCheck> Check(FilterGroup g, ClassifiedEvent c, CancellationToken ct) =>
+            c.ChangeType == DirectoryChangeType.Modify && c.Dn.StartsWith("cn=old", StringComparison.Ordinal)
+                ? throw new InvalidOperationException("check failed")
+                : Task.FromResult(FilterCheck.Match);
+        FilterChecker[] checkers = [.. Enumerable.Range(0, 2).Select(i =>
+            new FilterChecker(null, null, NullLogger.Instance, session, onFault: () => { }, lane: i, lanes: 2) { CheckOverride = Check })];
+        var checks = new CheckStage(checkers);
+        checks.Post(group, Mail(old, "before"));
+        checks.Post(group, Rename(old, renamed));
+        checks.Post(group, Mail(renamed, "after"));
+        group.Lanes[0].Start();
+        foreach (var checker in checkers)
+        {
+            checker.Start();
+        }
+
+        foreach (var checker in checkers)
+        {
+            Assert.True(checker.Completion.Within(TimeSpan.FromSeconds(10)));
+        }
+
+        Assert.Empty(receiver.Handled);
+        var left = CheckStage.InOrder(checkers.Select(c => c.TakeLeftovers()));
+        Assert.Equal(["before", "rename", "after"],
+            left.Select(i => i.Event.Change.ChangeType == DirectoryChangeType.ModDn ? "rename" : i.Event.Change.Attribute!.AddedValues[0]));
+        group.Lanes[0].Complete();
+        foreach (var checker in checkers)
+        {
+            checker.Dispose();
+        }
+        group.Lanes[0].Dispose();
+    }
+
+    [Fact]
+    public void A_filter_syntax_error_does_not_count_against_the_event()
+    {
+        Assert.False(FilterChecker.CountsAgainstEvent(new Novell.Directory.Ldap.LdapException("bad filter", Novell.Directory.Ldap.LdapException.FilterError, null)));
+    }
+
+    [Theory]
+    [InlineData("(cn=jane")]
+    [InlineData("(&(cn=jane)")]
+    [InlineData("(=jane)")]
+    [InlineData("(cn~jane)")]
+    public void A_filter_with_a_syntax_error_is_refused_at_startup(string filter)
+    {
+        var options = new BerylliumOptions
+        {
+            Filters = [new MonitoredSearch { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, Filter = filter }],
+        };
+
+        string failure = Assert.Single(new SettingsValidator().Validate(null, options).Failures!);
+
+        Assert.StartsWith("Beryllium:Filters:0:Filter (filter \"users\"): ", failure);
+    }
+
+    [Theory]
+    [InlineData("(objectClass=inetOrgPerson)")]
+    [InlineData("(&(objectClass=inetOrgPerson)(!(loginDisabled=TRUE)))")]
+    [InlineData("objectClass=*")]
+    [InlineData("")]
+    public void A_valid_filter_is_accepted(string filter)
+    {
+        var options = new BerylliumOptions
+        {
+            Filters = [new MonitoredSearch { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, Filter = filter }],
+        };
+
+        Assert.True(new SettingsValidator().Validate(null, options).Succeeded);
     }
 
     [Fact]

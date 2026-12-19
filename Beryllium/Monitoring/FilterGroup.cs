@@ -159,9 +159,11 @@ internal sealed class FilterGroup : IQueueGauge
     }
 
     /// <summary>
-    /// Queues the events left in the spool by an earlier session or run, in the order they were saved, ahead of new ones:
-    /// checked ones on their entry's lane, others to <paramref name="checks"/> (without it, they are taken as checked).
-    /// Call before starting the lanes and checkers. Returns how many there were.
+    /// Queues the events left in the spool by an earlier session or run, in the order they were saved, ahead of new ones.
+    /// All go through <paramref name="checks"/>, where those checked before are not checked again: queued straight on
+    /// their lanes they would overtake an entry's earlier events still waiting for their check. Without
+    /// <paramref name="checks"/>, all are taken as checked. Call before starting the lanes and checkers. Returns how many
+    /// there were.
     /// </summary>
     public int RestorePending(CheckStage? checks = null)
     {
@@ -173,7 +175,7 @@ internal sealed class FilterGroup : IQueueGauge
         var pending = Spool.Load();
         foreach (var e in pending)
         {
-            if (e.Checked || checks is null)
+            if (checks is null)
             {
                 _lanes[LaneOf(e.Change.Dn, _lanes.Length)].RestorePending([e]);
             }

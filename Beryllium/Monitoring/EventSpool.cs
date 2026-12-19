@@ -115,6 +115,12 @@ internal sealed class EventSpool : IDisposable
     public void Update(PendingEvent e, Action<PendingEvent> saved, Action<Exception> failed) =>
         _store.Update(e.Sequence, SpoolStore.Serialize(e), () => saved(e), failed);
 
+    /// <summary>
+    /// Calls <paramref name="then"/> with <paramref name="e"/> on the writer thread once everything saved or updated
+    /// before is committed (or failed), without writing anything, so it keeps its place among their callbacks.
+    /// </summary>
+    public void After(PendingEvent e, Action<PendingEvent> then) => _store.After(() => then(e));
+
     /// <summary>Waits until everything saved, updated or removed so far is committed.</summary>
     public void Flush() => _store.Flush();
 
@@ -358,6 +364,8 @@ internal sealed class SpoolStore : IDisposable
             Run(db, tx, "UPDATE events SET body = $b WHERE seq = $s", ("$b", body), ("$s", sequence));
             return true;
         }, _ => committed(), failed);
+
+    internal void After(Action then) => Then(static (_, _) => true, _ => then(), _ => then());
 
     internal void Flush()
     {

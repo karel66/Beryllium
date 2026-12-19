@@ -67,16 +67,21 @@ internal sealed class FilterWorker : IDisposable
     /// <summary>
     /// Queues an event that passed the filter check once it is saved (as checked): a new event gets a row, one read
     /// back unchecked has its row marked checked. Runs on a filter checker and does not wait for the disk: the spool's
-    /// writer queues the event when its batch is committed, so events keep their order and a burst costs one flush.
+    /// writer queues the event when its batch is committed, so events keep their order and a burst costs one flush. One
+    /// read back already checked needs no write, but still goes through the writer, behind the events before it.
     /// </summary>
     public void Post(PendingEvent e)
     {
-        if (_spool is null || e.Sequence > 0 && e.Checked)
+        if (_spool is null)
         {
             Enqueue(e);
             return;
         }
-        if (e.Sequence == 0)
+        if (e.Sequence > 0 && e.Checked)
+        {
+            _spool.After(e, Enqueue);
+        }
+        else if (e.Sequence == 0)
         {
             _spool.Add(e with { Checked = true }, Saved, ex => NotSaved(e, ex));
         }

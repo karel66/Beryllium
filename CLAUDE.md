@@ -77,7 +77,7 @@ Naming
 ## Invariants to preserve
 
 - Delivery is at least once. An event is committed to `pending.db` before it is queued and deleted only after the handler returns. `DeliveryId` is stable across retries and restarts. `EventId` is not unique.
-- An entry's events are always checked and delivered in order: one check thread and one worker per entry DN (a rename or move follows the new DN). Filters never block each other.
+- An entry's events are always checked and delivered in order: one check thread and one worker per entry DN (a rename or move follows the new DN; when the two DNs fall to different check threads, the rename is checked on the old DN's thread while the new DN's thread holds its place). Filters never block each other.
 - Values of password attributes (`PasswordAttributes`) are never reported, logged or spooled. Passwords are never logged.
 - Changes made by `WriterAccount` are dropped for all filters (loopback prevention).
 - Write-back records are applied only from the response the filter's handler returns, and only as `WriterAccount`, the one account of the write-back pool. Values from the records are never logged (`ChangeRecord.ToString()` is LDIF with the values, so the service names a record by number, DN and change type).
