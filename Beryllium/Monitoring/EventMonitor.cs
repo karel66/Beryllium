@@ -19,7 +19,7 @@ namespace Beryllium.Monitoring;
 /// queues it for the filter check (<see cref="CheckStage"/>): a few threads shared by all filters, each with one LDAP
 /// connection, check the LDAP filter as events arrive. Events that pass go to the filter's delivery workers
 /// (<see cref="FilterGroup"/>, one by default), which call its handler and hold no LDAP connection, so filters are
-/// delivered in parallel and a slow receiver does not hold up the others or make the checks late. Within a filter,
+/// delivered in parallel and a slow handler does not hold up the others or make the checks late. Within a filter,
 /// changes to one entry are handled one at a time in event order (with one worker, all changes are); across filters
 /// there is no ordering.
 ///
@@ -101,7 +101,7 @@ public sealed class EventMonitor
 
         SpoolStore? store = null;
         Dictionary<string, EventSpool>? spools = null;
-        var handlers = new List<(MonitoredSearch Filter, IDirectoryChangeHandler Handler, EventSpool? Spool)>();
+        var handlers = new List<(MonitoredSearch Filter, IFilterHandler Handler, EventSpool? Spool)>();
         try
         {
             store = OpenStore();
@@ -218,7 +218,7 @@ public sealed class EventMonitor
         return store;
     }
 
-    private async Task RunSessionAsync(List<(MonitoredSearch Filter, IDirectoryChangeHandler Handler, EventSpool? Spool)> handlers, CancellationToken ct)
+    private async Task RunSessionAsync(List<(MonitoredSearch Filter, IFilterHandler Handler, EventSpool? Spool)> handlers, CancellationToken ct)
     {
         await WaitForStuckWorkersAsync(ct);
 
@@ -515,7 +515,7 @@ public sealed class EventMonitor
 
     /// <summary>
     /// True when the change was made by the writer account (<paramref name="writer"/>, normalized), so it is reported to
-    /// no filter: no receiver reacts to a write-back, its own or another's (loopback prevention). DNs are compared
+    /// no filter: no handler reacts to a write-back, its own or another's (loopback prevention). DNs are compared
     /// case-insensitively, ignoring spaces around ',', '=' and '+'.
     /// </summary>
     internal static bool IsWriterChange(string? writer, string? perpetrator) =>

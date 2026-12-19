@@ -32,7 +32,7 @@ namespace Beryllium.Tests
         {
             Name = name,
             BaseDn = "o=org",
-            Url = "https://idm.example/" + name,
+            Assembly = TestPlugin.Name,
             Workers = workers,
         };
 

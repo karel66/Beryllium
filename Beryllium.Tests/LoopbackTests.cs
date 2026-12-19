@@ -11,9 +11,7 @@ public class LoopbackTests
 {
     private const string Account = "cn=sync-users,ou=services,o=xiam";
 
-    private const string Url = "https://idm.example/beryllium/users";
-
-    private static MonitoredSearch Users(string? url = Url) => new() { Name = "users", BaseDn = "ou=users,o=xiam", Url = url };
+    private static MonitoredSearch Users(string? assembly = TestPlugin.Name) => new() { Name = "users", BaseDn = "ou=users,o=xiam", Assembly = assembly };
 
     [Theory]
     [InlineData(Account, true)]
@@ -27,28 +25,6 @@ public class LoopbackTests
 
     [Fact]
     public void Without_a_writer_account_nothing_is_skipped() => Assert.False(EventMonitor.IsWriterChange(null, Account));
-
-    [Theory]
-    [InlineData("https://idm.example/beryllium/users", null)]
-    [InlineData("http://localhost:5080/events", null)]
-    [InlineData("http://127.0.0.1/events", null)]
-    [InlineData("http://idm.example/events", "must use https")]
-    [InlineData("ftp://idm.example/events", "not an absolute http or https URL")]
-    [InlineData("/events", "not an absolute http or https URL")]
-    [InlineData("", "no Url is set")]
-    [InlineData(null, "no Url is set")]
-    public void A_url_must_be_https_or_local_http(string? url, string? problem)
-    {
-        var problems = Users(url: url).Problems(1).ToList();
-        if (problem is null)
-        {
-            Assert.Empty(problems);
-        }
-        else
-        {
-            Assert.Contains(problem, Assert.Single(problems));
-        }
-    }
 
     [Fact]
     public void A_protected_password_decrypts_only_to_itself()
@@ -77,7 +53,7 @@ public class LoopbackTests
     [Fact]
     public void The_validator_reports_every_filter()
     {
-        var options = new BerylliumOptions { Filters = [Users(url: "ftp://idm.example/"), Users(url: "http://idm.example/")], Rest = { Seed = RequestSignerTests.TestSeed } };
+        var options = new BerylliumOptions { Filters = [Users(assembly: "Missing.One"), Users(assembly: "Missing.Two")] };
         var result = new SettingsValidator().Validate(null, options);
         Assert.True(result.Failed);
         Assert.Equal(2, result.Failures!.Count());
@@ -90,7 +66,6 @@ public class LoopbackTests
         {
             Credentials = new Credentials { User = "cn=admin,ou=users,o=sys", Password = "plain" },
             Filters = [Users()],
-            Rest = { Seed = RequestSignerTests.TestSeed },
         };
         var problem = Assert.Single(new SettingsValidator().Validate(null, options).Failures!);
         Assert.StartsWith("Beryllium:Credentials (monitor account): Password cannot be decrypted", problem);
@@ -103,19 +78,19 @@ public class LoopbackTests
     }
 
     [Fact]
-    public void The_url_binds_from_configuration()
+    public void The_assembly_and_handler_settings_bind_from_configuration()
     {
         var options = new BerylliumOptions();
         new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Beryllium:Filters:0:Name"] = "users",
-            ["Beryllium:Filters:0:Url"] = "https://idm.example/users",
-            ["Beryllium:Rest:TimeoutSeconds"] = "5",
+            ["Beryllium:Filters:0:Assembly"] = "Acme.Handlers",
+            ["Beryllium:Handlers:MaxRetryDelaySeconds"] = "60",
         }).Build().GetSection(BerylliumOptions.SectionName).Bind(options);
 
         var filter = Assert.Single(options.Filters);
-        Assert.Equal(5, options.Rest.TimeoutSeconds);
-        Assert.Equal(300, options.Rest.MaxRetryDelaySeconds);
-        Assert.Equal("users → https://idm.example/users", filter.ToString());
+        Assert.Equal(60, options.Handlers.MaxRetryDelaySeconds);
+        Assert.Equal("Handlers", options.Handlers.Path);
+        Assert.Equal("users → Acme.Handlers", filter.ToString());
     }
 }

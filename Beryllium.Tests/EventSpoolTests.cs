@@ -307,7 +307,7 @@ public sealed class EventSpoolTests : IDisposable
         Assert.EndsWith(Path.Combine("Beryllium", "PendingEvents"), new BerylliumOptions().EffectivePendingEventsDirectory);
     }
 
-    private sealed class RecordingHandler : IDirectoryChangeHandler
+    private sealed class RecordingHandler : IFilterHandler
     {
         public List<DirectoryChangeEvent> Changes { get; } = [];
 
@@ -318,7 +318,7 @@ public sealed class EventSpoolTests : IDisposable
         }
     }
 
-    private sealed class BlockingHandler : IDirectoryChangeHandler
+    private sealed class BlockingHandler : IFilterHandler
     {
         public ManualResetEventSlim Entered { get; } = new();
 

@@ -111,7 +111,7 @@ public sealed class MonitorStartupTests : IDisposable
         var handler = new DelegateHandler(async (_, ct) =>
         {
             enteredFirst.TrySetResult();
-            await Task.Delay(TimeSpan.FromMinutes(5), ct); // simulates RestHandler waiting on a down receiver
+            await Task.Delay(TimeSpan.FromMinutes(5), ct); // simulates a handler waiting on a down system
         });
 
         using var stop = new CancellationTokenSource();
@@ -426,17 +426,17 @@ public sealed class MonitorStartupTests : IDisposable
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class DelegateHandler(Func<DirectoryChangeEvent, CancellationToken, Task> handle) : IDirectoryChangeHandler
+    private sealed class DelegateHandler(Func<DirectoryChangeEvent, CancellationToken, Task> handle) : IFilterHandler
     {
         public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct) => handle(change, ct);
     }
 
-    private sealed class Factory(Func<MonitoredSearch, IDirectoryChangeHandler> create) : IFilterHandlerFactory
+    private sealed class Factory(Func<MonitoredSearch, IFilterHandler> create) : IFilterHandlerFactory
     {
-        public IDirectoryChangeHandler Create(MonitoredSearch filter) => create(filter);
+        public IFilterHandler Create(MonitoredSearch filter) => create(filter);
     }
 
-    private sealed class DisposableHandler : IDirectoryChangeHandler, IDisposable
+    private sealed class DisposableHandler : IFilterHandler, IDisposable
     {
         public bool Disposed { get; private set; }
 

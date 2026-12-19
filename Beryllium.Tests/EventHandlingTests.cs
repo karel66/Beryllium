@@ -194,7 +194,7 @@ public class FilterWorkerTests
         Assert.Equal(2, handler.Calls);
     }
 
-    private sealed class ThrowingHandler : Beryllium.Handlers.IDirectoryChangeHandler
+    private sealed class ThrowingHandler : Beryllium.Handlers.IFilterHandler
     {
         public int Calls;
 

@@ -1,7 +1,6 @@
 using Beryllium.API;
 using Beryllium.Diagnostics;
 using Beryllium.Handlers;
-using Beryllium.Http;
 using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
@@ -16,9 +15,8 @@ using MsOptions = Microsoft.Extensions.Options.Options;
 namespace Beryllium.Tests.Integration
 {
     /// <summary>
-    /// The users filter with <see cref="GroupMembershipResponder"/> as its receiver, against a live eDirectory: the
-    /// monitor's account changes a user's <c>groupMembership</c>, the monitor reports it, the responder answers with
-    /// LDIF, and Beryllium writes it back as the <c>WriterAccount</c>, so the groups' <c>member</c> follows.
+    /// The users filter with <see cref="GroupMembershipResponder"/> as its handler, against a live eDirectory: the
+    /// monitor's account changes a user's <c>groupMembership</c>, the monitor reports it, the responder returns LDIF, and Beryllium writes it back as the <c>WriterAccount</c>, so the groups' <c>member</c> follows.
     /// It CREATES objects, only inside a temporary container ou=beryllium-test-&lt;id&gt; under
     /// IntegrationTest:TempParentDn (default o=org), which it removes again. Needs Beryllium:WriterAccount with a User
     /// other than the monitor's and a Password, with write rights on the groups.
@@ -64,19 +62,17 @@ namespace Beryllium.Tests.Integration
                 Scope = SearchScope.Subtree,
                 Filter = "(objectClass=inetOrgPerson)",
                 Attributes = [GroupMembershipResponder.Attribute],
-                Url = "https://receiver.test/users",
+                Assembly = TestPlugin.Name,
             };
             options.Filters = [filter];
 
-            byte[] key = RequestSigner.DecodeSeed(options.Rest.Seed);
             LdapConnectionFactory factory = new(MsOptions.Create(options), NullLogger<LdapConnectionFactory>.Instance);
             using BerylliumMetrics metrics = new();
             using MetricCapture capture = new(metrics);
             using LdapConnectionPool pool = new(MsOptions.Create(options), factory, TimeProvider.System,
                 new TestOutputLogger<LdapConnectionPool>(output), metrics);
-            GroupMembershipResponder responder = new(key, TimeProvider.System);
-            RestHandler handler = new(filter, responder, new RequestSigner(key, TimeProvider.System), options,
-                new TestOutputLogger<RestHandler>(output), metrics, pool);
+            GroupMembershipResponder responder = new();
+            PluginFilterHandler handler = new(filter, responder, options, new TestOutputLogger<PluginFilterHandler>(output), metrics, pool);
             EventMonitor monitor = new(options, factory, new SingleHandlerFactory(handler), NullLogger<EventMonitor>.Instance);
 
             using LdapConnection admin = await factory.CreateBoundConnectionAsync(ct);
@@ -104,7 +100,7 @@ namespace Beryllium.Tests.Integration
                 await WaitForAsync(admin, admins, user, isMember: false, ct);
                 Assert.True(await IsMemberAsync(admin, staff, user, ct));
 
-                Assert.Equal(0, responder.Refused);
+                Assert.Equal(3, responder.Scripts.Count);
                 Assert.Equal(3, capture.Sum("beryllium.writeback.records", ("outcome", "applied")));
                 Assert.Empty(capture.Recorded("beryllium.writeback.refused"));
                 Assert.Equal(0, capture.Sum("beryllium.writeback.records", ("outcome", "failed")));

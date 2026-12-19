@@ -57,7 +57,7 @@ users: "Worker thread 'Filter users'" {
   direction: down
   queue: "queue" {shape: queue}
   check: "LDAP Filter matches?\n(objectClass=Person)\nbase search, no attributes" {class: decision}
-  handler: "UsersHandler" {class: step}
+  handler: "PluginFilterHandler\nlogs the change, calls the\nfilter's Assembly handler" {class: step}
   queue -> check
   check -> handler: "yes, or entry gone /\nunreadable / delete"
 }
@@ -66,7 +66,7 @@ groups: "Worker thread 'Filter groups'" {
   direction: down
   queue: "queue" {shape: queue}
   check: "LDAP Filter matches?\n(objectClass=groupOfNames)" {class: decision}
-  handler: "GroupsHandler" {class: step}
+  handler: "PluginFilterHandler\nlogs the change, calls the\nfilter's Assembly handler" {class: step}
   queue -> check
   check -> handler: "yes, or entry gone /\nunreadable / delete"
 }
@@ -83,7 +83,7 @@ monitor.route -> spool: "saved before queuing"
 spool -> users.queue: "replayed first\nafter a restart" {style.stroke-dash: 3}
 users.handler -> spool: "deleted when handled" {style.stroke-dash: 3}
 
-log: "LoggingFilterHandler (base)\nlog: console / Event Log" {class: step}
+log: "Handlers/<Assembly>/<Assembly>.dll\nIDirectoryChangeHandler.HandleAsync\nreturns LDIF to write back, or null" {class: step}
 users.handler -> log
 groups.handler -> log
 

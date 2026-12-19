@@ -12,14 +12,14 @@ A .NET 10 Windows service that watches NetIQ/OpenText eDirectory and reports obj
   - `AttributeChanges` holds at most one entry: the attribute and the single value the event carries (`Added` or `Removed`; `Removed` with no value means the whole attribute was removed). There are no old values: one LDAP operation produces several changes, for example a replace gives `Removed` per old value, `Removed` for the attribute and `Added` per new value.
   - The change also carries `DeliveryId` (unique per filter, kept across replays), `EventType`, `EventId` (DS timestamp `seconds.replica.event`, not unique), `EventTime`, `Perpetrator`, `ObjectClass`, `Syntax` and `Replayed`. `DetectedAt` is when the service received the event, not when the handler runs.
 - **Password changes**: reported from the `ChangePassword` event as `PasswordChange`, without values. Value events on `PasswordAttributes` are never reported. The defaults include `privateKey` and `publicKey`, because that is where an LDAP password change shows up on eDirectory.
-- **Pending events**: with `PersistPendingEvents` (on by default), every event that passes a filter's check is committed to disk before it is queued for delivery, and deleted once the handler has returned; events the filter rejects are never written. Events still waiting for their check when a session ends or the service stops are written too, marked unchecked, and checked when read back; a crash loses those, since they were only in memory. Events still queued when the service stops, crashes or reconnects, or when a worker is cancelled, are therefore handled by the filter's next session, before any new event, with `Replayed = true`. Delivery is **at least once**: if the service stops while a handler is running, that event is handled again, so handlers should cope with repeats (`DeliveryId` identifies an event; `EventId` is not unique). A handler that throws does not get the event again. An event whose filter check fails (ending the session) is retried in the next session and dropped, with an error, after 3 failures; server-wide errors (connection lost, timeouts, server busy or unavailable, a failed reconnect or bind) don't count, since they say nothing about the event. Only events saved to disk are counted (a failing event is saved for this). A dropped event is moved to the `poison_events` table with the last error. An event saved after passing its check is not checked again when replayed, so a receiver that was down for hours still gets changes to entries deleted or renamed since; one saved unchecked is checked against the directory as it is when read back. Events are kept in one SQLite database, `pending.db` in `PendingEventsDirectory` (default `%ProgramData%\Beryllium\PendingEvents`), in WAL mode with full sync: table `events` holds each filter's queued events in order, `poison_events` the ones set aside. One writer thread commits whatever is queued in one transaction, so a burst costs one flush rather than one per event; an event is queued for delivery only once its batch is committed (the filter checks go on meanwhile), while deleting a handled event is not waited for (if the deletion is lost in a crash, the event is handled again). The database holds DNs and attribute values (never password attributes), so when the service creates the folder, only SYSTEM, Administrators and the account that created it can open it. An existing folder keeps its permissions: if it was created by a console run under another account, the service can't write it and refuses to start, naming the folder and the `icacls` command to fix it (see the install steps). The folder is locked while in use, so a second Beryllium process (a console run next to the service) refuses to start instead of replaying or deleting the service's events; give it its own `PendingEventsDirectory`. Filter names must be unique, since events are stored under them. An event that cannot be read back is moved to `poison_events` and logged; events of a filter that is no longer configured stay in the database, are logged at startup and are not handled. A database that cannot be opened (damaged) stops the service with a message; move it aside to start with an empty one. `Beryllium.exe --pending` lists the pending and set-aside events per filter, also while the service runs. If the disk cannot be written, events are kept in memory only and an error is logged until writing works again.
+- **Pending events**: with `PersistPendingEvents` (on by default), every event that passes a filter's check is committed to disk before it is queued for delivery, and deleted once the handler has returned; events the filter rejects are never written. Events still waiting for their check when a session ends or the service stops are written too, marked unchecked, and checked when read back; a crash loses those, since they were only in memory. Events still queued when the service stops, crashes or reconnects, or when a worker is cancelled, are therefore handled by the filter's next session, before any new event, with `Replayed = true`. Delivery is **at least once**: if the service stops while a handler is running, that event is handled again, so handlers should cope with repeats (`DeliveryId` identifies an event; `EventId` is not unique). A handler that throws does not get the event again. An event whose filter check fails (ending the session) is retried in the next session and dropped, with an error, after 3 failures; server-wide errors (connection lost, timeouts, server busy or unavailable, a failed reconnect or bind) don't count, since they say nothing about the event. Only events saved to disk are counted (a failing event is saved for this). A dropped event is moved to the `poison_events` table with the last error. An event saved after passing its check is not checked again when replayed, so a handler whose system was down for hours still gets changes to entries deleted or renamed since; one saved unchecked is checked against the directory as it is when read back. Events are kept in one SQLite database, `pending.db` in `PendingEventsDirectory` (default `%ProgramData%\Beryllium\PendingEvents`), in WAL mode with full sync: table `events` holds each filter's queued events in order, `poison_events` the ones set aside. One writer thread commits whatever is queued in one transaction, so a burst costs one flush rather than one per event; an event is queued for delivery only once its batch is committed (the filter checks go on meanwhile), while deleting a handled event is not waited for (if the deletion is lost in a crash, the event is handled again). The database holds DNs and attribute values (never password attributes), so when the service creates the folder, only SYSTEM, Administrators and the account that created it can open it. An existing folder keeps its permissions: if it was created by a console run under another account, the service can't write it and refuses to start, naming the folder and the `icacls` command to fix it (see the install steps). The folder is locked while in use, so a second Beryllium process (a console run next to the service) refuses to start instead of replaying or deleting the service's events; give it its own `PendingEventsDirectory`. Filter names must be unique, since events are stored under them. An event that cannot be read back is moved to `poison_events` and logged; events of a filter that is no longer configured stay in the database, are logged at startup and are not handled. A database that cannot be opened (damaged) stops the service with a message; move it aside to start with an empty one. `Beryllium.exe --pending` lists the pending and set-aside events per filter, also while the service runs. If the disk cannot be written, events are kept in memory only and an error is logged until writing works again.
 - **Gaps**: eDirectory cannot replay events, so changes made while no stream is open (service stopped, connection lost, reconnect back-off) are **not reported**. After a reconnect the service logs a warning with the period that was missed. There is no baseline or resync.
-- **Filter checks**: the event reader maps each event once and, for every filter whose base DN, scope, attributes and change types match, queues it for the filter check. `FilterCheckWorkers` threads (default 2, 1 to 32; named `Filter check #1`, ...), shared by all filters, each with one LDAP connection, check events as they arrive, so a change is judged against the entry as it is moments after the change, however slow the receiver. An entry's events always go to the same thread, so they are checked in order. Each thread queues up to 10,000 events; when one is full the event reader waits for it (eDirectory's events then wait in the stream). When a check thread's LDAP connection has dropped (idle timeout, firewall), it opens a new one and tries again; if that fails too, it ends the session, which reconnects. The service refuses to start if `FilterCheckWorkers` is outside 1 to 32.
+- **Filter checks**: the event reader maps each event once and, for every filter whose base DN, scope, attributes and change types match, queues it for the filter check. `FilterCheckWorkers` threads (default 2, 1 to 32; named `Filter check #1`, ...), shared by all filters, each with one LDAP connection, check events as they arrive, so a change is judged against the entry as it is moments after the change, however slow the handler. An entry's events always go to the same thread, so they are checked in order. Each thread queues up to 10,000 events; when one is full the event reader waits for it (eDirectory's events then wait in the stream). When a check thread's LDAP connection has dropped (idle timeout, firewall), it opens a new one and tries again; if that fails too, it ends the session, which reconnects. The service refuses to start if `FilterCheckWorkers` is outside 1 to 32.
 - **Worker threads and one handler per filter**: events that pass the check go to the filter's delivery worker. Each filter has one worker by default; a worker is a dedicated thread (named `Filter <name>`) with its own queue and no LDAP connection, so filters run in parallel and a slow handler only delays its own filter. With one worker, a filter's changes are handled one at a time in event order; across filters there is no ordering.
-- **More workers per filter**: set a filter's `"Workers": 4` (1 to 32) to handle different entries in parallel. Each event goes to a worker (`Filter <name> #2`, ...) chosen by its entry's DN, so changes to one entry are still handled one at a time and in event order; changes to different entries are not ordered against each other. A rename or move goes to the worker of the new DN, where the entry's later changes go too; changes still queued under the old DN may be sent alongside it. Events replayed after a restart go to the same worker as before. The filter's handler is shared, so with `Workers` above 1 the receiver gets up to that many requests at once (never two for the same entry). When the receiver is down or busy, the workers of a filter wait together: after a failure none of them sends until the wait is over, then one sends a probe, and the others go on once it gets through (see **REST**). The service refuses to start if `Workers` is outside 1 to 32. When a session ends on its own, the check threads finish what is queued and then the workers do, within 30 seconds in all; a thread still busy then is cancelled (a check thread's LDAP connection is dropped; queued events stay on disk for the next session). Stopping the service, also during that wait, cancels check threads and workers at once, without waiting on retries, and leaves in-flight and queued events on disk (with `PersistPendingEvents` off they are dropped, with a warning naming how many); if a handler ignores cancellation, shutdown waits up to 10 seconds (the host allows 25 seconds in all) and the next session waits for it to return (logging a warning once a minute), so an entry's changes are never handled by two threads at once.
-- **Loopback prevention**: `Beryllium:WriterAccount` (`{ "User": "<dn>", "Password": "…" }`) is the one account Beryllium writes back as (see *Write-back*). Changes whose perpetrator is that DN are reported to no filter (compared case-insensitively, ignoring spaces around `,` and `=`), so no receiver reacts to writes made on any receiver's behalf. They are dropped on the reader side, before they are checked, queued or saved, and logged at `Debug`. Without a `Password` the account only marks changes to skip; without a `WriterAccount` nothing is skipped and nothing is written back. Changes made by other tools under that account are not reported either, so give Beryllium an account of its own. The service refuses to start if its user is not an LDAP DN. Verified live by the loopback integration test: two filters watch a temporary container; a change by the monitor's account (`Beryllium:Credentials`) reaches both, a change by the `WriterAccount` reaches neither.
-- **Handlers**: every filter sends its changes to its `Url` (see *REST*); the service refuses to start if a filter has none. One handler per filter lives as long as the monitoring session. Exceptions thrown by a handler are logged and the worker carries on.
-- **REST**: `RestHandler` writes each change to the log file (and to the console in a console run) and sends it to the filter's `"Url": "https://…"` with an HTTP `POST` as JSON (camelCase, enums as strings, times ISO 8601): `filter` (its name), `deliveryId`, then the change: `changeType`, `eventType`, `dn`, `previousDn`, `attributeChanges` (`attribute`, `kind`, `addedValues`, `removedValues`), `perpetrator`, `objectClass`, `changeTime`, `replayed`. The change's `EventId`, `EventTime`, `Syntax` and `DetectedAt` are not sent (they are in the log); `changeTime` is the time of the change where eDirectory gives it, otherwise when the service received the event. The header `X-Beryllium-Delivery-Id` carries `deliveryId`: a GUID made when the event is queued for the filter and saved with it, so it is the same on every attempt and after a restart, and never shared by two changes. A 2xx answer means delivered; its body may carry LDIF records for Beryllium to apply (see *Write-back*). No answer within `Beryllium:Rest:TimeoutSeconds` (30), 408, 429 or 5xx is tried again after 1 s, doubling up to `Rest:MaxRetryDelaySeconds` (300), each wait randomized by ±25 % so services and filters sharing a receiver do not retry in step, or after the server's `Retry-After` (plus up to 25 %, never earlier), until it succeeds. The wait is per filter, not per worker: while it runs none of the filter's workers sends, so a receiver that is coming back is not hit by every worker at once, and an event that arrives meanwhile waits instead of running into its own timeout. When the wait is over, one worker sends its event as a probe: another transient failure starts a wait twice as long, while any other answer (2xx, or a refusal such as 400) lets all workers go on and resets the wait to 1 s; the filter's later events wait (with more than one worker, only those on the same worker), keeping the order, and stay in the pending-events folder. Any other answer (400, 401, 404, ...) is logged as an error with the start of the answer and the event is dropped. Since delivery is at least once (a stop or reconnect during a retry sends the event again later), the receiver should ignore a `deliveryId` it has seen. The URL is required and must be `https`, or `http` to localhost; the service refuses to start otherwise. The shipped `appsettings.json` has placeholder `http://127.0.0.1:5080/...` URLs; set the real ones in the server settings file. Every request is signed (see *Request signing*).
+- **More workers per filter**: set a filter's `"Workers": 4` (1 to 32) to handle different entries in parallel. Each event goes to a worker (`Filter <name> #2`, ...) chosen by its entry's DN, so changes to one entry are still handled one at a time and in event order; changes to different entries are not ordered against each other. A rename or move goes to the worker of the new DN, where the entry's later changes go too; changes still queued under the old DN may be sent alongside it. Events replayed after a restart go to the same worker as before. The filter's handler is shared, so with `Workers` above 1 it gets up to that many calls at once (never two for the same entry). When the handler reports a transient failure, the workers of a filter wait together: after a failure none of them calls the handler until the wait is over, then one hands over a probe, and the others go on once it gets through (see **Retries**). The service refuses to start if `Workers` is outside 1 to 32. When a session ends on its own, the check threads finish what is queued and then the workers do, within 30 seconds in all; a thread still busy then is cancelled (a check thread's LDAP connection is dropped; queued events stay on disk for the next session). Stopping the service, also during that wait, cancels check threads and workers at once, without waiting on retries, and leaves in-flight and queued events on disk (with `PersistPendingEvents` off they are dropped, with a warning naming how many); if a handler ignores cancellation, shutdown waits up to 10 seconds (the host allows 25 seconds in all) and the next session waits for it to return (logging a warning once a minute), so an entry's changes are never handled by two threads at once.
+- **Loopback prevention**: `Beryllium:WriterAccount` (`{ "User": "<dn>", "Password": "…" }`) is the one account Beryllium writes back as (see *Write-back*). Changes whose perpetrator is that DN are reported to no filter (compared case-insensitively, ignoring spaces around `,` and `=`), so no handler reacts to writes made on any handler's behalf. They are dropped on the reader side, before they are checked, queued or saved, and logged at `Debug`. Without a `Password` the account only marks changes to skip; without a `WriterAccount` nothing is skipped and nothing is written back. Changes made by other tools under that account are not reported either, so give Beryllium an account of its own. The service refuses to start if its user is not an LDAP DN. Verified live by the loopback integration test: two filters watch a temporary container; a change by the monitor's account (`Beryllium:Credentials`) reaches both, a change by the `WriterAccount` reaches neither.
+- **Handlers**: every filter names the .NET assembly that handles its changes in `"Assembly": "Acme.Handlers"` (see *Handler assemblies*); the service refuses to start if a filter has none, or if the assembly is missing or has no handler class. Each filter gets its own handler object, which lives as long as the monitoring session. Every change is written to the log file (and to the console in a console run) before the handler gets it, as a `DirectoryChangeEvent`.
+- **Retries**: a handler that throws `Beryllium.API.TransientHandlerException` (the system it talks to is down or busy) gets the same event again after 1 s, doubling up to `Handlers:MaxRetryDelaySeconds` (300), each wait randomized by ±25 % so filters sharing a system do not retry in step, or after the exception's `RetryAfter` (plus up to 25 %, never earlier), until it succeeds. The wait is per filter, not per worker: while it runs none of the filter's workers calls the handler, so a system that is coming back is not hit by every worker at once. When the wait is over, one worker hands its event over as a probe: another transient failure starts a wait twice as long, while any other outcome (success, or any other exception) lets all workers go on and resets the wait to 1 s; the filter's later events wait (with more than one worker, only those on the same worker), keeping the order, and stay in the pending-events folder. Any other exception is logged as an error and the event is dropped: it is not handed over again. Since delivery is at least once (a stop or reconnect during a retry hands the event over again later), a handler should ignore a `DeliveryId` it has seen.
 
 ## eDirectory prerequisites
 
@@ -55,7 +55,7 @@ The rename/move, password, loopback, write-back and group-membership tests creat
 Settings are read from two files, in this order:
 
 1. `appsettings.json` next to `Beryllium.exe`: the shipped defaults, replaced by each new release.
-2. `..\config\appsettings.json`, the **server settings file**: one folder up from `Beryllium.exe`, then `config`. With the install folder below that is `C:\Services\config\appsettings.json`. It is not part of the published package, so a new release never overwrites it. Put each server's own values here (`Host`, `Credentials`, `Rest:Seed`, certificate settings, filters' `Account` and `Url`, ...). It is optional; the log says at startup whether it was found.
+2. `..\config\appsettings.json`, the **server settings file**: one folder up from `Beryllium.exe`, then `config`. With the install folder below that is `C:\Services\config\appsettings.json`. It is not part of the published package, so a new release never overwrites it. Put each server's own values here (`Host`, `Credentials`, `WriterAccount`, certificate settings, filters' `Assembly`, ...). It is optional; the log says at startup whether it was found.
 
 A setting in the server file overrides the same setting in `appsettings.json`; settings it leaves out keep their shipped value. User secrets (in Development), environment variables (`Beryllium__Host`) and command-line arguments (`--Beryllium:Host=...`) override both. Changes take effect when the service is restarted. The repository has a template in `config\appsettings.json`, which `dotnet run` also picks up during development.
 
@@ -74,7 +74,7 @@ The account the monitor binds with (it needs administrative rights to monitor ev
   "Credentials": { "User": "cn=admin,ou=users,ou=administration,o=sys", "Password": "<output of Beryllium.exe --protect>" },
   "WriterAccount": { "User": "cn=a1,ou=accounts,ou=administration,o=sys", "Password": "<output of Beryllium.exe --protect>" },
   "Filters": [
-    { "Name": "users", ..., "Url": "https://idm.example/beryllium/users", "Workers": 1 }
+    { "Name": "users", ..., "Assembly": "Acme.Handlers", "Workers": 1 }
   ]
 }
 ```
@@ -109,67 +109,68 @@ type the password twice (it is not shown), and put the printed value (`cms:…`)
 
 To replace the certificate, list both thumbprints in `Certificates` (a value made then decrypts with either), run `--protect` again for each password, and remove the old certificate once every value is new. `--protect` refuses an expired certificate. A value decrypts only where its certificate and private key are installed, so copying the settings file to another server does not give the passwords away; run `--protect` there for that server's certificate.
 
-The values can also be set as environment variables, e.g. `Beryllium__Credentials__Password` or `Beryllium__WriterAccount__Password`, and a filter's settings by its position in `Filters` (0 = first), e.g. `Beryllium__Filters__0__Url`. Without `Beryllium:Credentials` the monitor binds anonymously, which eDirectory refuses for event monitoring.
+The values can also be set as environment variables, e.g. `Beryllium__Credentials__Password` or `Beryllium__WriterAccount__Password`, and a filter's settings by its position in `Filters` (0 = first), e.g. `Beryllium__Filters__0__Assembly`. Without `Beryllium:Credentials` the monitor binds anonymously, which eDirectory refuses for event monitoring.
 
-For development, `appsettings.Development.json` holds the lab host, credentials, sample signing seed and a certificate thumbprint in `CurrentUser\My` (no elevation needed to make one: use `-CertStoreLocation Cert:\CurrentUser\My` and skip the icacls step), and `--protect` reads it when `DOTNET_ENVIRONMENT=Development`. Those encrypted credentials decrypt only on the computer that has that certificate.
+For development, `appsettings.Development.json` holds the lab host, credentials and a certificate thumbprint in `CurrentUser\My` (no elevation needed to make one: use `-CertStoreLocation Cert:\CurrentUser\My` and skip the icacls step), and `--protect` reads it when `DOTNET_ENVIRONMENT=Development`. Those encrypted credentials decrypt only on the computer that has that certificate.
 
-### Request signing
+### Handler assemblies
 
-Every POST carries two headers that let the receiver check who sent it, that the body is unchanged and that it is recent:
+A handler is a class in a .NET assembly (a `.dll`) that Beryllium loads at startup. The assembly lives in the
+handlers folder, `Handlers:Path` (default `Handlers`, taken from the folder of `Beryllium.exe` when relative; with the
+install folder below that is `C:\Services\Beryllium\Handlers`), either in a folder of its own with its dependencies,
+`Handlers\Acme.Handlers\Acme.Handlers.dll` (the output of `dotnet publish` for the handler project), or directly as
+`Handlers\Acme.Handlers.dll`. A filter names it without the `.dll`:
 
+```json
+"Beryllium": {
+  "Handlers": { "Path": "Handlers", "MaxRetryDelaySeconds": 300 },
+  "Filters": [
+    { "Name": "users", "BaseDn": "ou=users,o=org", "Assembly": "Acme.Handlers", "Workers": 1, "Target": "https://idm.example/users" }
+  ]
+}
 ```
-X-Beryllium-Timestamp: 1765526401
-X-Beryllium-Signature: sha256=3f0a…(64 lowercase hex digits)
+
+The assembly references `Beryllium.API` (plain `net10.0`, no Windows dependency) and has exactly one public,
+non-abstract class implementing `Beryllium.API.IDirectoryChangeHandler`:
+
+```csharp
+public sealed class UserHandler(IConfigurationSection settings, ILogger<UserHandler> logger) : IDirectoryChangeHandler
+{
+    public async Task<string?> HandleAsync(DirectoryChangeEvent change, CancellationToken ct)
+    {
+        // Act on the change; return an LDIF script for Beryllium to write back, or null.
+        return null;
+    }
+}
 ```
 
-| Setting | Required | Meaning |
+- **Constructor**: Beryllium creates one instance per filter. Its constructor may take `ILogger<T>`, `TimeProvider`,
+  `IConfiguration` (all settings) and `IConfigurationSection`: the filter's own section, `Beryllium:Filters:<n>`, so a
+  handler reads its own settings (like `Target` above) from the filter that uses it. A constructor that throws stops the
+  service with the error.
+- **Calls**: with `Workers` above 1 the handler gets up to that many calls at once (never two for the same entry), so
+  it must be thread-safe. Calls are cancelled when the service stops; a handler that ignores the token delays shutdown.
+- **Result**: `null` (or a script of only comments) means nothing to write back; a script is applied as described in
+  *Write-back*. `TransientHandlerException` asks for the event again (see *Retries*); any other exception drops it.
+- **Disposal**: a handler that implements `IDisposable` or `IAsyncDisposable` is disposed when the session ends.
+- **Loading**: each assembly is loaded once, in a load context of its own, so handlers can use their own versions of
+  libraries. `Beryllium.API` and the `Microsoft.Extensions.*` libraries the service has are always the service's,
+  so the types match; a copy in the handler's folder is ignored. Loading runs the assembly's code with the service
+  account's rights, so only put trusted assemblies in the handlers folder and let only administrators write to it.
+- **Checked at startup**: a filter without `Assembly`, a name with a path or `.dll`, an assembly that is missing or does
+  not load, or one with no handler class or more than one stops the service with a message naming the filter.
+
+| Setting | Default | Meaning |
 |---|---|---|
-| `Beryllium:Rest:Seed` | yes | Shared secret: exactly 32 base32 characters (`A`–`Z`, `2`–`7`, no `=`), which is 20 bytes, or that seed encrypted with `Beryllium.exe --protect` (`cms:…`, recommended). All filters use it. Never written to the log. |
-
-`X-Beryllium-Timestamp` is the Unix time in seconds when the attempt is sent. The signature is HMAC-SHA256, keyed with
-the 20 bytes the seed decodes to, over the UTF-8 bytes of `{timestamp}.{deliveryId}.{rawBody}`: the timestamp header as
-sent, the `X-Beryllium-Delivery-Id` header (lowercase GUID with hyphens) and the request body exactly as received. Each
-attempt is signed just before it is sent, so a retry has a new timestamp and signature; the body and delivery id stay the
-same. There is no `Authorization` header.
-
-A receiver that verifies it should:
-
-1. Read the raw body before parsing it (JSON parsed and written again would not match).
-2. Compute the signature and compare it with the header in constant time (e.g. `CryptographicOperations.FixedTimeEquals`).
-3. Refuse a timestamp more than a few minutes from its own clock (5 minutes is usual), and a signature it has already
-   accepted within that window: that is a replay. Keep the clocks synchronised with NTP, but a few seconds of drift do not matter.
-4. As before, ignore a `deliveryId` it has already handled: a retry is a new, valid request for the same change.
-
-A receiver that answers `401` makes the event dropped like any other refusal, and the error in the log says to check the
-seed and the clocks.
-
-A .NET receiver can reference `Beryllium.API` (plain `net10.0`) and use the code the service signs with:
-`BerylliumSignature.KeyFromSeed(seed)` turns the plain seed into the key, and
-`BerylliumSignature.Verify(key, timestampHeader, signatureHeader, deliveryId, rawBody, DateTimeOffset.UtcNow, BerylliumSignature.DefaultTolerance)`
-returns `Ok`, `Missing`, `Malformed`, `Mismatch` or `Skewed` (steps 2 and 3; the receiver still remembers the signatures
-it accepted, to refuse replays). The header names are constants of the same class.
-
-`appsettings.Development.json` contains the sample seed from Rubidium's README for local development; the shipped
-`appsettings.json` leaves `Rest:Seed` empty. Set a new random seed for each
-installation in the server settings file and give the same plain seed to the receivers. A missing or malformed seed, or
-a `cms:` value the service account can't decrypt, stops the service at startup. To make a seed and encrypt it in
-PowerShell:
-
-```powershell
-$a = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'; $b = [byte[]]::new(32); [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); $seed = -join ($b | ForEach-Object { $a[$_ % 32] })
-$seed | C:\Services\Beryllium\Beryllium.exe --protect
-```
-
-Put the printed `cms:…` value in `Rest:Seed` and hand `$seed` to the receivers over a safe channel. The seed is a secret:
-anyone who has it can sign requests. The signature does not hide the body; use `https://` URLs so changes can't be read off the network. Redirects (`3xx`)
-are not followed; set `Url` to the final endpoint.
+| `Handlers:Path` | `Handlers` | folder of the handler assemblies, relative to `Beryllium.exe` or absolute |
+| `Handlers:MaxRetryDelaySeconds` | `300` | longest wait between retries of a transient failure (and of write-back), 1 to 86400 |
 
 ### Write-back
 
-A receiver can answer an event with changes for Beryllium to make in eDirectory: a 2xx answer whose body is an LDIF
-script (RFC 2849) of change records. Beryllium applies them in order, bound as `Beryllium:WriterAccount`, which
+A handler can return changes for Beryllium to make in eDirectory: an LDIF script (RFC 2849) of change records, as
+the string `HandleAsync` returns. Beryllium applies them in order, bound as `Beryllium:WriterAccount`, which
 therefore needs a `Password`; it is the same account for every filter. Changes it makes are reported to no filter
-(*Loopback prevention*), not even to other filters: one filter's write-back does not reach another filter's receiver.
+(*Loopback prevention*), not even to other filters: one filter's write-back does not reach another filter's handler.
 
 ```
 version: 1
@@ -195,27 +196,19 @@ deleteoldrdn: 1
   `replace:`, each ended by `-`) or `modrdn`/`moddn` (`newrdn`, `deleteoldrdn`, optional `newsuperior`). Not supported, so
   refused: values from a URL (`name:< file:...`), `control:` lines, `increment:`, and content records without a
   `changetype`.
-- **Answer**: UTF-8, at most 1 MB, `Content-Type` `text/plain`, `application/ldif` or `text/x-ldif`. A `204`, an empty
-  body, or one of only blank lines, comments and `version: 1` means nothing to apply, and needs no signature.
-- **Signed**: the receiver signs the answer exactly as Beryllium signs a request, with the same seed, over
-  `{timestamp}.{deliveryId}.{rawAnswerBody}`, where `deliveryId` is the request's `X-Beryllium-Delivery-Id`, and sends
-  `X-Beryllium-Timestamp` and `X-Beryllium-Signature` with it. `BerylliumSignature.Sign(key, deliveryId, body, DateTimeOffset.UtcNow)`
-  in `Beryllium.API` gives both values. Beryllium checks the signature over the raw bytes before it parses anything, and
-  refuses a timestamp more than 5 minutes from its clock. Only a holder of the seed can make Beryllium write, and a
-  signed answer for one event is refused for any other.
-- **All or nothing up front**: the whole script is checked first. An answer with a missing or wrong signature, another
-  content type, more than 1 MB, a script that does not parse, or no `WriterAccount` with a `Password` has none of
-  its records applied; the error names the cause (and for a script the record and line, e.g. "record 3 at line 14"),
-  never a value. The event counts as delivered either way: it is not posted again.
+- **Nothing to apply**: `null`, an empty string, or one of only blank lines, comments and `version: 1`.
+- **All or nothing up front**: the whole script is checked first. A script that does not parse, or no `WriterAccount`
+  with a `Password`, has none of its records applied; the error names the cause (and for a script the record and line,
+  e.g. "record 3 at line 14"), never a value. The event counts as delivered either way: it is not handed over again.
 - **Server down**: when eDirectory is unreachable or busy, or does not answer an operation within
   `Pool:OperationTimeoutSeconds`, Beryllium tries again from the first record not yet applied,
-  waiting 1 s, doubling up to `Rest:MaxRetryDelaySeconds`, randomized by ±25 %, for as long as it takes; the event stays
+  waiting 1 s, doubling up to `Handlers:MaxRetryDelaySeconds`, randomized by ±25 %, for as long as it takes; the event stays
   pending and the filter's later events (on the same worker) wait, so order is kept. A record whose answer was lost
   with the connection may already be applied; tried again, "already exists" for an add, "no such object" for a delete,
   "value exists" or "no such attribute" for a modify, and for a rename the old DN gone with the new one present, count
-  as done. A stop meanwhile leaves the event pending: after a restart it is posted again and the receiver answers again,
-  so make the records safe to apply twice where possible (`replace:` rather than `add:`). Write-back runs after the
-  POST is over, so nothing that happens while writing back makes Beryllium post the event again.
+  as done. A stop meanwhile leaves the event pending: after a restart it is handed to the handler again, which returns a
+  script again, so make the records safe to apply twice where possible (`replace:` rather than `add:`). Write-back
+  runs after the handler has returned, so nothing that happens while writing back makes Beryllium call it again.
 - **Bind refused**: when eDirectory refuses the bind as the `WriterAccount` (wrong or expired password, account
   locked), it is not tried again: the records not yet applied count as failed, an error names the account, and the
   event is done. For `Pool:BindPauseSeconds` after that, write-back does not bind at all (scripts of every filter
@@ -273,14 +266,14 @@ watched and alerted on without reading the log or running `--pending`:
 | `beryllium.delivery.queue.depth` | up-down counter | `filter` | events waiting in memory for delivery |
 | `beryllium.spool.pending` | up-down counter | `filter` | events in `pending.db` (as `--pending` shows; read at most every 5 s) |
 | `beryllium.spool.poison` | up-down counter | `filter` | events in the `poison_events` table |
-| `beryllium.rest.request.duration` | histogram (s) | `filter`, `outcome`, `http.response.status_code` | one POST attempt; outcome `success`, `retry` (408, 429, 5xx), `refused`, `timeout` or `error` (no connection) |
-| `beryllium.rest.retries` | counter | `filter` | attempts made again after a failure (counted when the wait ends) |
-| `beryllium.rest.dropped` | counter | `filter`, `http.response.status_code` | events dropped because the receiver refused them |
+| `beryllium.handler.duration` | histogram (s) | `filter`, `outcome` | one handler call; outcome `success`, `retry` (`TransientHandlerException`) or `failed` (any other exception) |
+| `beryllium.handler.retries` | counter | `filter` | calls made again after a transient failure (counted when the wait ends) |
+| `beryllium.handler.dropped` | counter | `filter` | events dropped because the handler threw |
 | `beryllium.delivery.lag` | histogram (s) | `filter` | from reading an event to delivering it, including time pending across restarts |
 | `beryllium.ldap.pool.connections` | up-down counter | `account`, `state` | open write-back connections, `busy` or `idle` |
 | `beryllium.ldap.pool.reconnects` | counter | `account`, `reason` | pooled connections found broken (`connection-error`) or dead after idling (`stale`) and replaced |
-| `beryllium.writeback.records` | counter | `filter`, `change_type`, `outcome` | LDIF records from receivers: `applied` or `failed` |
-| `beryllium.writeback.refused` | counter | `filter`, `reason` | answers none of whose records were applied: `unsigned`, `invalid-signature`, `content-type`, `too-large`, `invalid-ldif`, `no-password` |
+| `beryllium.writeback.records` | counter | `filter`, `change_type`, `outcome` | LDIF records from handlers: `applied` or `failed` |
+| `beryllium.writeback.refused` | counter | `filter`, `reason` | scripts none of whose records were applied: `invalid-ldif`, `no-password` |
 
 With `PersistPendingEvents` on (the default), every filter configured gets a `spool.pending` and `spool.poison` value,
 0 when it has none, so an alert sees 0 rather than no data; with it off there is no spool and these two are not reported
@@ -307,8 +300,8 @@ with the other settings problems. A push that fails (collector unreachable, expo
 metrics; use dotnet-counters on the server, or the collector's backend for charts and alerts.
 
 Alerts worth setting: `stream.connected` = 0 for more than a few minutes; `stream.idle` above what is normal for the
-directory; `spool.pending` growing for a filter (its receiver is down or slow); `spool.poison`, `rest.dropped`, `writeback.refused` or `writeback.records` with outcome `failed` above 0;
-the `delivery.lag` 95th percentile above what the receivers expect.
+directory; `spool.pending` growing for a filter (its handler or the system it talks to is down or slow); `spool.poison`, `handler.dropped`, `writeback.refused` or `writeback.records` with outcome `failed` above 0;
+the `delivery.lag` 95th percentile above what the handlers' systems expect.
 
 ## Install as a Windows service (elevated PowerShell)
 
@@ -318,6 +311,10 @@ New-Service -Name Beryllium -BinaryPathName "C:\Services\Beryllium\Beryllium.exe
   -DisplayName "eDirectory Change Monitor" -StartupType Automatic
 Start-Service Beryllium
 ```
+
+Publish each handler assembly into its own folder under `C:\Services\Beryllium\Handlers` (see *Handler assemblies*),
+e.g. `dotnet publish -c Release -o C:\Services\Beryllium\Handlers\Acme.Handlers` in the handler's project. A new
+release of Beryllium leaves that folder alone, since `dotnet publish` only adds and replaces files.
 
 Create the server settings file `C:\Services\config\appsettings.json` (copy the repository's `config\appsettings.json` as a start) with this server's values, and let only administrators, SYSTEM and the service read it:
 

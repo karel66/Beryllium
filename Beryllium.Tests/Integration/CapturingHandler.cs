@@ -6,7 +6,7 @@ using Beryllium.Handlers;
 namespace Beryllium.Tests.Integration;
 
 /// <summary>Collects every change the monitor reports, so a test can wait for a specific one.</summary>
-internal sealed class CapturingHandler : IDirectoryChangeHandler
+internal sealed class CapturingHandler : IFilterHandler
 {
     private readonly Channel<DirectoryChangeEvent> _events = Channel.CreateUnbounded<DirectoryChangeEvent>();
     private readonly List<DirectoryChangeEvent> _seen = [];

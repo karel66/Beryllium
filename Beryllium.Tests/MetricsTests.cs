@@ -166,10 +166,9 @@ public sealed class MetricsTests : IDisposable
         new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Beryllium:Host"] = "xiam.local",
-            ["Beryllium:Rest:Seed"] = RequestSignerTests.TestSeed,
             ["Beryllium:Filters:0:Name"] = "users",
             ["Beryllium:Filters:0:BaseDn"] = "o=org",
-            ["Beryllium:Filters:0:Url"] = "https://idm.example/users",
+            ["Beryllium:Filters:0:Assembly"] = TestPlugin.Name,
         }.Concat(settings).ToDictionary()).Build(),
         new Microsoft.Extensions.Hosting.Internal.HostingEnvironment(), AppContext.BaseDirectory);
 
@@ -200,8 +199,7 @@ public sealed class MetricsTests : IDisposable
     {
         var options = new BerylliumOptions
         {
-            Filters = [new MonitoredSearch { Name = "users", BaseDn = "o=org", Url = "https://idm.example/users" }],
-            Rest = { Seed = RequestSignerTests.TestSeed },
+            Filters = [new MonitoredSearch { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name }],
             Metrics = { OtlpEndpoint = endpoint },
         };
 
@@ -270,7 +268,7 @@ public sealed class MetricsTests : IDisposable
         Assert.Equal(new Uri(expected), metrics.EffectiveEndpoint());
     }
 
-    private sealed class NoHandler : IDirectoryChangeHandler
+    private sealed class NoHandler : IFilterHandler
     {
         public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct) => Task.CompletedTask;
     }

@@ -1,11 +1,8 @@
-using System.Net;
-using System.Net.Http.Headers;
 using System.Text;
 
 using Beryllium.API;
 using Beryllium.Diagnostics;
 using Beryllium.Handlers;
-using Beryllium.Http;
 using Beryllium.Ldap;
 using Beryllium.Options;
 
@@ -20,8 +17,8 @@ using MsOptions = Microsoft.Extensions.Options.Options;
 namespace Beryllium.Tests.Integration
 {
     /// <summary>
-    /// Write-back against a live eDirectory: a receiver (faked in-process) answers three events with signed LDIF scripts,
-    /// and Beryllium applies them through the real connection pool. It CREATES objects, only inside a temporary container
+    /// Write-back against a live eDirectory: a handler returns LDIF scripts for three events, and Beryllium applies them
+    /// through the real connection pool. It CREATES objects, only inside a temporary container
     /// ou=beryllium-test-&lt;id&gt; under IntegrationTest:TempParentDn (default o=org), which it removes again.
     /// The account written as is IntegrationTest:WriteBackAccount (User, Password) when set, otherwise the monitor's
     /// Beryllium:Credentials. Runs only when IntegrationTest:Enabled and IntegrationTest:CreateObjects are true.
@@ -30,7 +27,7 @@ namespace Beryllium.Tests.Integration
     public sealed class WriteBackIntegrationTests
     {
         [Fact]
-        public async Task Signed_LDIF_answers_are_applied_over_one_pooled_connection()
+        public async Task Returned_LDIF_scripts_are_applied_over_one_pooled_connection()
         {
             IConfiguration config = new ConfigurationBuilder()
                 .SetBasePath(AppContext.BaseDirectory)
@@ -61,22 +58,21 @@ namespace Beryllium.Tests.Integration
             {
                 Name = "write-back-test",
                 BaseDn = root,
-                Url = "https://receiver.test/write-back",
+                Assembly = TestPlugin.Name,
                 Workers = 2,
             };
             options.WriterAccount = account;
             options.Filters = [filter];
 
-            byte[] key = RequestSigner.DecodeSeed(options.Rest.Seed);
             LdapConnectionFactory factory = new(MsOptions.Create(options), NullLogger<LdapConnectionFactory>.Instance);
             using BerylliumMetrics metrics = new();
             using MetricCapture capture = new(metrics);
             using LdapConnectionPool pool = new(MsOptions.Create(options), factory, TimeProvider.System,
                 new TestOutputLogger<LdapConnectionPool>(output), metrics);
             Queue<string> scripts = new();
-            Receiver receiver = new(key, scripts);
+            ScriptedHandler scripted = new((_, _) => Task.FromResult<string?>(scripts.Dequeue()));
             RecordingLogger log = new(output);
-            RestHandler handler = new(filter, receiver, new RequestSigner(key, TimeProvider.System), options, log, metrics, pool);
+            PluginFilterHandler handler = new(filter, scripted, options, log, metrics, pool);
 
             using LdapConnection reader = await factory.CreateBoundConnectionAsync(ct);
             try
@@ -167,14 +163,13 @@ namespace Beryllium.Tests.Integration
                 Assert.Equal((account.Dn!, 0, 1), Assert.Single(pool.Snapshot()));
                 Assert.Empty(capture.Recorded("beryllium.ldap.pool.reconnects"));
                 Assert.Empty(capture.Recorded("beryllium.writeback.refused"));
-                Assert.Equal(3, receiver.Requests);
+                Assert.Equal(3, scripted.Calls);
 
-                // An unsigned answer is not applied.
-                scripts.Enqueue($"dn: {root}\nchangetype: delete\n");
-                receiver.Sign = false;
+                // A script with one record that does not parse has none applied.
+                scripts.Enqueue($"dn: {root}\nchangetype: delete\n\ndn: {root}\nchangetype: modify\nincrement: uidNumber\nuidNumber: 1\n-\n");
                 await handler.HandleAsync(Event(root), ct);
                 Assert.True(await ExistsAsync(reader, root, ct));
-                Assert.Equal(1, capture.Sum("beryllium.writeback.refused", ("reason", "unsigned")));
+                Assert.Equal(1, capture.Sum("beryllium.writeback.refused", ("reason", "invalid-ldif")));
 
                 Assert.DoesNotContain(log.Lines, l => l.Contains(marker, StringComparison.Ordinal) || l.Contains(text, StringComparison.Ordinal));
                 Assert.Contains(log.Lines, l => l.Contains("record 2 at line 7", StringComparison.Ordinal));
@@ -206,36 +201,10 @@ namespace Beryllium.Tests.Integration
             }
         }
 
-        /// <summary>The receiver: answers each POST with the next script, signed over the request's delivery id.</summary>
-        private sealed class Receiver(byte[] key, Queue<string> scripts) : HttpMessageHandler, IHttpClientFactory
-        {
-            public bool Sign { get; set; } = true;
-
-            public int Requests { get; private set; }
-
-            public HttpClient CreateClient(string name) => new(this, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
-
-            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            {
-                this.Requests++;
-                Guid deliveryId = Guid.Parse(request.Headers.GetValues(BerylliumSignature.DeliveryIdHeader).Single());
-                byte[] body = Encoding.UTF8.GetBytes(scripts.Dequeue());
-                HttpResponseMessage response = new(HttpStatusCode.OK) { Content = new ByteArrayContent(body) };
-                response.Content.Headers.ContentType = new MediaTypeHeaderValue("application/ldif");
-                if (this.Sign)
-                {
-                    (string timestamp, string signature) = BerylliumSignature.Sign(key, deliveryId, body, DateTimeOffset.UtcNow);
-                    response.Headers.Add(BerylliumSignature.TimestampHeader, timestamp);
-                    response.Headers.Add(BerylliumSignature.SignatureHeader, signature);
-                }
-                return Task.FromResult(response);
-            }
-        }
-
         /// <summary>Keeps the handler's log lines, and shows them in the test output.</summary>
-        private sealed class RecordingLogger(ITestOutputHelper? output) : ILogger<RestHandler>
+        private sealed class RecordingLogger(ITestOutputHelper? output) : ILogger<PluginFilterHandler>
         {
-            private readonly TestOutputLogger<RestHandler> _output = new(output);
+            private readonly TestOutputLogger<PluginFilterHandler> _output = new(output);
 
             public List<string> Lines { get; } = [];
 

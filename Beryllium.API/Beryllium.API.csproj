@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- The types Beryllium reports changes as and posts to receivers. Plain net10.0, so a receiver on any OS can use it. -->
+  <!-- The contract of handler assemblies: the change types and the handler interface. Plain net10.0, no other dependencies. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>

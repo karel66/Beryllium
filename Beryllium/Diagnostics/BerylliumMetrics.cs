@@ -6,8 +6,7 @@ namespace Beryllium.Diagnostics;
 /// <summary>
 /// Beryllium's metrics (meter <c>Beryllium</c>), for dotnet-counters, dotnet-monitor or OpenTelemetry
 /// (<see cref="Options.MetricsOptions"/>), so the service can be watched without reading its log or running
-/// <c>--pending</c>. Tags: <c>filter</c> (the filter's name), <c>checker</c> (#1, #2, ...), <c>outcome</c> and
-/// <c>http.response.status_code</c>.
+/// <c>--pending</c>. Tags: <c>filter</c> (the filter's name), <c>checker</c> (#1, #2, ...) and <c>outcome</c>.
 /// <list type="bullet">
 /// <item><c>beryllium.stream.connected</c>: 1 while an event stream is open, 0 otherwise (reconnecting, stopped).</item>
 /// <item><c>beryllium.stream.idle</c> (s): time since the last event was read, or since the stream opened; only
@@ -19,11 +18,12 @@ namespace Beryllium.Diagnostics;
 /// <item><c>beryllium.delivery.queue.depth</c> (per filter): events waiting for delivery in memory.</item>
 /// <item><c>beryllium.spool.pending</c> / <c>beryllium.spool.poison</c> (per filter): rows in pending.db, the same
 /// numbers as <c>--pending</c>; read at most every <see cref="SpoolCacheTime"/>.</item>
-/// <item><c>beryllium.rest.request.duration</c> (s, per filter, outcome, status): one POST attempt. Outcomes:
-/// <c>success</c>, <c>retry</c> (408, 429, 5xx), <c>refused</c> (other statuses), <c>timeout</c>, <c>error</c>
-/// (no connection).</item>
-/// <item><c>beryllium.rest.retries</c> (per filter): attempts made again after a failure, counted when the wait ends.</item>
-/// <item><c>beryllium.rest.dropped</c> (per filter, status): events dropped because the receiver refused them.</item>
+/// <item><c>beryllium.handler.duration</c> (s, per filter, outcome): one call of the filter's handler. Outcomes:
+/// <c>success</c>, <c>retry</c> (it threw <c>TransientHandlerException</c>), <c>failed</c> (any other exception).</item>
+/// <item><c>beryllium.handler.retries</c> (per filter): calls made again after a transient failure, counted when the
+/// wait ends.</item>
+/// <item><c>beryllium.handler.dropped</c> (per filter): events dropped because the handler failed with an exception that
+/// is not transient.</item>
 /// <item><c>beryllium.delivery.lag</c> (s, per filter): from the moment the service read the event to its delivery,
 /// including any time it spent pending across restarts.</item>
 /// <item><c>beryllium.ldap.pool.connections</c> (per <c>account</c> and <c>state</c>: <c>busy</c>, <c>idle</c>): open
@@ -31,10 +31,9 @@ namespace Beryllium.Diagnostics;
 /// <item><c>beryllium.ldap.pool.reconnects</c> (per account and <c>reason</c>: <c>connection-error</c>, <c>stale</c>):
 /// pooled connections found broken and replaced.</item>
 /// <item><c>beryllium.writeback.records</c> (per filter, <c>change_type</c> and outcome: <c>applied</c>, <c>failed</c>):
-/// LDIF records a receiver answered with.</item>
-/// <item><c>beryllium.writeback.refused</c> (per filter and <c>reason</c>: <c>unsigned</c>, <c>invalid-signature</c>,
-/// <c>content-type</c>, <c>too-large</c>, <c>invalid-ldif</c>, <c>no-password</c>): answers whose records were not
-/// applied at all.</item>
+/// LDIF records a handler returned.</item>
+/// <item><c>beryllium.writeback.refused</c> (per filter and <c>reason</c>: <c>invalid-ldif</c>, <c>no-password</c>):
+/// scripts whose records were not applied at all.</item>
 /// </list>
 /// </summary>
 public sealed class BerylliumMetrics : IDisposable
@@ -58,7 +57,7 @@ public sealed class BerylliumMetrics : IDisposable
     private readonly Counter<long> _events;
     private readonly Counter<long> _sessions;
     private readonly Counter<long> _failures;
-    private readonly Histogram<double> _requestDuration;
+    private readonly Histogram<double> _handlerDuration;
     private readonly Counter<long> _retries;
     private readonly Counter<long> _dropped;
     private readonly Histogram<double> _lag;
@@ -104,11 +103,11 @@ public sealed class BerylliumMetrics : IDisposable
         _meter.CreateObservableUpDownCounter("beryllium.spool.poison", () => ObserveSpool(poison: true), "{event}",
             "Events set aside in the poison_events table of pending.db, per filter.");
 
-        _requestDuration = _meter.CreateHistogram("beryllium.rest.request.duration", "s",
-            "Duration of one POST attempt, per filter and outcome.", tags: null,
+        _handlerDuration = _meter.CreateHistogram("beryllium.handler.duration", "s",
+            "Duration of one call of the filter's handler, per filter and outcome.", tags: null,
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = DurationBuckets });
-        _retries = _meter.CreateCounter<long>("beryllium.rest.retries", "{attempt}", "POST attempts made again after a failed one.");
-        _dropped = _meter.CreateCounter<long>("beryllium.rest.dropped", "{event}", "Events dropped because the receiver refused them.");
+        _retries = _meter.CreateCounter<long>("beryllium.handler.retries", "{attempt}", "Handler calls made again after a transient failure.");
+        _dropped = _meter.CreateCounter<long>("beryllium.handler.dropped", "{event}", "Events dropped because the handler failed for good.");
         _lag = _meter.CreateHistogram("beryllium.delivery.lag", "s",
             "Time from reading an event to delivering it, per filter.", tags: null,
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = LagBuckets });
@@ -118,9 +117,9 @@ public sealed class BerylliumMetrics : IDisposable
         _poolReconnects = _meter.CreateCounter<long>("beryllium.ldap.pool.reconnects", "{connection}",
             "Pooled LDAP connections found broken and replaced, per account and reason.");
         _writeBackRecords = _meter.CreateCounter<long>("beryllium.writeback.records", "{record}",
-            "LDIF records from receivers, per filter, change type and outcome (applied, failed).");
-        _writeBackRefused = _meter.CreateCounter<long>("beryllium.writeback.refused", "{response}",
-            "Receiver answers whose LDIF records were not applied at all, per filter and reason.");
+            "LDIF records from handlers, per filter, change type and outcome (applied, failed).");
+        _writeBackRefused = _meter.CreateCounter<long>("beryllium.writeback.refused", "{script}",
+            "Handler scripts whose LDIF records were not applied at all, per filter and reason.");
     }
 
     /// <summary>The meter the instruments belong to (tests listen to this one only).</summary>
@@ -261,24 +260,15 @@ public sealed class BerylliumMetrics : IDisposable
             .ToList();
     }
 
-    // ---- REST delivery ----
+    // ---- Delivery to the handlers ----
 
-    /// <summary>One POST attempt ended. <paramref name="status"/> is null when there was no answer.</summary>
-    internal void RequestEnded(string filter, string outcome, int? status, TimeSpan duration)
-    {
-        var tags = new TagList { { "filter", filter }, { "outcome", outcome } };
-        if (status is { } code)
-        {
-            tags.Add("http.response.status_code", code);
-        }
-
-        _requestDuration.Record(duration.TotalSeconds, tags);
-    }
+    /// <summary>One call of a filter's handler ended.</summary>
+    internal void HandlerEnded(string filter, string outcome, TimeSpan duration) =>
+        _handlerDuration.Record(duration.TotalSeconds, Filter(filter), new KeyValuePair<string, object?>("outcome", outcome));
 
     internal void Retrying(string filter) => _retries.Add(1, Filter(filter));
 
-    internal void Dropped(string filter, int status) =>
-        _dropped.Add(1, Filter(filter), new KeyValuePair<string, object?>("http.response.status_code", status));
+    internal void Dropped(string filter) => _dropped.Add(1, Filter(filter));
 
     /// <summary>An event was delivered; <paramref name="detectedAt"/> is when the service read it.</summary>
     internal void Delivered(string filter, DateTimeOffset detectedAt) =>

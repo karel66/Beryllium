@@ -15,14 +15,14 @@ namespace Beryllium.Monitoring;
 /// <see cref="EventSpool"/>, each event is saved before it is queued and deleted once the handler has returned, so
 /// events not handled yet survive a restart or reconnect.
 ///
-/// Unlike <see cref="FilterChecker"/> it needs no thread of its own: handlers are async all the way (HTTP), so a worker
-/// waiting on a slow receiver holds no thread.
+/// Unlike <see cref="FilterChecker"/> it needs no thread of its own: handlers are async, so a worker waiting on a slow
+/// handler holds no thread.
 /// </summary>
 internal sealed class FilterWorker : IDisposable
 {
     private readonly MonitoredSearch _filter;
     private readonly HashSet<string>? _monitored;
-    private readonly IDirectoryChangeHandler _handler;
+    private readonly IFilterHandler _handler;
     private readonly ILogger _logger;
     private readonly CancellationTokenSource _session;
     private readonly Action? _onFault;
@@ -36,7 +36,7 @@ internal sealed class FilterWorker : IDisposable
     /// <param name="spool">Keeps the filter's events on disk until handled (null: in memory only).</param>
     /// <param name="onFault">Called when the worker fails, so the monitor can end the stream without cancelling sibling workers.</param>
     /// <param name="lane">This worker's lane (0-based) when the filter has <paramref name="lanes"/> workers (see <see cref="FilterGroup"/>).</param>
-    public FilterWorker(MonitoredSearch filter, IDirectoryChangeHandler handler, ILogger logger, CancellationTokenSource session,
+    public FilterWorker(MonitoredSearch filter, IFilterHandler handler, ILogger logger, CancellationTokenSource session,
         EventSpool? spool = null, Action? onFault = null, int lane = 0, int lanes = 1)
     {
         Name = lanes > 1 ? $"{filter.Name} #{lane + 1}" : filter.Name;
@@ -54,7 +54,7 @@ internal sealed class FilterWorker : IDisposable
     /// <summary>The filter's name, with the lane number (users #2) when the filter has more than one worker.</summary>
     public string Name { get; }
 
-    public IDirectoryChangeHandler Handler => _handler;
+    public IFilterHandler Handler => _handler;
 
     /// <summary>The error that stopped the worker, if any (handler errors are logged and do not stop it).</summary>
     public Exception? Fault { get; private set; }

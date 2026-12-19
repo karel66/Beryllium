@@ -33,7 +33,7 @@ public sealed class FilterGroupTests : IDisposable
     private static ClassifiedEvent Mail(string dn, string value) =>
         new(DirectoryChangeType.Modify, dn, null, new AttributeChange("mail", AttributeChangeKind.Added, [value], []));
 
-    private static FilterGroup Group(IDirectoryChangeHandler handler, CancellationTokenSource session, EventSpool? spool = null) =>
+    private static FilterGroup Group(IFilterHandler handler, CancellationTokenSource session, EventSpool? spool = null) =>
         new(Users,
             [.. Enumerable.Range(0, Users.Workers).Select(lane =>
                 new FilterWorker(Users, handler, NullLogger.Instance, session, spool: spool, lane: lane, lanes: Users.Workers))],
@@ -175,8 +175,8 @@ public sealed class FilterGroupTests : IDisposable
     [InlineData(33)]
     public void Workers_outside_1_to_32_are_refused(int workers)
     {
-        var filter = new MonitoredSearch { Name = "users", BaseDn = "o=x", Url = "https://rest.example/users", Workers = workers };
-        var problem = Assert.Single(filter.Problems(0));
+        var filter = new MonitoredSearch { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, Workers = workers };
+        var problem = Assert.Single(filter.Problems(0, new HandlerAssemblyLoader(), "Handlers"));
         Assert.Equal($"Beryllium:Filters:0:Workers (filter \"users\"): {workers} is not between 1 and 32.", problem);
     }
 
@@ -184,7 +184,7 @@ public sealed class FilterGroupTests : IDisposable
     [InlineData(1)]
     [InlineData(32)]
     public void Workers_from_1_to_32_are_accepted(int workers) =>
-        Assert.Empty(new MonitoredSearch { Name = "users", BaseDn = "o=x", Url = "https://rest.example/users", Workers = workers }.Problems(0));
+        Assert.Empty(new MonitoredSearch { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, Workers = workers }.Problems(0, new HandlerAssemblyLoader(), "Handlers"));
 
     private static void InterlockedMax(ref int target, int value)
     {
@@ -194,7 +194,7 @@ public sealed class FilterGroupTests : IDisposable
         }
     }
 
-    private sealed class DelegateHandler(Func<DirectoryChangeEvent, CancellationToken, Task> handle) : IDirectoryChangeHandler
+    private sealed class DelegateHandler(Func<DirectoryChangeEvent, CancellationToken, Task> handle) : IFilterHandler
     {
         public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct) => handle(change, ct);
     }

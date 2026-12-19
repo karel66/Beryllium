@@ -6,13 +6,11 @@ namespace Beryllium.Tests
 {
     public class WriterAccountTests
     {
-        private const string Seed = RequestSignerTests.TestSeed;
-
         private static MonitoredSearch Filter(string name) => new()
         {
             Name = name,
             BaseDn = "o=org",
-            Url = "https://idm.example/" + name,
+            Assembly = TestPlugin.Name,
         };
 
         private static string Protected(string password) => ProtectedPassword.Protect(password, [TestCertificates.Default]);
@@ -21,7 +19,6 @@ namespace Beryllium.Tests
         {
             WriterAccount = user is null && password is null ? null : new Credentials { User = user, Password = password },
             Filters = [Filter("users")],
-            Rest = { Seed = Seed },
         };
 
         private static List<string> Problems(BerylliumOptions options) =>

@@ -55,7 +55,7 @@ public sealed class CheckStageTests : IDisposable
         public readonly FilterChecker Checker;
         public readonly CheckStage Checks;
 
-        public Pipeline(IDirectoryChangeHandler handler, FakeDirectory directory, EventSpool? spool)
+        public Pipeline(IFilterHandler handler, FakeDirectory directory, EventSpool? spool)
         {
             Group = new FilterGroup(Users, [new FilterWorker(Users, handler, NullLogger.Instance, Session, spool)], spool);
             Checker = new FilterChecker(null, null, NullLogger.Instance, Session) { CheckOverride = directory.Check };
@@ -84,7 +84,7 @@ public sealed class CheckStageTests : IDisposable
         }
     }
 
-    private sealed class GatedHandler : IDirectoryChangeHandler
+    private sealed class GatedHandler : IFilterHandler
     {
         public readonly ManualResetEventSlim Open = new(false);
         public readonly ManualResetEventSlim Entered = new(false);
@@ -213,7 +213,7 @@ public sealed class CheckStageTests : IDisposable
     [InlineData(33)]
     public void FilterCheckWorkers_outside_1_to_32_are_refused(int checkers)
     {
-        var options = new BerylliumOptions { FilterCheckWorkers = checkers, Rest = { Seed = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP" } };
+        var options = new BerylliumOptions { FilterCheckWorkers = checkers };
         var result = new SettingsValidator().Validate(null, options);
         Assert.True(result.Failed);
         Assert.Contains($"Beryllium:FilterCheckWorkers: {checkers} is not between 1 and 32.", result.FailureMessage);

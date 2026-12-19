@@ -1,6 +1,5 @@
 using Beryllium.Diagnostics;
 using Beryllium.Handlers;
-using Beryllium.Http;
 using Beryllium.Ldap;
 using Beryllium.Logging;
 using Beryllium.Monitoring;
@@ -82,17 +81,11 @@ public sealed class Startup(IConfiguration configuration, IHostEnvironment envir
             .Validate(o => o.Filters.All(s => s.Name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0),
                 "Names in Beryllium:Filters must not contain characters a file name cannot hold (\\ / : * ? \" < > |); they name the pending-events folders.")
             .ValidateOnStart();
-        services.AddSingleton<IValidateOptions<BerylliumOptions>, SettingsValidator>(); // monitor password, writer account and Url
+        // One loader for the validation and the filters, so the handler classes checked at startup are the ones used.
+        services.AddSingleton<HandlerAssemblyLoader>(_ => new HandlerAssemblyLoader());
+        services.AddSingleton<IValidateOptions<BerylliumOptions>, SettingsValidator>(); // passwords, writer account, handler assemblies
 
-        // RestHandler sets its own timeout per attempt; the client's per-request log lines would repeat every event.
         services.TryAddSingleton(TimeProvider.System);
-        // Reading Value runs the options validation first, so a bad seed fails with the usual configuration error.
-        services.AddSingleton(sp => new RequestSigner(
-            RequestSigner.DecodeSeed(sp.GetRequiredService<IOptions<BerylliumOptions>>().Value.Rest.Seed),
-            sp.GetRequiredService<TimeProvider>()));
-        services.AddHttpClient(RestHandler.HttpClientName, client => client.Timeout = Timeout.InfiniteTimeSpan)
-            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
-            .RemoveAllLoggers();
 
         ConfigureMetrics(services);
 
@@ -100,7 +93,7 @@ public sealed class Startup(IConfiguration configuration, IHostEnvironment envir
         services.AddSingleton<LdapConnectionPool>(); // write-back connections per filter account, closed at exit
         services.AddSingleton(sp => sp.GetRequiredService<IOptions<BerylliumOptions>>().Value);
         services.AddSingleton<EventMonitor>();
-        services.AddSingleton<IFilterHandlerFactory, FilterHandlerFactory>(); // every filter -> RestHandler
+        services.AddSingleton<IFilterHandlerFactory, FilterHandlerFactory>(); // every filter -> its assembly's handler
 
         // A stop waits up to 5 s for the event stream to close and 10 s for cancelled workers; keep a margin over that.
         services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(25));

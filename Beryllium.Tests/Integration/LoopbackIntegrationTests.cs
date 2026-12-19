@@ -143,8 +143,8 @@ public sealed class LoopbackIntegrationTests
         e.ChangeType == DirectoryChangeType.Modify && DN.Comparer.Equals(e.Dn, dn)
         && e.AttributeChanges.Any(c => c.Attribute.Equals("description", StringComparison.OrdinalIgnoreCase) && c.AddedValues.Contains(value));
 
-    private sealed class PerFilterHandlerFactory(Dictionary<string, IDirectoryChangeHandler> handlers) : IFilterHandlerFactory
+    private sealed class PerFilterHandlerFactory(Dictionary<string, IFilterHandler> handlers) : IFilterHandlerFactory
     {
-        public IDirectoryChangeHandler Create(MonitoredSearch filter) => handlers[filter.Name];
+        public IFilterHandler Create(MonitoredSearch filter) => handlers[filter.Name];
     }
 }

@@ -1,18 +1,18 @@
 # CLAUDE.md
 
-Beryllium is a .NET 10 Windows service. It watches NetIQ/OpenText eDirectory through LDAP Event Services and POSTs each change, signed, to a REST receiver per filter. The full design (event flow, delivery guarantees, settings, install steps) is in `Beryllium/README.md`, with a diagram in `Beryllium/docs/event-flow.d2`/`.svg`. Read the relevant README section before changing behaviour, and update it in the same change when behaviour or settings change.
+Beryllium is a .NET 10 Windows service. It watches NetIQ/OpenText eDirectory through LDAP Event Services and hands each change to a handler class per filter, loaded from the .NET assembly the filter names (`Assembly`); the LDIF script a handler returns is written back to eDirectory. The full design (event flow, delivery guarantees, settings, install steps) is in `Beryllium/README.md`, with a diagram in `Beryllium/docs/event-flow.d2`/`.svg`. Read the relevant README section before changing behaviour, and update it in the same change when behaviour or settings change.
 
 ## Layout
 
 - `Beryllium/`: the service (`Microsoft.NET.Sdk.Worker`, `net10.0-windows`)
-  - `Program.cs`: entry point, plus the `--protect` (encrypt a password or seed) and `--pending` (list spooled events) commands. `Startup.cs`: settings, logging, DI.
+  - `Program.cs`: entry point, plus the `--protect` (encrypt a password) and `--pending` (list spooled events) commands. `Startup.cs`: settings, logging, DI.
   - `Ldap/`: connections and TLS (`LdapConnectionFactory`), the write-back connection pool (`LdapConnectionPool`), the LDIF parser (`LdifParser`), the Monitor Events stream (`EdirEventStream`), the BER decoder (`Ber`, `EdirEvents`), the `DN` helpers. It does not depend on `Monitoring/`.
   - `Monitoring/`: `EventMonitor` (session and reconnect), `FilterGroup`/`EventClassifier` (scope matching), `FilterChecker` (LDAP filter check threads), `FilterWorker` (delivery workers), `EventSpool` (SQLite `pending.db`). The change types themselves are in `Beryllium.API`.
-  - `Handlers/`: `RestHandler` (POST, retries; the body is `Beryllium.API.RestEventPayload`), `ReceiverGate` (one retry gate per filter), `WriteBack` (applies the LDIF records a receiver answers with), `FilterHandlerFactory`
-  - `Http/`: `RequestSigner` (reads the seed setting, which may be `cms:` encrypted, and signs with `Beryllium.API.BerylliumSignature`)
+  - `Handlers/`: `HandlerAssemblyLoader` (loads a filter's assembly from `Handlers:Path` in its own `AssemblyLoadContext`, host assemblies first, and finds its one `IDirectoryChangeHandler` class), `FilterHandlerFactory` (creates that class with `ActivatorUtilities`, passing the filter's config section), `PluginFilterHandler` (logs the change, calls the plugin, retries `TransientHandlerException`, writes back), `ReceiverGate` (one retry gate per filter), `WriteBack` (applies the LDIF script a handler returns). `IFilterHandler` is the internal interface the workers call.
   - `Options/`, `Diagnostics/` (metrics, telemetry error log; the pipeline and the pool report to the metrics through `IQueueGauge`/`IPoolGauge`, so `Diagnostics/` depends on no other folder), `Logging/` (Serilog rolling files)
-- `Beryllium.API/`: class library (`net10.0`, no Windows dependency) with the public types a change is reported as: `DirectoryChangeEvent` (with `DirectoryChangeType`, `AttributeChange`, `AttributeChangeKind`) and `RestEventPayload`, the JSON body posted to receivers, plus `BerylliumSignature` (the HMAC-SHA256 request signature: sign, verify, key from the seed) and `Base32`, so a receiver checks requests with the code that signs them. Namespace `Beryllium.API`. Changing these types changes what receivers get. Keep the project free of service dependencies so that receivers can reference it.
+- `Beryllium.API/`: class library (`net10.0`, no Windows dependency) that handler assemblies reference: `IDirectoryChangeHandler` (the plugin contract), `TransientHandlerException` (ask for a retry), and the types a change is reported as, `DirectoryChangeEvent` (with `DirectoryChangeType`, `AttributeChange`, `AttributeChangeKind`). Namespace `Beryllium.API`. Changing these types breaks handler assemblies built against the old ones. Keep the project free of service dependencies so that handlers can reference it.
 - `Beryllium.Tests/`: xUnit v3 on Microsoft.Testing.Platform (set in `global.json`). `Integration/` holds the live-directory tests.
+- `Beryllium.Tests.Plugin/`: a handler assembly (`EchoHandler`) the tests load; the test build copies it to `Handlers\Beryllium.Tests.Plugin` next to the test exe.
 - `config/appsettings.json`: template for the server settings file. `dotnet run` picks it up too.
 
 ## Build and test
@@ -78,12 +78,12 @@ Naming
 
 - Delivery is at least once. An event is committed to `pending.db` before it is queued and deleted only after the handler returns. `DeliveryId` is stable across retries and restarts. `EventId` is not unique.
 - An entry's events are always checked and delivered in order: one check thread and one worker per entry DN (a rename or move follows the new DN). Filters never block each other.
-- Values of password attributes (`PasswordAttributes`) are never reported, logged or spooled. The seed and passwords are never logged.
+- Values of password attributes (`PasswordAttributes`) are never reported, logged or spooled. Passwords are never logged.
 - Changes made by `WriterAccount` are dropped for all filters (loopback prevention).
-- Write-back records are applied only from a 2xx answer signed like a request (same seed, the request's delivery id, raw answer bytes, 5-minute window), only after the whole script parsed, and only as `WriterAccount`, the one account of the write-back pool. Values from the script are never logged.
-- REST URLs must be `https`, or `http` to localhost. Redirects are not followed. Every attempt is re-signed over `{timestamp}.{deliveryId}.{rawBody}`.
+- Write-back records are applied only from a script the filter's handler returns, only after the whole script parsed, and only as `WriterAccount`, the one account of the write-back pool. Values from the script are never logged.
+- Handler assemblies share `Beryllium.API` and `Microsoft.Extensions.*` with the service (the host's copy wins), so the contract types are the same; everything else they load is their own. Only `TransientHandlerException` is retried; any other exception drops the event.
 - All LDAP traffic uses `Novell.Directory.Ldap.NETStandard`, not `System.DirectoryServices.Protocols`, which cannot receive Monitor Events' intermediate responses.
 
 ## Secrets
 
-Never commit real hosts, passwords, seeds or certificate thumbprints for production. Per-server values belong in the server settings file (`C:\Services\config\appsettings.json`), which is not in the repo. Passwords and the seed are stored as `cms:` values from `Beryllium.exe --protect`.
+Never commit real hosts, passwords or certificate thumbprints for production. Per-server values belong in the server settings file (`C:\Services\config\appsettings.json`), which is not in the repo. Passwords are stored as `cms:` values from `Beryllium.exe --protect`.

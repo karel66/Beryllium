@@ -1,24 +1,24 @@
 namespace Beryllium.Handlers;
 
 /// <summary>
-/// Circuit breaker of one <see cref="RestHandler"/>, shared by all workers (lanes) of its filter, so a receiver that is
-/// down or asks to slow down sees one request at a time instead of every worker retrying on its own.
+/// Circuit breaker of one <see cref="PluginFilterHandler"/>, shared by all workers (lanes) of its filter, so a handler
+/// whose downstream system is down sees one call at a time instead of every worker retrying on its own.
 /// <list type="bullet">
-/// <item><b>Closed</b>: every worker sends.</item>
-/// <item><b>Open</b>: after a transient failure (408, 429, 5xx, no answer, no connection) no worker sends until the wait
-/// is over: 1 second, doubling up to <c>Rest:MaxRetryDelaySeconds</c>, randomized by ±25 % (or the receiver's
-/// Retry-After, plus up to 25 %, never earlier). Workers whose requests were already under way when it opened do not
-/// make the wait longer.</item>
-/// <item><b>Probing</b>: when the wait is over, one worker sends its event as a probe while the others keep waiting.
-/// Any answer that is not transient (2xx, or a refusal such as 400) closes the gate and lets them all go on; another
-/// transient failure opens it again with twice the wait.</item>
+/// <item><b>Closed</b>: every worker calls the handler.</item>
+/// <item><b>Open</b>: after a transient failure (<c>TransientHandlerException</c>) no worker calls it until the wait is
+/// over: 1 second, doubling up to <c>Handlers:MaxRetryDelaySeconds</c>, randomized by ±25 % (or the exception's
+/// RetryAfter, plus up to 25 %, never earlier). Workers whose calls were already under way when it opened do not make
+/// the wait longer.</item>
+/// <item><b>Probing</b>: when the wait is over, one worker calls with its event as a probe while the others keep
+/// waiting. Any outcome that is not transient (success, or another exception) closes the gate and lets them all go on;
+/// another transient failure opens it again with twice the wait.</item>
 /// </list>
 /// </summary>
 internal sealed class ReceiverGate(TimeSpan maxDelay)
 {
     private enum State { Closed, Open, Probing }
 
-    /// <summary>The right to send one request; <see cref="IsProbe"/> when it tests whether the receiver is back.</summary>
+    /// <summary>The right to make one call; <see cref="IsProbe"/> when it tests whether the handler works again.</summary>
     internal readonly record struct Pass(long Generation, bool IsProbe);
 
     private static readonly TimeSpan FirstDelay = TimeSpan.FromSeconds(1);
@@ -84,7 +84,7 @@ internal sealed class ReceiverGate(TimeSpan maxDelay)
     }
 
     /// <summary>
-    /// The receiver answered with something other than a transient failure, so it is up: closes the gate.
+    /// The handler ended with something other than a transient failure, so it works: closes the gate.
     /// Returns true when it was not closed (the outage is over).
     /// </summary>
     public bool Succeeded()
@@ -161,8 +161,8 @@ internal sealed class ReceiverGate(TimeSpan maxDelay)
     }
 
     /// <summary>
-    /// The backoff <paramref name="delay"/> times 0.75 to 1.25, or the receiver's Retry-After (at least the backoff)
-    /// times 1 to 1.25, so the waits of filters and services sharing a receiver drift apart. At most the maximum delay,
+    /// The backoff <paramref name="delay"/> times 0.75 to 1.25, or the handler's RetryAfter (at least the backoff)
+    /// times 1 to 1.25, so the waits of filters and services sharing a downstream system drift apart. At most the maximum delay,
     /// but never earlier than the Retry-After (itself capped at the maximum).
     /// </summary>
     internal TimeSpan Jittered(TimeSpan delay, TimeSpan? retryAfter)

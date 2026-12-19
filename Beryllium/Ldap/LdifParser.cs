@@ -75,11 +75,11 @@ namespace Beryllium.Ldap
     }
 
     /// <summary>
-    /// Reads the LDIF change records (RFC 2849) a receiver answers with. Records are separated by blank lines; lines are
+    /// Reads the LDIF change records (RFC 2849) a handler returns. Records are separated by blank lines; lines are
     /// folded with a leading space; <c>#</c> starts a comment; <c>name:: </c> is base64; an optional <c>version: 1</c>
     /// comes first; lines end with <c>\n</c> or <c>\r\n</c>. Every record needs a <c>dn</c> and a <c>changetype</c>
     /// (content records are not applied). Not supported, so refused rather than half applied: <c>name:&lt; URL</c>
-    /// values (a receiver must not make Beryllium read files), <c>control:</c> lines and <c>increment:</c>.
+    /// values (a handler must not make Beryllium read files), <c>control:</c> lines and <c>increment:</c>.
     /// The whole script is parsed before anything is applied.
     /// </summary>
     public static partial class LdifParser

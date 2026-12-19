@@ -75,7 +75,6 @@ public sealed class ServerSettingsTests : IDisposable
 
         Assert.False(options.IgnoreCertificateErrors);
         Assert.Empty(options.Host);
-        Assert.True(string.IsNullOrEmpty(options.Rest.Seed));
         Assert.Null(options.Credentials?.Dn);
         Assert.True(string.IsNullOrEmpty(options.Credentials?.Password));
         Assert.True(new Beryllium.Options.SettingsValidator().Validate(null, options).Failed);

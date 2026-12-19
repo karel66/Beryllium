@@ -8,14 +8,14 @@ using Novell.Directory.Ldap;
 namespace Beryllium.Handlers
 {
     /// <summary>
-    /// Applies the LDIF records a receiver answered an event with, bound as the writer account through the
+    /// Applies the LDIF records a handler returned for an event, bound as the writer account through the
     /// <see cref="LdapConnectionPool"/>. Records are applied in order over one connection; the event's worker waits
     /// meanwhile, so an entry's changes and the writes they cause stay in order.
     /// <list type="bullet">
     /// <item>The server is down or busy (connection lost twice, connect error, no answer in time, busy, unavailable): tried
     /// again from the first record not yet applied, waiting 1 second, then twice as long each time up to
-    /// <see cref="RestOptions.MaxRetryDelaySeconds"/>, randomized by ±25 %, for as long as it takes. The event stays
-    /// pending meanwhile and is not posted again (unless the service stops first).</item>
+    /// <see cref="HandlersOptions.MaxRetryDelaySeconds"/>, randomized by ±25 %, for as long as it takes. The event stays
+    /// pending meanwhile and is not handed to the handler again (unless the service stops first).</item>
     /// <item>A record that was sent but whose answer was lost may already be applied. Tried again, its result counts as
     /// done when it says so: entry already exists for an add, no such object for a delete, value already there or
     /// missing for a modify, and for a rename the old DN gone with the new one present.</item>
@@ -25,7 +25,7 @@ namespace Beryllium.Handlers
     /// <item>Any other LDAP error is about the record itself (no rights, no such entry, schema violation): logged with
     /// the record's number, line, DN and change type (never values) and counted as failed, and the records after it are
     /// still applied. A script whose records depend on each other may then fail further on; each failure is logged.
-    /// The event is done either way; the receiver hears of failures through its own checks.</item>
+    /// The event is done either way; the handler hears of failures through its own checks.</item>
     /// </list>
     /// </summary>
     public sealed class WriteBack(LdapConnectionPool pool, ILogger logger, BerylliumMetrics? metrics, TimeSpan maxDelay)

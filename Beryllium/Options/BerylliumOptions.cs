@@ -1,3 +1,4 @@
+using Beryllium.Handlers;
 using Beryllium.Ldap;
 
 namespace Beryllium.Options;
@@ -28,11 +29,11 @@ public sealed class BerylliumOptions
 
     /// <summary>
     /// The one account Beryllium writes to eDirectory as (config: <c>"WriterAccount": { "User": "&lt;dn&gt;", "Password":
-    /// "&lt;protected password&gt;" }</c>). With a <c>Password</c>, the LDIF records receivers answer with are applied
-    /// bound as it (write-back, see <see cref="Handlers.WriteBack"/>), over the connections of
-    /// <see cref="LdapConnectionPool"/>; without one, a receiver that answers with records gets them refused. Changes
-    /// made by this account are reported to no filter (loopback prevention), so no receiver reacts to a write-back, its
-    /// own or another's. Not set = nothing skipped, no write-back.
+    /// "&lt;protected password&gt;" }</c>). With a <c>Password</c>, the LDIF records handlers return are applied bound
+    /// as it (write-back, see <see cref="Handlers.WriteBack"/>), over the connections of
+    /// <see cref="LdapConnectionPool"/>; without one, records a handler returns are refused. Changes made by this
+    /// account are reported to no filter (loopback prevention), so no handler reacts to a write-back, its own or
+    /// another's. Not set = nothing skipped, no write-back.
     /// </summary>
     public Credentials? WriterAccount { get; set; }
 
@@ -45,8 +46,8 @@ public sealed class BerylliumOptions
     /// <summary>Which certificates <c>Beryllium.exe --protect</c> encrypts passwords for. The service itself does not use it.</summary>
     public EncryptionOptions Encryption { get; set; } = new();
 
-    /// <summary>Settings for filters that send their changes to a URL (section <c>Beryllium:Rest</c>).</summary>
-    public RestOptions Rest { get; set; } = new();
+    /// <summary>Where handler assemblies are and how failed handler calls are retried (section <c>Beryllium:Handlers</c>).</summary>
+    public HandlersOptions Handlers { get; set; } = new();
 
     /// <summary>Where the service's metrics go besides dotnet-counters (section <c>Beryllium:Metrics</c>).</summary>
     public MetricsOptions Metrics { get; set; } = new();
@@ -195,10 +196,12 @@ public sealed class MonitoredSearch
     public ChangeTypes ChangeTypes { get; set; } = ChangeTypes.All;
 
     /// <summary>
-    /// Where the filter's changes are sent, as JSON with an HTTP POST (see <see cref="Handlers.RestHandler"/>). Required.
-    /// Must be https, or http to this computer (localhost).
+    /// Name of the assembly whose handler gets the filter's changes, without <c>.dll</c> (e.g. <c>Acme.Handlers</c>).
+    /// Required. Loaded from <see cref="HandlersOptions.Path"/> (see <see cref="HandlerAssemblyLoader"/>); it has exactly
+    /// one public class implementing <see cref="API.IDirectoryChangeHandler"/>. Filters may share an assembly; each gets
+    /// its own instance.
     /// </summary>
-    public string? Url { get; set; }
+    public string? Assembly { get; set; }
 
     /// <summary>Most worker threads a filter may have (<see cref="Workers"/>).</summary>
     public const int MaxWorkers = 32;
@@ -211,13 +214,16 @@ public sealed class MonitoredSearch
     /// </summary>
     public int Workers { get; set; } = 1;
 
-    /// <summary>Configuration errors in the URL and workers of the filter at <paramref name="index"/>.</summary>
-    public IEnumerable<string> Problems(int index)
+    /// <summary>
+    /// Configuration errors in the handler assembly (checked with <paramref name="loader"/> in
+    /// <paramref name="handlersPath"/>) and workers of the filter at <paramref name="index"/>.
+    /// </summary>
+    public IEnumerable<string> Problems(int index, HandlerAssemblyLoader loader, string handlersPath)
     {
         string at = $"{BerylliumOptions.SectionName}:Filters:{index}";
-        if (UrlProblem(Url) is { } why)
+        if (loader.Problem(handlersPath, Assembly) is { } why)
         {
-            yield return $"{at}:Url (filter \"{Name}\"): {why}";
+            yield return $"{at}:Assembly (filter \"{Name}\"): {why}";
         }
 
         if (Workers is < 1 or > MaxWorkers)
@@ -226,44 +232,26 @@ public sealed class MonitoredSearch
         }
     }
 
-    /// <summary>Why <paramref name="url"/> cannot be posted to, or null when it can.</summary>
-    public static string? UrlProblem(string? url)
-    {
-        if (string.IsNullOrWhiteSpace(url))
-        {
-            return "no Url is set; it is required (the URL the filter's changes are posted to).";
-        }
-
-        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
-        {
-            return $"\"{url}\" is not an absolute http or https URL.";
-        }
-
-        if (uri.Scheme == Uri.UriSchemeHttp && !uri.IsLoopback)
-        {
-            return $"\"{url}\" must use https (plain http is allowed only to localhost).";
-        }
-
-        return null;
-    }
-
-    public override string ToString() => $"{Name} → {Url}";
+    public override string ToString() => $"{Name} → {Assembly}";
 }
 
 /// <summary>
 /// Fails startup when the monitor's credentials are half configured, its user is not an LDAP DN or its password does
 /// not decrypt on this computer, when the WriterAccount is not an LDAP DN or has a password that does not decrypt, when
-/// a filter's Url is missing or cannot be posted to, when Rest:Seed
-/// is missing, malformed or does not decrypt here, or when the Pool or Metrics settings are out of range.
+/// a filter's handler assembly is missing, does not load or has no single handler class, or when the Handlers, Pool or
+/// Metrics settings are out of range. <paramref name="loader"/> is the service's own, so the assemblies checked here
+/// are the ones the filters then use.
 /// </summary>
-public sealed class SettingsValidator : Microsoft.Extensions.Options.IValidateOptions<BerylliumOptions>
+public sealed class SettingsValidator(HandlerAssemblyLoader? loader = null) : Microsoft.Extensions.Options.IValidateOptions<BerylliumOptions>
 {
+    private readonly HandlerAssemblyLoader _loader = loader ?? new HandlerAssemblyLoader();
+
     public Microsoft.Extensions.Options.ValidateOptionsResult Validate(string? name, BerylliumOptions options)
     {
         var problems = (options.Credentials?.Problems($"{BerylliumOptions.SectionName}:Credentials", "monitor account") ?? [])
             .Concat(options.WriterAccount?.Problems($"{BerylliumOptions.SectionName}:WriterAccount", "writer account", passwordRequired: false) ?? [])
-            .Concat(options.Filters.SelectMany((f, i) => f.Problems(i)))
-            .Concat(Http.RequestSigner.SeedProblem(options.Rest.Seed) is { } seed ? [$"{BerylliumOptions.SectionName}:Rest:Seed: {seed}"] : [])
+            .Concat(options.Handlers.Problem() is { } handlers ? [$"{BerylliumOptions.SectionName}:Handlers: {handlers}"] : [])
+            .Concat(options.Filters.SelectMany((f, i) => f.Problems(i, _loader, options.Handlers.Path)))
             .Concat(options.Metrics.Problem() is { } metrics ? [$"{BerylliumOptions.SectionName}:Metrics: {metrics}"] : [])
             .Concat(options.Pool.Problem() is { } pool ? [$"{BerylliumOptions.SectionName}:Pool: {pool}"] : [])
             .Concat(options.FilterCheckWorkers is < 1 or > MonitoredSearch.MaxWorkers
@@ -350,21 +338,39 @@ public sealed class EncryptionOptions
     public List<string> Certificates { get; set; } = [];
 }
 
-/// <summary>Settings for filters with a <see cref="MonitoredSearch.Url"/> (section <c>Beryllium:Rest</c>).</summary>
-public sealed class RestOptions
+/// <summary>The filters' handler assemblies (section <c>Beryllium:Handlers</c>, see <see cref="HandlerAssemblyLoader"/>).</summary>
+public sealed class HandlersOptions
 {
+    /// <summary>Longest <see cref="MaxRetryDelaySeconds"/> accepted (one day).</summary>
+    public const int MaxMaxRetryDelaySeconds = 86_400;
+
     /// <summary>
-    /// Signing key shared with the receivers: <see cref="API.BerylliumSignature.SeedLength"/> base32 characters (A-Z, 2-7), or
-    /// that seed encrypted with <c>Beryllium.exe --protect</c> (<c>cms:…</c>, recommended). Every POST carries an
-    /// HMAC-SHA256 signature made with it (<see cref="Http.RequestSigner"/>). Required. Never logged.
+    /// Folder of the handler assemblies, relative to the service's folder unless rooted; environment variables are
+    /// expanded. A filter's <see cref="MonitoredSearch.Assembly"/> <c>X</c> is loaded from <c>X\X.dll</c> in it (a folder
+    /// per handler, with its dependencies), or else from <c>X.dll</c>.
     /// </summary>
-    public string? Seed { get; set; }
+    public string Path { get; set; } = "Handlers";
 
-    /// <summary>How long one POST may take before it counts as failed and is tried again.</summary>
-    public int TimeoutSeconds { get; set; } = 30;
-
-    /// <summary>Longest wait between two attempts to send the same event; the wait doubles from 1 second up to this.</summary>
+    /// <summary>
+    /// Longest wait between two calls for the same event after the handler failed transiently; the wait doubles from 1
+    /// second up to this (also the cap for retrying write-back while eDirectory is down). 1 to
+    /// <see cref="MaxMaxRetryDelaySeconds"/>.
+    /// </summary>
     public int MaxRetryDelaySeconds { get; set; } = 300;
+
+    /// <summary>What is wrong with these settings, or null.</summary>
+    public string? Problem()
+    {
+        if (string.IsNullOrWhiteSpace(this.Path))
+        {
+            return "Path is empty; it names the folder of the handler assemblies.";
+        }
+        if (this.MaxRetryDelaySeconds is < 1 or > MaxMaxRetryDelaySeconds)
+        {
+            return $"MaxRetryDelaySeconds {this.MaxRetryDelaySeconds} is not between 1 and {MaxMaxRetryDelaySeconds}.";
+        }
+        return null;
+    }
 }
 
 /// <summary>

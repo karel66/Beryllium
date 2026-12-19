@@ -55,8 +55,8 @@ internal sealed class CheckStage
 /// <summary>
 /// Checks events against their filter's LDAP filter as they arrive, on a dedicated thread with one LDAP connection,
 /// and hands those that pass to the filter's delivery workers (<see cref="FilterGroup.Deliver"/>). Checking on
-/// arrival, rather than when the receiver is ready, means a change is judged against the entry as it was then: a
-/// receiver that is down for hours does not make earlier changes look like changes to an entry since deleted or
+/// arrival, rather than when the handler is ready, means a change is judged against the entry as it was then: a
+/// handler that is down for hours does not make earlier changes look like changes to an entry since deleted or
 /// renamed. Events that do not pass are never written to disk.
 ///
 /// Events are kept in memory while they wait here (the queue is bounded, and the event reader waits when it is full).
