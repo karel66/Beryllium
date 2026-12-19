@@ -185,7 +185,8 @@ return new HandlerResponse(
 - **Records**: `AddEntry` (DN and attributes), `DeleteEntry`, `ModifyEntry` (DN and `AttributeModification.Add`,
   `Delete` or `Replace`, applied in order, all or none) and `RenameEntry` (new RDN, `DeleteOldRdn`, optional
   `NewSuperior`). Handlers cannot add record types. Values are UTF-8 strings or, for binary attributes, byte arrays.
-  `Replace` or `Delete` with no values removes the attribute. A record is a plain value: its constructor checks it
+  `Replace` or `Delete` with no values removes the attribute. An attribute named twice in an `AddEntry` (in any case)
+  gets the values of both. A record is a plain value: its constructor checks it
   (a blank DN, an `AddEntry` without attributes, an `Add` without values throw `ArgumentException`), and `HandlerResponse`
   and each record copy their lists, so changing a list afterwards changes nothing. Beryllium does not parse DNs;
   eDirectory refuses a bad one.

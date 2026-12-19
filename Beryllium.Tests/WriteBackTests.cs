@@ -319,6 +319,22 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public async Task An_attribute_named_twice_in_an_add_keeps_the_values_of_both()
+        {
+            // LDAP names are case-insensitive, and an add request may carry each attribute only once.
+            PluginFilterHandler handler = this.Create(new HandlerResponse(new AddEntry("cn=staff,ou=groups,o=org", [
+                new EntryAttribute("objectClass", "top"),
+                new EntryAttribute("cn", "staff"),
+                new EntryAttribute("objectClass", "groupOfNames"),
+                new EntryAttribute("OBJECTCLASS", "extensibleObject"),
+                new EntryAttribute("member", Jane)])));
+
+            await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+            Assert.Equal(["add cn=staff,ou=groups,o=org objectClass=3,cn=1,member=1"], this._directory.Applied);
+        }
+
+        [Fact]
         public async Task A_stop_during_the_wait_leaves_the_event_pending()
         {
             this._directory.ConnectError = FakeLdap.Error(LdapException.ConnectError);

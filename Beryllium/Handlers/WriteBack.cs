@@ -124,7 +124,19 @@ namespace Beryllium.Handlers
                         LdapAttributeSet attributes = [];
                         foreach (EntryAttribute attribute in add.Attributes)
                         {
-                            attributes.Add(ToLdap(attribute.Name, attribute.Values));
+                            // An add carries each attribute once, and LdapAttributeSet.Add ignores a name it already has,
+                            // so a name given twice (in any case) adds its values to the first, as repeated lines do in LDIF.
+                            if (attributes.TryGetValue(attribute.Name, out LdapAttribute? first))
+                            {
+                                foreach (byte[] value in attribute.Values)
+                                {
+                                    first.AddValue(value);
+                                }
+                            }
+                            else
+                            {
+                                attributes.Add(ToLdap(attribute.Name, attribute.Values));
+                            }
                         }
                         await connection.AddAsync(new LdapEntry(add.Dn, attributes), ct);
                         break;
