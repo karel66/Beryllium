@@ -29,7 +29,7 @@ public sealed class BerylliumOptions
 
     /// <summary>
     /// The one account Beryllium writes to eDirectory as (config: <c>"WriterAccount": { "User": "&lt;dn&gt;", "Password":
-    /// "&lt;protected password&gt;" }</c>). With a <c>Password</c>, the LDIF records handlers return are applied bound
+    /// "&lt;protected password&gt;" }</c>). With a <c>Password</c>, the records handlers return are applied bound
     /// as it (write-back, see <see cref="Handlers.WriteBack"/>), over the connections of
     /// <see cref="LdapConnectionPool"/>; without one, records a handler returns are refused. Changes made by this
     /// account are reported to no filter (loopback prevention), so no handler reacts to a write-back, its own or

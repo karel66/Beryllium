@@ -43,7 +43,7 @@ A .NET 10 Windows service that watches NetIQ/OpenText eDirectory and reports obj
 - **Move** (verified): `MoveDestEntry` comes **first**, with `entry` = new DN and no `newDN`, followed by value events re-adding the entry's values at the new DN. `MoveSourceEntry` comes last, with `entry` = old DN and `newDN` = full new DN. Reported as one `ModDn` from `MoveSourceEntry`; the re-added values are reported as `Modify` changes on the new DN.
 - **Create**: `CreateEntry` then `AddValue` for every value, including operational ones such as `GUID` and `creatorsName`. **Delete**: `DeleteEntry` then `DeleteValue` for every value. Internal `Obituary` values also appear during rename, move and delete.
 - **Password change** (verified by the password integration test): an LDAP `userPassword` replace produces a `ChangePassword` event plus `DeleteValue`/`AddValue` on `privateKey` and `publicKey`, with no event on `userPassword`. `ChangePassword` uses the general event format, not the entry format: `[1]` time, `[2]` milliseconds, `[3]` verb, `[4]` process, `[5]` perpetrator, `[7]` values (container DN, entry DN, an integer and 6 bytes). Its timestamp has no replica or event counter (`seconds.0.0`). Events the decoder does not understand are logged with their raw bytes at `Debug`.
-- **Write-back** (verified by the write-back integration test, 2026-12-15): add, modify (replace and multi-valued add), modrdn with `deleteoldrdn: 1` (the old RDN value is gone afterwards), base64 UTF-8 values and delete, all over one pooled connection. A modify of a missing entry answers 32 with `NDS error: no such entry (-601)`, and the records after it are still applied. eDirectory keeps telephone numbers as given, so the LDIF fold matters: a continuation drops exactly one leading space.
+- **Write-back** (verified by the write-back integration test, 2026-12-15): add, modify (replace and multi-valued add), modrdn with `deleteoldrdn: 1` (the old RDN value is gone afterwards), base64 UTF-8 values and delete, all over one pooled connection. A modify of a missing entry answers 32 with `NDS error: no such entry (-601)`, and the records after it are still applied. eDirectory keeps telephone numbers as given.
 - **groupMembership** (verified by the group-membership integration test, 2026-12-15): writing a user's `groupMembership` over LDAP does not change the group's `member`; each added value arrives as its own `AddValue` event, and a removed one as `DeleteValue` with the group's DN. Adding `member` back from a write-back works as a separate account (the `WriterAccount`) with no "value exists" conflict.
 
 The `IntegrationTest` switches are in `appsettings.Development.json` (copied next to the test exe and read by the integration tests only; the service ignores the section, and outside Development does not load the file). Environment variables such as `IntegrationTest__Enabled=false` override them.
@@ -136,9 +136,9 @@ non-abstract class implementing `Beryllium.API.IDirectoryChangeHandler`:
 ```csharp
 public sealed class UserHandler(IConfigurationSection settings, ILogger<UserHandler> logger) : IDirectoryChangeHandler
 {
-    public async Task<string?> HandleAsync(DirectoryChangeEvent change, CancellationToken ct)
+    public async Task<HandlerResponse?> HandleAsync(DirectoryChangeEvent change, CancellationToken ct)
     {
-        // Act on the change; return an LDIF script for Beryllium to write back, or null.
+        // Act on the change; return the changes for Beryllium to write back, or null.
         return null;
     }
 }
@@ -150,8 +150,8 @@ public sealed class UserHandler(IConfigurationSection settings, ILogger<UserHand
   service with the error.
 - **Calls**: with `Workers` above 1 the handler gets up to that many calls at once (never two for the same entry), so
   it must be thread-safe. Calls are cancelled when the service stops; a handler that ignores the token delays shutdown.
-- **Result**: `null` (or a script of only comments) means nothing to write back; a script is applied as described in
-  *Write-back*. `TransientHandlerException` asks for the event again (see *Retries*); any other exception drops it.
+- **Result**: a `HandlerResponse` of change records, applied as described in *Write-back*; `null` means nothing to write
+  back. `TransientHandlerException` asks for the event again (see *Retries*); any other exception drops it.
 - **Disposal**: a handler that implements `IDisposable` or `IAsyncDisposable` is disposed when the session ends.
 - **Loading**: each assembly is loaded once, in a load context of its own, so handlers can use their own versions of
   libraries. `Beryllium.API` and the `Microsoft.Extensions.*` libraries the service has are always the service's,
@@ -167,54 +167,50 @@ public sealed class UserHandler(IConfigurationSection settings, ILogger<UserHand
 
 ### Write-back
 
-A handler can return changes for Beryllium to make in eDirectory: an LDIF script (RFC 2849) of change records, as
-the string `HandleAsync` returns. Beryllium applies them in order, bound as `Beryllium:WriterAccount`, which
+A handler can return changes for Beryllium to make in eDirectory: a `HandlerResponse` of change records, which
+`HandleAsync` returns. Beryllium applies them in order, bound as `Beryllium:WriterAccount`, which
 therefore needs a `Password`; it is the same account for every filter. Changes it makes are reported to no filter
 (*Loopback prevention*), not even to other filters: one filter's write-back does not reach another filter's handler.
 
-```
-version: 1
-
-dn: cn=jane,ou=users,o=org
-changetype: modify
-replace: title
-title: Engineer
--
-add: mail
-mail: jane@xiam.local
--
-
-dn: cn=jane,ou=users,o=org
-changetype: modrdn
-newrdn: cn=jane.doe
-deleteoldrdn: 1
+```csharp
+return new HandlerResponse(
+    new ModifyEntry("cn=jane,ou=users,o=org",
+    [
+        AttributeModification.Replace("title", "Engineer"),
+        AttributeModification.Add("mail", "jane@xiam.local"),
+    ]),
+    new RenameEntry("cn=jane,ou=users,o=org", "cn=jane.doe"));
 ```
 
-- **Script**: records are separated by blank lines; `version: 1` may come first; `#` starts a comment; long lines are
-  folded with a leading space; `name:: ` takes a base64 value (binary values, or text starting with a space or `:`);
-  lines end with `\n` or `\r\n`. Every record has a `dn` and a `changetype`: `add`, `delete`, `modify` (`add:`, `delete:`,
-  `replace:`, each ended by `-`) or `modrdn`/`moddn` (`newrdn`, `deleteoldrdn`, optional `newsuperior`). Not supported, so
-  refused: values from a URL (`name:< file:...`), `control:` lines, `increment:`, and content records without a
-  `changetype`.
-- **Nothing to apply**: `null`, an empty string, or one of only blank lines, comments and `version: 1`.
-- **All or nothing up front**: the whole script is checked first. A script that does not parse, or no `WriterAccount`
-  with a `Password`, has none of its records applied; the error names the cause (and for a script the record and line,
-  e.g. "record 3 at line 14"), never a value. The event counts as delivered either way: it is not handed over again.
+- **Records**: `AddEntry` (DN and attributes), `DeleteEntry`, `ModifyEntry` (DN and `AttributeModification.Add`,
+  `Delete` or `Replace`, applied in order, all or none) and `RenameEntry` (new RDN, `DeleteOldRdn`, optional
+  `NewSuperior`). Handlers cannot add record types. Values are UTF-8 strings or, for binary attributes, byte arrays.
+  `Replace` or `Delete` with no values removes the attribute. A record is a plain value: its constructor checks it
+  (a blank DN, an `AddEntry` without attributes, an `Add` without values throw `ArgumentException`), and `HandlerResponse`
+  and each record copy their lists, so changing a list afterwards changes nothing. Beryllium does not parse DNs;
+  eDirectory refuses a bad one.
+- **Nothing to apply**: `null`, `HandlerResponse.None`, or a response with no records. No connection is opened.
+- **All or nothing up front**: the records are checked when the handler builds them, so a mistake there is an exception
+  in the handler (logged, the event is dropped, nothing is written). Beryllium then checks that the `WriterAccount` has a
+  `Password`; without one, none of the records is applied. The error names the cause and the record, e.g. "record 3
+  (cn=jane,ou=users,o=org, modify)", never a value. The event counts as delivered either way: it is not handed over again.
+  A record's `ToString()` is its LDIF (RFC 2849), values included, so a handler should not log records that may carry
+  secrets such as a password; log the DN and `ChangeType`.
 - **Server down**: when eDirectory is unreachable or busy, or does not answer an operation within
   `Pool:OperationTimeoutSeconds`, Beryllium tries again from the first record not yet applied,
   waiting 1 s, doubling up to `Handlers:MaxRetryDelaySeconds`, randomized by ±25 %, for as long as it takes; the event stays
   pending and the filter's later events (on the same worker) wait, so order is kept. A record whose answer was lost
   with the connection may already be applied; tried again, "already exists" for an add, "no such object" for a delete,
   "value exists" or "no such attribute" for a modify, and for a rename the old DN gone with the new one present, count
-  as done. A stop meanwhile leaves the event pending: after a restart it is handed to the handler again, which returns a
-  script again, so make the records safe to apply twice where possible (`replace:` rather than `add:`). Write-back
+  as done. A stop meanwhile leaves the event pending: after a restart it is handed to the handler again, which returns the
+  records again, so make the records safe to apply twice where possible (`replace:` rather than `add:`). Write-back
   runs after the handler has returned, so nothing that happens while writing back makes Beryllium call it again.
 - **Bind refused**: when eDirectory refuses the bind as the `WriterAccount` (wrong or expired password, account
   locked), it is not tried again: the records not yet applied count as failed, an error names the account, and the
-  event is done. For `Pool:BindPauseSeconds` after that, write-back does not bind at all (scripts of every filter
+  event is done. For `Pool:BindPauseSeconds` after that, write-back does not bind at all (responses of every filter
   fail at once with the same error), so retries from every worker cannot trip intruder detection and lock the account.
 - **Refused by eDirectory**: any other LDAP error (no rights, schema violation, no such object, ...) is logged as an error
-  with the record's number, line, DN, change type and the server's message, and counted as failed. The records after it
+  with the record's number, DN, change type and the server's message, and counted as failed. The records after it
   are still applied, each on its own, so a record that depends on a failed one (a change to an entry whose add failed)
   fails as well and is logged too. The event is done when every record is applied or failed.
 
@@ -272,8 +268,8 @@ watched and alerted on without reading the log or running `--pending`:
 | `beryllium.delivery.lag` | histogram (s) | `filter` | from reading an event to delivering it, including time pending across restarts |
 | `beryllium.ldap.pool.connections` | up-down counter | `account`, `state` | open write-back connections, `busy` or `idle` |
 | `beryllium.ldap.pool.reconnects` | counter | `account`, `reason` | pooled connections found broken (`connection-error`) or dead after idling (`stale`) and replaced |
-| `beryllium.writeback.records` | counter | `filter`, `change_type`, `outcome` | LDIF records from handlers: `applied` or `failed` |
-| `beryllium.writeback.refused` | counter | `filter`, `reason` | scripts none of whose records were applied: `invalid-ldif`, `no-password` |
+| `beryllium.writeback.records` | counter | `filter`, `change_type`, `outcome` | Records from handlers: `applied` or `failed` |
+| `beryllium.writeback.refused` | counter | `filter`, `reason` | responses none of whose records were applied: `no-password` |
 
 With `PersistPendingEvents` on (the default), every filter configured gets a `spool.pending` and `spool.poison` value,
 0 when it has none, so an alert sees 0 rather than no data; with it off there is no spool and these two are not reported

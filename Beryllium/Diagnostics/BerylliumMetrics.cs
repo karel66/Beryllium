@@ -118,7 +118,7 @@ public sealed class BerylliumMetrics : IDisposable
             "Pooled LDAP connections found broken and replaced, per account and reason.");
         _writeBackRecords = _meter.CreateCounter<long>("beryllium.writeback.records", "{record}",
             "Records from handlers, per filter, change type and outcome (applied, failed).");
-        _writeBackRefused = _meter.CreateCounter<long>("beryllium.writeback.refused", "{script}",
+        _writeBackRefused = _meter.CreateCounter<long>("beryllium.writeback.refused", "{response}",
             "Handler responses whose records were not applied at all, per filter and reason.");
     }
 
