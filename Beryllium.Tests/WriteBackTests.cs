@@ -202,6 +202,60 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public async Task A_modify_tried_again_that_conflicts_counts_as_done_only_when_all_of_it_holds()
+        {
+            this._directory.SetValues(Jane, "member", "a");
+            bool lost = false;
+            // The first try never reaches the server; tried again, adding "a" fails, so eDirectory adds neither value.
+            this._directory.Script = op => op.StartsWith("modify ", StringComparison.Ordinal) && !lost
+                ? (lost = true, (FakeLdap.Error(LdapException.ServerDown), false)).Item2
+                : (null, false);
+            PluginFilterHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane, [AttributeModification.Add("member", "a", "b")])));
+
+            await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+            Assert.Equal(["a"], this._directory.ValuesOf(Jane, "member"));
+            Assert.Equal(1, this.Records("failed"));
+            Assert.Equal(0, this.Records("applied"));
+        }
+
+        [Fact]
+        public async Task A_modify_whose_answer_was_lost_counts_as_done_when_all_of_it_holds()
+        {
+            this._directory.SetValues(Jane, "member", "a");
+            this._directory.SetValues(Jane, "title", "Engineer");
+            bool lost = false;
+            this._directory.Script = op => op.StartsWith("modify ", StringComparison.Ordinal) && !lost
+                ? (lost = true, (FakeLdap.Error(LdapException.ServerDown), true)).Item2
+                : (null, false);
+            PluginFilterHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane,
+                [AttributeModification.Add("member", "b"), AttributeModification.Delete("title", "Engineer"), AttributeModification.Replace("mail", "j@x")])));
+
+            await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+            Assert.Equal(["a", "b"], this._directory.ValuesOf(Jane, "member"));
+            Assert.Equal(1, this.Records("applied"));
+            Assert.Equal(0, this.Records("failed"));
+        }
+
+        [Fact]
+        public async Task A_replayed_event_counts_records_applied_before_the_stop_as_done()
+        {
+            this._directory.Add("cn=staff,ou=groups,o=org"); // added before the service stopped
+            this._directory.Add("cn=jane.doe,ou=users,o=org"); // and the rename made
+            this._directory.Entries.Remove(DN.Normalize(Jane));
+            PluginFilterHandler handler = this.Create(new HandlerResponse(
+                new AddEntry("cn=staff,ou=groups,o=org", [new EntryAttribute("objectClass", "groupOfNames")]),
+                new RenameEntry(Jane, "cn=jane.doe", true),
+                new DeleteEntry("cn=gone,o=org")));
+
+            await handler.HandleAsync(Change with { Replayed = true }, TestContext.Current.CancellationToken);
+
+            Assert.Equal(3, this.Records("applied"));
+            Assert.Equal(0, this.Records("failed"));
+        }
+
+        [Fact]
         public async Task A_rename_whose_answer_was_lost_counts_as_done_when_the_entry_moved()
         {
             bool lost = false;

@@ -192,9 +192,10 @@ return new HandlerResponse(
   `NewSuperior`). Handlers cannot add record types. Values are UTF-8 strings or, for binary attributes, byte arrays.
   `Replace` or `Delete` with no values removes the attribute. An attribute named twice in an `AddEntry` (in any case)
   gets the values of both. A record is a plain value: its constructor checks it
-  (a blank DN, an `AddEntry` without attributes, an `Add` without values throw `ArgumentException`), and `HandlerResponse`
-  and each record copy their lists, so changing a list afterwards changes nothing. Beryllium does not parse DNs;
-  eDirectory refuses a bad one.
+  (a blank DN, an `AddEntry` without attributes, an `Add` without values, an attribute name that does not start with a
+  letter or digit, and a new RDN that is not one RDN, such as a whole DN, throw `ArgumentException`), and `HandlerResponse`
+  and each record copy their lists, so changing a list afterwards changes nothing. Beryllium does not otherwise parse
+  DNs; eDirectory refuses a bad one. A `,` in an RDN value is escaped (`cn=Doe\, Jane`); to move an entry, set `NewSuperior`.
 - **Nothing to apply**: `null`, `HandlerResponse.None`, or a response with no records. No connection is opened.
 - **All or nothing up front**: the records are checked when the handler builds them, so a mistake there is an exception
   in the handler (logged, the event is dropped, nothing is written). Beryllium then checks that the `WriterAccount` has a
@@ -206,9 +207,13 @@ return new HandlerResponse(
   waiting 1 s, doubling up to `Handlers:MaxRetryDelaySeconds`, randomized by ±25 %, for as long as it takes; the event stays
   pending and the filter's later events (on the same worker) wait, so order is kept. A record whose answer was lost
   with the connection may already be applied; tried again, "already exists" for an add, "no such object" for a delete,
-  "value exists" or "no such attribute" for a modify, and for a rename the old DN gone with the new one present, count
-  as done. A stop meanwhile leaves the event pending: after a restart it is handed to the handler again, which returns the
-  records again, so make the records safe to apply twice where possible (`AttributeModification.Replace` rather than `Add`). Write-back
+  and for a rename the old DN gone with the new one present, count as done. For a modify, "value exists" or "no such
+  attribute" counts as done only when every one of its modifications is found to hold (values added there, values
+  deleted gone, a replaced attribute with exactly its new values, compared by eDirectory): a modify is all or nothing, so
+  one conflict alone does not show that the first try arrived. A stop meanwhile leaves the event pending: after a restart
+  it is handed to the handler again (`Replayed`), which returns the records again, and those results count as done for
+  every record of a replayed event, since the stop may have come after some were applied. Make the records safe to apply
+  twice where possible (`AttributeModification.Replace` rather than `Add`). Write-back
   runs after the handler has returned, so nothing that happens while writing back makes Beryllium call it again.
 - **Bind refused**: when eDirectory refuses the bind as the `WriterAccount` (wrong or expired password, account
   locked), it is not tried again: the records not yet applied count as failed, an error names the account, and the

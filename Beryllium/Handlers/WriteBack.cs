@@ -16,9 +16,10 @@ namespace Beryllium.Handlers
     /// again from the first record not yet applied, waiting 1 second, then twice as long each time up to
     /// <see cref="HandlersOptions.MaxRetryDelaySeconds"/>, randomized by ±25 %, for as long as it takes. The event stays
     /// pending meanwhile and is not handed to the handler again (unless the service stops first).</item>
-    /// <item>A record that was sent but whose answer was lost may already be applied. Tried again, its result counts as
-    /// done when it says so: entry already exists for an add, no such object for a delete, value already there or
-    /// missing for a modify, and for a rename the old DN gone with the new one present.</item>
+    /// <item>A record that was sent but whose answer was lost may already be applied, and so may any record of an event
+    /// handed over again after a stop (<see cref="DirectoryChangeEvent.Replayed"/>). Tried again, its result counts as
+    /// done when it says so: entry already exists for an add, no such object for a delete, for a modify a value already
+    /// there or missing with every modification found to hold, and for a rename the old DN gone with the new one present.</item>
     /// <item>A refused bind (wrong or expired password, locked account) is not tried again: the records not yet applied
     /// count as failed and the event is done, and the pool pauses binds as that account
     /// (<see cref="LdapPoolOptions.BindPauseSeconds"/>), so retries cannot lock it.</item>
@@ -58,8 +59,9 @@ namespace Beryllium.Handlers
                     {
                         while (next < records.Count)
                         {
-                            // Sent before without a known result (the connection broke): it may already be applied.
-                            bool again = started == next;
+                            // Sent before without a known result (the connection broke), or the event is handed over again
+                            // after a stop, which may have come in the middle of its write-back: it may already be applied.
+                            bool again = started == next || change.Replayed;
                             started = next;
                             try
                             {
@@ -169,16 +171,77 @@ namespace Beryllium.Handlers
             }
         }
 
-        private static async Task<bool> AlreadyAppliedAsync(IPooledLdapConnection connection, ChangeRecord record, LdapException ex, CancellationToken ct) =>
-            (record, ex.ResultCode) switch
+        private static async Task<bool> AlreadyAppliedAsync(IPooledLdapConnection connection, ChangeRecord record, LdapException ex, CancellationToken ct)
+        {
+            try
             {
-                (AddEntry, LdapException.EntryAlreadyExists) => true,
-                (DeleteEntry, LdapException.NoSuchObject) => true,
-                (ModifyEntry, LdapException.AttributeOrValueExists or LdapException.NoSuchAttribute) => true,
-                (RenameEntry rename, LdapException.NoSuchObject or LdapException.EntryAlreadyExists) =>
-                    !await connection.ExistsAsync(rename.Dn, ct) && await connection.ExistsAsync(NewDn(rename), ct),
-                _ => false,
-            };
+                return (record, ex.ResultCode) switch
+                {
+                    (AddEntry, LdapException.EntryAlreadyExists) => true,
+                    (DeleteEntry, LdapException.NoSuchObject) => true,
+                    (ModifyEntry modify, LdapException.AttributeOrValueExists or LdapException.NoSuchAttribute) => await HoldsAsync(connection, modify, ct),
+                    (RenameEntry rename, LdapException.NoSuchObject or LdapException.EntryAlreadyExists) =>
+                        !await connection.ExistsAsync(rename.Dn, ct) && await connection.ExistsAsync(NewDn(rename), ct),
+                    _ => false,
+                };
+            }
+            catch (LdapException check) when (!LdapConnectionPool.IsConnectionError(check))
+            {
+                // The entry cannot be read as needed: the record's own error stands.
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Whether every modification of <paramref name="modify"/> holds on the entry now: values added are there, values
+        /// deleted are not (a whole attribute deleted has no values), and a replaced attribute has exactly the new values.
+        /// A modify is all or nothing, so one conflicting modification ("value exists", "no such attribute") does not show
+        /// that the first try was applied: it may never have arrived, and then none of it was. Values are compared by the
+        /// server (LDAP compare), with the attribute's matching rule. Modifications of one attribute that undo each other
+        /// cannot all hold, and the record's error stands.
+        /// </summary>
+        private static async Task<bool> HoldsAsync(IPooledLdapConnection connection, ModifyEntry modify, CancellationToken ct)
+        {
+            foreach (AttributeModification m in modify.Modifications)
+            {
+                bool holds = m.Kind switch
+                {
+                    ModificationKind.Add => await HasAllAsync(connection, modify.Dn, m, ct),
+                    ModificationKind.Delete when m.Values.Count == 0 => await connection.CountValuesAsync(modify.Dn, m.Attribute, ct) == 0,
+                    ModificationKind.Delete => !await HasAnyAsync(connection, modify.Dn, m, ct),
+                    _ => await connection.CountValuesAsync(modify.Dn, m.Attribute, ct) == m.Values.Count && await HasAllAsync(connection, modify.Dn, m, ct),
+                };
+                if (!holds)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static async Task<bool> HasAllAsync(IPooledLdapConnection connection, string dn, AttributeModification m, CancellationToken ct)
+        {
+            foreach (byte[] value in m.Values)
+            {
+                if (!await connection.HasValueAsync(dn, m.Attribute, value, ct))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static async Task<bool> HasAnyAsync(IPooledLdapConnection connection, string dn, AttributeModification m, CancellationToken ct)
+        {
+            foreach (byte[] value in m.Values)
+            {
+                if (await connection.HasValueAsync(dn, m.Attribute, value, ct))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
 
         /// <summary>
         /// The DN of the entry after the rename: the new RDN under the new superior, or under the old parent. An entry

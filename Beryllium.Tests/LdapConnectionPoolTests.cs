@@ -238,6 +238,10 @@ namespace Beryllium.Tests
 
             public Task<bool> ExistsAsync(string dn, CancellationToken cancellationToken) => Task.FromResult(true);
 
+            public Task<bool> HasValueAsync(string dn, string attribute, byte[] value, CancellationToken cancellationToken) => Task.FromResult(true);
+
+            public Task<int> CountValuesAsync(string dn, string attribute, CancellationToken cancellationToken) => Task.FromResult(0);
+
             public Task PingAsync(CancellationToken cancellationToken) => answer;
 
             public void Dispose()

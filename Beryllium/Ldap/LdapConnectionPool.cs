@@ -26,6 +26,15 @@ namespace Beryllium.Ldap
         /// <summary>Whether the entry exists (a base read of no attributes).</summary>
         Task<bool> ExistsAsync(string dn, CancellationToken cancellationToken);
 
+        /// <summary>
+        /// Whether the attribute of the entry has the value, by an LDAP compare, so the server's matching rule decides (a
+        /// name in another case is the same value for most attributes). False when the entry has no such attribute.
+        /// </summary>
+        Task<bool> HasValueAsync(string dn, string attribute, byte[] value, CancellationToken cancellationToken);
+
+        /// <summary>How many values the attribute of the entry has; 0 when it has none.</summary>
+        Task<int> CountValuesAsync(string dn, string attribute, CancellationToken cancellationToken);
+
         /// <summary>Reads the root DSE, to see that an idle connection still works.</summary>
         Task PingAsync(CancellationToken cancellationToken);
     }
@@ -481,6 +490,20 @@ namespace Beryllium.Ldap
                 return exists;
             }
 
+            public async Task<bool> HasValueAsync(string dn, string attribute, byte[] value, CancellationToken cancellationToken)
+            {
+                bool has = false;
+                await this.LimitAsync(async ct => has = await inner.HasValueAsync(dn, attribute, value, ct), "compare", cancellationToken);
+                return has;
+            }
+
+            public async Task<int> CountValuesAsync(string dn, string attribute, CancellationToken cancellationToken)
+            {
+                int count = 0;
+                await this.LimitAsync(async ct => count = await inner.CountValuesAsync(dn, attribute, ct), "read", cancellationToken);
+                return count;
+            }
+
             public Task PingAsync(CancellationToken cancellationToken) => this.LimitAsync(inner.PingAsync, "read", cancellationToken);
 
             /// <summary>Not the pool's connection to close: the pool does that.</summary>
@@ -540,6 +563,24 @@ namespace Beryllium.Ldap
                 {
                     return false;
                 }
+            }
+
+            public async Task<bool> HasValueAsync(string dn, string attribute, byte[] value, CancellationToken cancellationToken)
+            {
+                try
+                {
+                    return await connection.CompareAsync(dn, new LdapAttribute(attribute, value), cancellationToken);
+                }
+                catch (LdapException ex) when (ex.ResultCode == LdapException.NoSuchAttribute)
+                {
+                    return false;
+                }
+            }
+
+            public async Task<int> CountValuesAsync(string dn, string attribute, CancellationToken cancellationToken)
+            {
+                LdapEntry entry = await connection.ReadAsync(dn, [attribute], cancellationToken);
+                return entry.GetAttributeSet().TryGetValue(attribute, out LdapAttribute? values) ? values.Size() : 0;
             }
 
             public Task PingAsync(CancellationToken cancellationToken) => connection.ReadAsync("", ["vendorVersion"], cancellationToken);

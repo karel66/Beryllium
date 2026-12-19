@@ -144,8 +144,11 @@ namespace Beryllium.API
     /// <summary>Renames an entry, and moves it when <see cref="NewSuperior"/> is set.</summary>
     public sealed record RenameEntry(string Dn, string NewRdn, bool DeleteOldRdn = true, string? NewSuperior = null) : ChangeRecord(Dn)
     {
-        /// <summary>The new RDN, for example <c>cn=jane</c>. It must not be blank.</summary>
-        public string NewRdn { get; } = Require.NotBlank(NewRdn, nameof(NewRdn));
+        /// <summary>
+        /// The new RDN, for example <c>cn=jane</c>: one RDN, not a DN (a <c>,</c> in the value is escaped, <c>cn=Doe\, Jane</c>).
+        /// To move the entry, set <see cref="NewSuperior"/>.
+        /// </summary>
+        public string NewRdn { get; } = Require.Rdn(NewRdn, nameof(NewRdn));
 
         /// <summary>Whether the old RDN value is removed from the entry (the default) or kept as an extra value.</summary>
         public bool DeleteOldRdn { get; } = DeleteOldRdn;
@@ -180,7 +183,7 @@ namespace Beryllium.API
         {
         }
 
-        /// <summary>The attribute name. It must not be blank, contain CR, LF, NUL or <c>:</c>, or start or end with whitespace, which would make <see cref="ChangeRecord.ToString"/> invalid LDIF. Inner spaces are allowed.</summary>
+        /// <summary>The attribute name, or OID. It must start with a letter or digit (a line starting with <c>-</c> or <c>#</c> means something else in LDIF), and not contain CR, LF, NUL or <c>:</c> or end with whitespace, which would make <see cref="ChangeRecord.ToString"/> invalid LDIF. Inner spaces are allowed.</summary>
         public string Name { get; } = Require.AttributeName(Name, nameof(Name));
 
         /// <summary>The values, copied. There must be at least one.</summary>
@@ -209,7 +212,7 @@ namespace Beryllium.API
         /// <summary>The kind of change.</summary>
         public ModificationKind Kind { get; } = Enum.IsDefined(Kind) ? Kind : throw new ArgumentException("Unknown modification kind.", nameof(Kind));
 
-        /// <summary>The attribute name. It must not be blank, contain CR, LF, NUL or <c>:</c>, or start or end with whitespace, which would make <see cref="ChangeRecord.ToString"/> invalid LDIF. Inner spaces are allowed.</summary>
+        /// <summary>The attribute name, or OID. It must start with a letter or digit (a line starting with <c>-</c> or <c>#</c> means something else in LDIF), and not contain CR, LF, NUL or <c>:</c> or end with whitespace, which would make <see cref="ChangeRecord.ToString"/> invalid LDIF. Inner spaces are allowed.</summary>
         public string Attribute { get; } = Require.AttributeName(Attribute, nameof(Attribute));
 
         /// <summary>The values, copied. <see cref="ModificationKind.Add"/> needs at least one.</summary>
@@ -242,12 +245,39 @@ namespace Beryllium.API
         public static string AttributeName(string? value, string name)
         {
             string text = NotBlank(value, name);
-            if (text.AsSpan().IndexOfAny("\r\n\0:") >= 0 || char.IsWhiteSpace(text[0]) || char.IsWhiteSpace(text[^1]))
+            // An LDIF line that starts with '-' ends a modification and one that starts with '#' is a comment, so a name
+            // must start with a letter or digit (a name or an OID). Inner spaces stay: eDirectory has names like "Login Disabled".
+            if (text.AsSpan().IndexOfAny("\r\n\0:") >= 0 || !char.IsAsciiLetterOrDigit(text[0]) || char.IsWhiteSpace(text[^1]))
             {
-                throw new ArgumentException("Must not contain CR, LF, NUL or ':', or start or end with whitespace.", name);
+                throw new ArgumentException("Must start with a letter or digit, not end with whitespace, and not contain CR, LF, NUL or ':'.", name);
             }
 
             return text;
+        }
+
+        /// <summary>
+        /// One RDN, such as <c>cn=jane</c> or <c>cn=Doe\, Jane</c>: an unescaped '=' and no unescaped ',' or ';', which
+        /// would make it a DN (the new DN would then be that DN under the old parent, and the rename would go elsewhere).
+        /// </summary>
+        public static string Rdn(string? value, string name)
+        {
+            string text = NotBlank(value, name);
+            bool equals = false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                switch (text[i])
+                {
+                    case '\\':
+                        i++; // the escaped character (or the first of two hex digits) is part of the value
+                        break;
+                    case '=':
+                        equals = true;
+                        break;
+                    case ',' or ';':
+                        throw new ArgumentException("Must be one RDN (like cn=jane), not a DN; escape a ',' in the value as \\,.", name);
+                }
+            }
+            return equals ? text : throw new ArgumentException("Must be an RDN like cn=jane: an attribute, '=' and the value.", name);
         }
 
         public static IReadOnlyList<T> NotEmpty<T>(IReadOnlyList<T>? items, string name)

@@ -61,11 +61,34 @@ namespace Beryllium.Tests
         [InlineData("a\0b")]
         [InlineData(" cn")]
         [InlineData("cn ")]
+        [InlineData("-")]
+        [InlineData("#x")]
+        [InlineData("-cn")]
         public void Attribute_names_that_break_ldif_are_refused(string name)
         {
             Assert.Throws<ArgumentException>(() => new EntryAttribute(name, "x"));
             Assert.Throws<ArgumentException>(() => AttributeModification.Replace(name, "x"));
         }
+
+        [Theory]
+        [InlineData("cn=jane,ou=users")]
+        [InlineData("jane")]
+        [InlineData("cn=a;cn=b")]
+        public void A_new_rdn_that_is_not_one_rdn_is_refused(string rdn) =>
+            Assert.Throws<ArgumentException>(() => new RenameEntry("cn=x,o=org", rdn));
+
+        [Theory]
+        [InlineData(@"cn=Doe\, Jane")]
+        [InlineData("cn=jane+uid=7")]
+        [InlineData("2.5.4.3=jane")]
+        public void A_new_rdn_may_have_escaped_commas_and_several_values(string rdn) =>
+            Assert.Equal(rdn, new RenameEntry("cn=x,o=org", rdn).NewRdn);
+
+        [Theory]
+        [InlineData("2.5.4.3")]
+        [InlineData("cn;lang-en")]
+        public void Attribute_names_may_be_oids_and_have_options(string name) =>
+            Assert.Equal(name, new EntryAttribute(name, "x").Name);
 
         [Fact]
         public void Attribute_names_may_have_inner_spaces()

@@ -19,6 +19,29 @@ namespace Beryllium.Tests
 
         public List<FakeLdapConnection> Opened { get; } = [];
 
+        /// <summary>
+        /// Attribute values of the entries given them with <see cref="SetValues"/> (by normalized DN, names ignoring case).
+        /// A modify of such an entry is applied as eDirectory does, all or nothing: adding a value it has fails with
+        /// "attribute or value exists", deleting one it lacks with "no such attribute". Other entries take any modify.
+        /// </summary>
+        public Dictionary<string, Dictionary<string, List<string>>> Values { get; } = new(StringComparer.Ordinal);
+
+        public void SetValues(string dn, string attribute, params string[] values)
+        {
+            this.Add(dn);
+            if (!this.Values.TryGetValue(DN.Normalize(dn), out Dictionary<string, List<string>>? attributes))
+            {
+                attributes = new(StringComparer.OrdinalIgnoreCase);
+                this.Values[DN.Normalize(dn)] = attributes;
+            }
+            attributes[attribute] = [.. values];
+        }
+
+        public IReadOnlyList<string> ValuesOf(string dn, string attribute) =>
+            this.Values.TryGetValue(DN.Normalize(dn), out Dictionary<string, List<string>>? attributes) && attributes.TryGetValue(attribute, out List<string>? values)
+                ? values
+                : [];
+
         /// <summary>For an operation about to run: an error to throw, and whether the operation is applied first.</summary>
         public Func<string, (Exception? Error, bool AfterApply)> Script { get; set; } = static _ => (null, false);
 
@@ -118,8 +141,50 @@ namespace Beryllium.Tests
                 {
                     throw FakeLdap.Error(LdapException.NoSuchObject);
                 }
+                if (directory.Values.TryGetValue(DN.Normalize(dn), out Dictionary<string, List<string>>? current))
+                {
+                    // On a copy, so a failing modification leaves the entry as it was.
+                    Dictionary<string, List<string>> next = new(StringComparer.OrdinalIgnoreCase);
+                    foreach ((string name, List<string> values) in current)
+                    {
+                        next[name] = [.. values];
+                    }
+                    foreach (LdapModification m in modifications)
+                    {
+                        string[] given = [.. m.Attribute.StringValueArray];
+                        List<string> values = next.TryGetValue(m.Attribute.Name, out List<string>? had) ? had : [];
+                        switch (m.Op)
+                        {
+                            case LdapModification.Add:
+                                if (given.Any(values.Contains))
+                                {
+                                    throw FakeLdap.Error(LdapException.AttributeOrValueExists);
+                                }
+                                values.AddRange(given);
+                                break;
+                            case LdapModification.Delete:
+                                if (values.Count == 0 || given.Any(v => !values.Contains(v)))
+                                {
+                                    throw FakeLdap.Error(LdapException.NoSuchAttribute);
+                                }
+                                values = given.Length == 0 ? [] : [.. values.Except(given)];
+                                break;
+                            default:
+                                values = [.. given];
+                                break;
+                        }
+                        next[m.Attribute.Name] = values;
+                    }
+                    directory.Values[DN.Normalize(dn)] = next;
+                }
             });
         }
+
+        public Task<bool> HasValueAsync(string dn, string attribute, byte[] value, CancellationToken cancellationToken) =>
+            Task.FromResult(directory.ValuesOf(dn, attribute).Contains(System.Text.Encoding.UTF8.GetString(value)));
+
+        public Task<int> CountValuesAsync(string dn, string attribute, CancellationToken cancellationToken) =>
+            Task.FromResult(directory.ValuesOf(dn, attribute).Count);
 
         public Task RenameAsync(string dn, string newRdn, string? newParent, bool deleteOldRdn, CancellationToken cancellationToken)
         {
