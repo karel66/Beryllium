@@ -12,7 +12,7 @@ namespace Beryllium.Handlers
     /// Delivers a filter's changes to its handler (the <see cref="IDirectoryChangeHandler"/> of its assembly): logs each
     /// change, then calls the handler.
     /// <list type="bullet">
-    /// <item>It returns: delivered. LDIF change records it returned are written back to eDirectory as the WriterAccount
+    /// <item>It returns: delivered. The change records it returned are written back to eDirectory as the WriterAccount
     /// (<see cref="WriteBack"/>, see <see cref="WriteBackAsync"/>).</item>
     /// <item>It throws <see cref="TransientHandlerException"/>: tried again, waiting 1 second, then twice as long each
     /// time up to <see cref="HandlersOptions.MaxRetryDelaySeconds"/> (or at least the exception's
@@ -90,11 +90,11 @@ namespace Beryllium.Handlers
                     this._logger.LogDebug("[{Filter}] Probing the handler with {ChangeType} {Dn}", this._filter.Name, change.ChangeType, change.Dn);
                 }
 
-                string? script;
+                HandlerResponse? response;
                 long startedAt = Stopwatch.GetTimestamp();
                 try
                 {
-                    script = await this._handler.HandleAsync(change, cancellationToken);
+                    response = await this._handler.HandleAsync(change, cancellationToken);
                 }
                 catch (TransientHandlerException ex)
                 {
@@ -133,7 +133,7 @@ namespace Beryllium.Handlers
 
                 // Outside the call: nothing that happens while writing back (waiting for eDirectory, a stop) can be taken
                 // for a failed call and hand the event over again.
-                await this.WriteBackAsync(change, script, cancellationToken);
+                await this.WriteBackAsync(change, response, cancellationToken);
                 return;
             }
         }
@@ -148,20 +148,13 @@ namespace Beryllium.Handlers
         }
 
         /// <summary>
-        /// Writes back the LDIF records the handler returned. Nothing happens for null or a script of only blank lines,
-        /// comments and <c>version: 1</c>. Records are applied only when the WriterAccount has a password and the whole
-        /// script parses (<see cref="LdifParser"/>); otherwise none is, and the error says why (the event itself is
-        /// delivered either way).
+        /// Writes back the records the handler returned. Nothing happens for null or a response without records. Records
+        /// are applied only when the WriterAccount has a password; otherwise none is, and the error says why (the event
+        /// itself is delivered either way).
         /// </summary>
-        private async Task WriteBackAsync(DirectoryChangeEvent change, string? script, CancellationToken cancellationToken)
+        private async Task WriteBackAsync(DirectoryChangeEvent change, HandlerResponse? response, CancellationToken cancellationToken)
         {
-            if (script is null)
-            {
-                return;
-            }
-
-            string text = script.TrimStart('\uFEFF');
-            if (!LdifParser.HasRecords(text))
+            if (response is null || response.Records.Count == 0)
             {
                 return;
             }
@@ -173,19 +166,9 @@ namespace Beryllium.Handlers
                 return;
             }
 
-            IReadOnlyList<LdifRecord> records;
             try
             {
-                records = LdifParser.Parse(text);
-            }
-            catch (LdifFormatException ex)
-            {
-                this.Refuse(change, "invalid-ldif", ex.Message);
-                return;
-            }
-            try
-            {
-                await this._writeBack.ApplyAsync(this._filter, change, records, this.Delay, cancellationToken);
+                await this._writeBack.ApplyAsync(this._filter, change, response.Records, this.Delay, cancellationToken);
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
@@ -199,7 +182,7 @@ namespace Beryllium.Handlers
         private void Refuse(DirectoryChangeEvent change, string reason, string why)
         {
             this._metrics?.WriteBackRefused(this._filter.Name, reason);
-            this._logger.LogError("[{Filter}] The handler returned LDIF records for {ChangeType} {Dn} ({DeliveryId}) that are not applied: {Why}. Nothing was written.",
+            this._logger.LogError("[{Filter}] The handler returned records for {ChangeType} {Dn} ({DeliveryId}) that are not applied: {Why}. Nothing was written.",
                 this._filter.Name, change.ChangeType, change.Dn, change.DeliveryId, why);
         }
 

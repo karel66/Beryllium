@@ -17,13 +17,14 @@ namespace Beryllium.API
     public interface IDirectoryChangeHandler
     {
         /// <summary>
-        /// Handles <paramref name="change"/>. Returns LDIF change records to write back to eDirectory as the
-        /// WriterAccount, or null (or a script with no records) to write nothing. Throw
+        /// Handles <paramref name="change"/>. Returns the change records to write back to eDirectory as the
+        /// WriterAccount, or null (or a response with no records) to write nothing. A record constructor that throws
+        /// (a blank DN, a modification without values) counts like any other exception. Throw
         /// <see cref="TransientHandlerException"/> when the change should be tried again later (a system the handler
         /// talks to is down); any other exception is logged and the change is dropped.
         /// <paramref name="cancellationToken"/> is cancelled when the service stops; the change is then handed over
         /// again after the restart.
         /// </summary>
-        Task<string?> HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken);
+        Task<HandlerResponse?> HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken);
     }
 }

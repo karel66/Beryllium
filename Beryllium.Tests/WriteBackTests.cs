@@ -4,6 +4,7 @@ using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Options;
 
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 
@@ -25,25 +26,10 @@ namespace Beryllium.Tests
             DeliveryId = Guid.Parse("6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b"),
         };
 
-        private const string Script = """
-            version: 1
-
-            dn: cn=jane,ou=users,o=org
-            changetype: modify
-            replace: title
-            title: Engineer
-            -
-
-            dn: cn=staff,ou=groups,o=org
-            changetype: add
-            objectClass: groupOfNames
-            member: cn=jane,ou=users,o=org
-
-            dn: cn=jane,ou=users,o=org
-            changetype: modrdn
-            newrdn: cn=jane.doe
-            deleteoldrdn: 1
-            """;
+        private static readonly HandlerResponse Response = new(
+            new ModifyEntry(Jane, [AttributeModification.Replace("title", "Engineer")]),
+            new AddEntry("cn=staff,ou=groups,o=org", [new EntryAttribute("objectClass", "groupOfNames"), new EntryAttribute("member", Jane)]),
+            new RenameEntry(Jane, "cn=jane.doe", true));
 
         private static readonly string[] ScriptApplied =
         [
@@ -72,7 +58,10 @@ namespace Beryllium.Tests
             this._metrics.Dispose();
         }
 
-        private PluginFilterHandler Create(string? script, string? password = "cms:pw")
+        private PluginFilterHandler Create(HandlerResponse? response, string? password = "cms:pw", ILogger<PluginFilterHandler>? logger = null) =>
+            this.Create(() => Task.FromResult(response), password, logger);
+
+        private PluginFilterHandler Create(Func<Task<HandlerResponse?>> step, string? password = "cms:pw", ILogger<PluginFilterHandler>? logger = null)
         {
             MonitoredSearch filter = new()
             {
@@ -85,9 +74,9 @@ namespace Beryllium.Tests
             ScriptedHandler plugin = new((_, _) =>
             {
                 this._calls++;
-                return Task.FromResult(script);
+                return step();
             });
-            PluginFilterHandler handler = new(filter, plugin, options, NullLogger<PluginFilterHandler>.Instance, this._metrics, this._pool)
+            PluginFilterHandler handler = new(filter, plugin, options, logger ?? NullLogger<PluginFilterHandler>.Instance, this._metrics, this._pool)
             {
                 Delay = (wait, _) => { this._waits.Add(wait); return Task.CompletedTask; },
             };
@@ -104,9 +93,9 @@ namespace Beryllium.Tests
         private double Records(string outcome) => this._capture.Sum("beryllium.writeback.records", ("outcome", outcome));
 
         [Fact]
-        public async Task A_returned_script_is_applied_in_order_as_the_writer_account()
+        public async Task A_returned_response_is_applied_in_order_as_the_writer_account()
         {
-            PluginFilterHandler handler = this.Create(Script);
+            PluginFilterHandler handler = this.Create(Response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -118,13 +107,19 @@ namespace Beryllium.Tests
             Assert.Empty(this._waits);
         }
 
-        public static TheoryData<string> NothingToApply => ["", "\r\n\r\n", "version: 1\n", "# nothing to do\n\nversion: 1\n"];
-
         [Theory]
-        [MemberData(nameof(NothingToApply))]
-        public async Task A_script_without_records_needs_no_connection(string body)
+        [InlineData("null")]
+        [InlineData("None")]
+        [InlineData("a new response")]
+        public async Task A_response_without_records_needs_no_connection(string kind)
         {
-            PluginFilterHandler handler = this.Create(body);
+            HandlerResponse? response = kind switch
+            {
+                "None" => HandlerResponse.None,
+                "a new response" => new HandlerResponse(),
+                _ => null,
+            };
+            PluginFilterHandler handler = this.Create(response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -136,7 +131,7 @@ namespace Beryllium.Tests
         [Fact]
         public async Task Records_without_a_writer_account_password_are_not_applied()
         {
-            PluginFilterHandler handler = this.Create(Script, password: null);
+            PluginFilterHandler handler = this.Create(Response, password: null);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -146,15 +141,47 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task A_script_with_one_bad_record_has_none_applied()
+        public async Task A_handler_building_a_bad_record_writes_nothing()
         {
-            PluginFilterHandler handler = this.Create(Script + "\n\ndn: cn=x,o=org\nchangetype: modify\nincrement: uidNumber\nuidNumber: 1\n-\n");
+            PluginFilterHandler handler = this.Create(() =>
+            {
+                _ = new ModifyEntry(Jane, []);
+                return Task.FromResult<HandlerResponse?>(Response);
+            });
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
             Assert.Empty(this._directory.Applied);
             Assert.Equal(0, this._directory.Connects);
-            Assert.Equal(1, this.Refused("invalid-ldif"));
+            Assert.Equal("failed", Assert.Single(this._capture.Recorded("beryllium.handler.duration")).Tags["outcome"]);
+            Assert.Equal(0, this.Refused("no-password"));
+            Assert.Empty(this._capture.Recorded("beryllium.writeback.refused"));
+            Assert.Equal(1, this._calls);
+        }
+
+        [Fact]
+        public async Task Write_back_logs_name_records_without_values()
+        {
+            this._directory.Script = static op => op.StartsWith("add ", StringComparison.Ordinal)
+                ? (FakeLdap.Error(LdapException.InsufficientAccessRights), false)
+                : (null, false);
+            RecordingLogger logger = new();
+            PluginFilterHandler handler = this.Create(Response, logger: logger);
+
+            await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+            Assert.Contains(logger.Lines, static l => l.Contains("record 2 (cn=staff,ou=groups,o=org, add)", StringComparison.Ordinal));
+            Assert.DoesNotContain(logger.Lines, static l => l.Contains("Engineer", StringComparison.Ordinal) || l.Contains("jane.doe", StringComparison.Ordinal));
+            Assert.DoesNotContain(logger.Lines, static l => l.Contains("groupOfNames", StringComparison.Ordinal));
+        }
+
+        [Theory]
+        [InlineData("cn=jane,ou=users,o=org", null, "cn=jane.doe,ou=users,o=org")]
+        [InlineData("cn=jane,ou=users,o=org", "ou=staff,o=org", "cn=jane.doe,ou=staff,o=org")]
+        [InlineData("o=org", null, "cn=jane.doe")]
+        public void The_new_dn_of_a_rename_follows_the_parent(string dn, string? newSuperior, string expected)
+        {
+            Assert.Equal(expected, WriteBack.NewDn(new RenameEntry(dn, "cn=jane.doe", true, newSuperior)));
         }
 
         [Fact]
@@ -164,7 +191,7 @@ namespace Beryllium.Tests
             this._directory.Script = op => op.StartsWith("add ", StringComparison.Ordinal) && !lost
                 ? (lost = true, (FakeLdap.Error(LdapException.ServerDown), true)).Item2
                 : (null, false);
-            PluginFilterHandler handler = this.Create(Script);
+            PluginFilterHandler handler = this.Create(Response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -181,7 +208,7 @@ namespace Beryllium.Tests
             this._directory.Script = op => op.StartsWith("rename ", StringComparison.Ordinal) && !lost
                 ? (lost = true, (FakeLdap.Error(LdapException.ServerDown), true)).Item2
                 : (null, false);
-            PluginFilterHandler handler = this.Create(Script);
+            PluginFilterHandler handler = this.Create(Response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -197,7 +224,7 @@ namespace Beryllium.Tests
             this._directory.Script = op => op.StartsWith("add ", StringComparison.Ordinal) && ++failures <= 5
                 ? (FakeLdap.Error(LdapException.ServerDown), false)
                 : (null, false);
-            PluginFilterHandler handler = this.Create(Script);
+            PluginFilterHandler handler = this.Create(Response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -213,7 +240,7 @@ namespace Beryllium.Tests
             this._directory.Script = op => op.StartsWith("modify ", StringComparison.Ordinal) && ++failures <= 2
                 ? (FakeLdap.Error(LdapException.Busy), false)
                 : (null, false);
-            PluginFilterHandler handler = this.Create(Script);
+            PluginFilterHandler handler = this.Create(Response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -226,7 +253,7 @@ namespace Beryllium.Tests
         public async Task A_failed_connect_is_waited_for()
         {
             this._directory.ConnectError = FakeLdap.Error(LdapException.ConnectError);
-            PluginFilterHandler handler = this.Create(Script);
+            PluginFilterHandler handler = this.Create(Response);
             handler.Delay = (wait, _) =>
             {
                 this._waits.Add(wait);
@@ -246,7 +273,7 @@ namespace Beryllium.Tests
             this._directory.Script = static op => op.StartsWith("add ", StringComparison.Ordinal)
                 ? (FakeLdap.Error(LdapException.InsufficientAccessRights), false)
                 : (null, false);
-            PluginFilterHandler handler = this.Create(Script);
+            PluginFilterHandler handler = this.Create(Response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -263,7 +290,7 @@ namespace Beryllium.Tests
         public async Task A_refused_bind_is_not_tried_again_and_the_records_count_as_failed()
         {
             this._directory.ConnectError = FakeLdap.Error(LdapException.InvalidCredentials);
-            PluginFilterHandler handler = this.Create(Script);
+            PluginFilterHandler handler = this.Create(Response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken); // within the bind pause
@@ -282,7 +309,7 @@ namespace Beryllium.Tests
             this._directory.Script = static op => op.StartsWith("add ", StringComparison.Ordinal)
                 ? (new OperationCanceledException("library"), false)
                 : (null, false);
-            PluginFilterHandler handler = this.Create(Script);
+            PluginFilterHandler handler = this.Create(Response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -295,7 +322,7 @@ namespace Beryllium.Tests
         public async Task A_stop_during_the_wait_leaves_the_event_pending()
         {
             this._directory.ConnectError = FakeLdap.Error(LdapException.ConnectError);
-            PluginFilterHandler handler = this.Create(Script);
+            PluginFilterHandler handler = this.Create(Response);
             using CancellationTokenSource stop = new();
             handler.Delay = async (_, ct) =>
             {
@@ -306,6 +333,24 @@ namespace Beryllium.Tests
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handler.HandleAsync(Change, stop.Token));
 
             Assert.Empty(this._directory.Applied);
+        }
+
+        private sealed class RecordingLogger : ILogger<PluginFilterHandler>
+        {
+            public List<string> Lines { get; } = [];
+
+            public IDisposable? BeginScope<TState>(TState state)
+                where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            {
+                lock (this.Lines)
+                {
+                    this.Lines.Add(formatter(state, exception) + exception);
+                }
+            }
         }
     }
 }

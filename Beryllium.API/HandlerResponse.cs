@@ -45,16 +45,25 @@ namespace Beryllium.API
     /// so do not log a record; log its <see cref="Dn"/> and <see cref="ChangeType"/>. The DN is not parsed here:
     /// eDirectory decides whether it is valid, and refuses the record if not.
     /// </summary>
-    public abstract record ChangeRecord(string Dn)
+    public abstract record ChangeRecord
     {
+        /// <summary>
+        /// Only this assembly derives from it, so the service knows every kind of record it has to apply:
+        /// <see cref="AddEntry"/>, <see cref="DeleteEntry"/>, <see cref="ModifyEntry"/> and <see cref="RenameEntry"/>.
+        /// </summary>
+        private protected ChangeRecord(string dn)
+        {
+            this.Dn = Require.NotBlank(dn, nameof(dn));
+        }
+
         /// <summary>The entry the record changes. It must not be blank.</summary>
-        public string Dn { get; } = Require.NotBlank(Dn, nameof(Dn));
+        public string Dn { get; }
 
         /// <summary>The LDIF change type: <c>add</c>, <c>delete</c>, <c>modify</c> or <c>modrdn</c>.</summary>
         public abstract string ChangeType { get; }
 
         /// <summary>Writes the lines after <c>changetype:</c>, each ending in a line feed.</summary>
-        protected abstract void WriteBody(StringBuilder text);
+        private protected abstract void WriteBody(StringBuilder text);
 
         /// <summary>The record as LDIF, without a trailing blank line. Values that are not safe as text are base64.</summary>
         public sealed override string ToString()
@@ -86,7 +95,7 @@ namespace Beryllium.API
         public override string ChangeType => "add";
 
         /// <inheritdoc/>
-        protected override void WriteBody(StringBuilder text)
+        private protected override void WriteBody(StringBuilder text)
         {
             foreach (EntryAttribute attribute in this.Attributes)
             {
@@ -102,7 +111,7 @@ namespace Beryllium.API
         public override string ChangeType => "delete";
 
         /// <inheritdoc/>
-        protected override void WriteBody(StringBuilder text)
+        private protected override void WriteBody(StringBuilder text)
         {
         }
     }
@@ -117,7 +126,7 @@ namespace Beryllium.API
         public override string ChangeType => "modify";
 
         /// <inheritdoc/>
-        protected override void WriteBody(StringBuilder text)
+        private protected override void WriteBody(StringBuilder text)
         {
             foreach (AttributeModification modification in this.Modifications)
             {
@@ -144,7 +153,7 @@ namespace Beryllium.API
         public override string ChangeType => "modrdn";
 
         /// <inheritdoc/>
-        protected override void WriteBody(StringBuilder text)
+        private protected override void WriteBody(StringBuilder text)
         {
             Ldif.Line(text, "newrdn", Encoding.UTF8.GetBytes(this.NewRdn));
             text.Append("deleteoldrdn: ").Append(this.DeleteOldRdn ? '1' : '0').Append('\n');

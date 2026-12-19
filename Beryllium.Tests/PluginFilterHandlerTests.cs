@@ -52,7 +52,7 @@ namespace Beryllium.Tests
             ScriptedHandler plugin = new((change, _) =>
             {
                 seen.Add(change);
-                return Task.FromResult<string?>(null);
+                return Task.FromResult<HandlerResponse?>(null);
             });
             (PluginFilterHandler handler, List<TimeSpan> waits) = Create(plugin);
 
@@ -78,7 +78,7 @@ namespace Beryllium.Tests
         [Fact]
         public async Task The_wait_doubles_up_to_the_maximum()
         {
-            Func<DirectoryChangeEvent, CancellationToken, Task<string?>> fail = Throws(new TransientHandlerException("down"));
+            Func<DirectoryChangeEvent, CancellationToken, Task<HandlerResponse?>> fail = Throws(new TransientHandlerException("down"));
             ScriptedHandler plugin = new(fail, fail, fail, fail, Returns());
             (PluginFilterHandler handler, List<TimeSpan> waits) = Create(plugin, maxRetryDelaySeconds: 3);
 
@@ -312,11 +312,11 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task A_script_without_a_writer_account_is_refused()
+        public async Task A_response_without_a_writer_account_is_refused()
         {
             using BerylliumMetrics metrics = new();
             using MetricCapture capture = new(metrics);
-            (PluginFilterHandler handler, _) = Create(new ScriptedHandler(Returns("dn: cn=x,o=org\nchangetype: delete\n")), metrics: metrics);
+            (PluginFilterHandler handler, _) = Create(new ScriptedHandler(Returns(new HandlerResponse(new DeleteEntry("cn=x,o=org")))), metrics: metrics);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -325,14 +325,14 @@ namespace Beryllium.Tests
         }
 
         [Theory]
-        [InlineData(null)]
-        [InlineData("")]
-        [InlineData("version: 1\n# nothing to do\n")]
-        public async Task A_handler_with_nothing_to_write_writes_nothing(string? script)
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task A_handler_with_nothing_to_write_writes_nothing(bool none)
         {
+            HandlerResponse? response = none ? HandlerResponse.None : null;
             using BerylliumMetrics metrics = new();
             using MetricCapture capture = new(metrics);
-            (PluginFilterHandler handler, _) = Create(new ScriptedHandler(Returns(script)), metrics: metrics);
+            (PluginFilterHandler handler, _) = Create(new ScriptedHandler(Returns(response)), metrics: metrics);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -354,7 +354,7 @@ namespace Beryllium.Tests
         {
             public bool Disposed { get; private set; }
 
-            public Task<string?> HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
+            public Task<HandlerResponse?> HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken) => Task.FromResult<HandlerResponse?>(null);
 
             public void Dispose() => this.Disposed = true;
         }
@@ -384,7 +384,13 @@ namespace Beryllium.Tests
 
             PluginFilterHandler plugin = Assert.IsType<PluginFilterHandler>(handler);
             Assert.Equal("Beryllium.Tests.Plugin.EchoHandler", plugin.Handler.GetType().FullName);
-            Assert.Equal("# for cn=jane,ou=users,o=org", await plugin.Handler.HandleAsync(Change, TestContext.Current.CancellationToken));
+            HandlerResponse? response = await plugin.Handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+            ModifyEntry record = Assert.IsType<ModifyEntry>(Assert.Single(Assert.IsType<HandlerResponse>(response).Records));
+            Assert.Equal("cn=jane,ou=users,o=org", record.Dn);
+            AttributeModification modification = Assert.Single(record.Modifications);
+            Assert.Equal(ModificationKind.Replace, modification.Kind);
+            Assert.Equal("description", modification.Attribute);
+            Assert.Equal("# for cn=jane,ou=users,o=org"u8.ToArray(), Assert.Single(modification.Values));
             Assert.Equal("success", Assert.Single(capture.Recorded("beryllium.handler.duration")).Tags["outcome"]);
         }
     }

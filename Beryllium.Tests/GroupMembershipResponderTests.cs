@@ -56,27 +56,35 @@ namespace Beryllium.Tests
             return (handler, responder);
         }
 
+        private static void AssertMember(ChangeRecord record, string group, ModificationKind kind)
+        {
+            ModifyEntry modify = Assert.IsType<ModifyEntry>(record);
+            Assert.Equal(group, modify.Dn);
+            AttributeModification modification = Assert.Single(modify.Modifications);
+            Assert.Equal(kind, modification.Kind);
+            Assert.Equal("member", modification.Attribute);
+            Assert.Equal(Jane, System.Text.Encoding.UTF8.GetString(Assert.Single(modification.Values)));
+        }
+
         [Fact]
         public void A_group_added_to_the_user_gets_the_user_as_a_member()
         {
-            string? script = GroupMembershipResponder.Script(Payload(DirectoryChangeType.Modify,
+            HandlerResponse? response = GroupMembershipResponder.Response(Payload(DirectoryChangeType.Modify,
                 new AttributeChange("groupMembership", AttributeChangeKind.Added, [Staff], [])));
 
-            Assert.Equal($"version: 1\n\ndn: {Staff}\nchangetype: modify\nadd: member\nmember: {Jane}\n-\n", script);
-            Assert.Equal(Staff, Assert.Single(LdifParser.Parse(script!)).Dn);
+            AssertMember(Assert.Single(response!.Records), Staff, ModificationKind.Add);
         }
 
         [Fact]
         public void A_group_removed_from_the_user_loses_the_member_before_new_groups_get_it()
         {
-            string? script = GroupMembershipResponder.Script(Payload(DirectoryChangeType.Modify,
+            HandlerResponse? response = GroupMembershipResponder.Response(Payload(DirectoryChangeType.Modify,
                 new AttributeChange("GroupMembership", AttributeChangeKind.Removed, [], [Admins]),
                 new AttributeChange("groupMembership", AttributeChangeKind.Added, [Staff], [])));
 
-            IReadOnlyList<LdifRecord> records = LdifParser.Parse(script!);
-            Assert.Equal([Admins, Staff], records.Select(static r => r.Dn));
-            Assert.Equal([LdifModificationKind.Delete, LdifModificationKind.Add], records.Select(static r => r.Modifications.Single().Kind));
-            Assert.All(records, static r => Assert.Equal(Jane, System.Text.Encoding.UTF8.GetString(r.Modifications.Single().Values.Single())));
+            Assert.Equal(2, response!.Records.Count);
+            AssertMember(response.Records[0], Admins, ModificationKind.Delete);
+            AssertMember(response.Records[1], Staff, ModificationKind.Add);
         }
 
         private static readonly Dictionary<string, DirectoryChangeEvent> NothingToWrite = new()
@@ -92,24 +100,23 @@ namespace Beryllium.Tests
         [InlineData("DeleteAttribute")]
         [InlineData("a deleted user")]
         [InlineData("a rename")]
-        public void Other_changes_need_no_script(string change)
+        public void Other_changes_need_no_response(string change)
         {
-            Assert.Null(GroupMembershipResponder.Script(NothingToWrite[change]));
+            Assert.Null(GroupMembershipResponder.Response(NothingToWrite[change]));
         }
 
         [Fact]
-        public void DNs_that_are_not_plain_LDIF_strings_are_base64()
+        public void DNs_with_non_ASCII_characters_are_kept()
         {
             const string group = "cn=jürgens team,ou=groups,o=org";
-            string script = GroupMembershipResponder.Script(Payload(DirectoryChangeType.Modify,
-                new AttributeChange("groupMembership", AttributeChangeKind.Added, [group], [])))!;
+            HandlerResponse? response = GroupMembershipResponder.Response(Payload(DirectoryChangeType.Modify,
+                new AttributeChange("groupMembership", AttributeChangeKind.Added, [group], [])));
 
-            Assert.Contains("dn:: ", script);
-            Assert.Equal(group, Assert.Single(LdifParser.Parse(script)).Dn);
+            AssertMember(Assert.Single(response!.Records), group, ModificationKind.Add);
         }
 
         [Fact]
-        public async Task The_script_is_applied_to_the_groups_as_the_writer_account()
+        public async Task The_response_is_applied_to_the_groups_as_the_writer_account()
         {
             this._directory.Add(Staff);
             this._directory.Add(Admins);
@@ -120,11 +127,11 @@ namespace Beryllium.Tests
                 new AttributeChange("groupMembership", AttributeChangeKind.Added, [Staff], [])), TestContext.Current.CancellationToken);
 
             Assert.Equal([$"modify {Admins} delete:member=1", $"modify {Staff} add:member=1"], this._directory.Applied);
-            Assert.Single(responder.Scripts);
+            Assert.Single(responder.Responses);
         }
 
         [Fact]
-        public async Task A_change_to_another_attribute_gets_no_script()
+        public async Task A_change_to_another_attribute_gets_no_response()
         {
             (PluginFilterHandler handler, GroupMembershipResponder responder) = this.Create();
 
@@ -132,7 +139,7 @@ namespace Beryllium.Tests
                 TestContext.Current.CancellationToken);
 
             Assert.Equal(1, responder.Calls);
-            Assert.Empty(responder.Scripts);
+            Assert.Empty(responder.Responses);
             Assert.Empty(this._directory.Applied);
             Assert.Equal(0, this._directory.Connects);
         }

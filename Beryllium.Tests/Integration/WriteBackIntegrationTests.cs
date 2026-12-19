@@ -1,5 +1,3 @@
-using System.Text;
-
 using Beryllium.API;
 using Beryllium.Diagnostics;
 using Beryllium.Handlers;
@@ -15,7 +13,7 @@ using Novell.Directory.Ldap;
 namespace Beryllium.Tests.Integration
 {
     /// <summary>
-    /// Write-back against a live eDirectory: a handler returns LDIF scripts for three events, and Beryllium applies them
+    /// Write-back against a live eDirectory: a handler returns responses for three events, and Beryllium applies them
     /// through the real connection pool. It CREATES objects, only inside a temporary container
     /// ou=beryllium-test-&lt;id&gt; under IntegrationTest:TempParentDn (default o=org), which it removes again.
     /// The account written as is IntegrationTest:WriteBackAccount (User, Password) when set, otherwise the monitor's
@@ -25,7 +23,7 @@ namespace Beryllium.Tests.Integration
     public sealed class WriteBackIntegrationTests
     {
         [Fact]
-        public async Task Returned_LDIF_scripts_are_applied_over_one_pooled_connection()
+        public async Task Returned_responses_are_applied_over_one_pooled_connection()
         {
             IConfiguration config = new ConfigurationBuilder()
                 .SetBasePath(AppContext.BaseDirectory)
@@ -67,8 +65,8 @@ namespace Beryllium.Tests.Integration
             using MetricCapture capture = new(metrics);
             using LdapConnectionPool pool = new(options, factory, TimeProvider.System,
                 new TestOutputLogger<LdapConnectionPool>(output), metrics);
-            Queue<string> scripts = new();
-            ScriptedHandler scripted = new((_, _) => Task.FromResult<string?>(scripts.Dequeue()));
+            Queue<HandlerResponse> responses = new();
+            ScriptedHandler scripted = new((_, _) => Task.FromResult<HandlerResponse?>(responses.Dequeue()));
             RecordingLogger log = new(output);
             PluginFilterHandler handler = new(filter, scripted, options, log, metrics, pool);
 
@@ -80,66 +78,28 @@ namespace Beryllium.Tests.Integration
                 await reader.AddAsync(new LdapEntry(root, ou), ct);
 
                 // 1: create, change and rename, all applied.
-                scripts.Enqueue($"""
-                    version: 1
-
-                    dn: {people}
-                    changetype: add
-                    objectClass: organizationalUnit
-                    ou: people
-
-                    dn: {item}
-                    changetype: add
-                    objectClass: organizationalRole
-                    cn: item
-                    description: first
-
-                    # folded and multi-valued
-                    dn: {item}
-                    changetype: modify
-                    replace: description
-                    description: {marker}
-                    -
-                    add: telephoneNumber
-                    telephoneNumber: +372 555
-                     0100
-                    telephoneNumber: +372 555 0101
-                    -
-
-                    dn: {item}
-                    changetype: modrdn
-                    newrdn: cn=item-renamed
-                    deleteoldrdn: 1
-                    """);
+                responses.Enqueue(new HandlerResponse(
+                    new AddEntry(people, [new EntryAttribute("objectClass", "organizationalUnit"), new EntryAttribute("ou", "people")]),
+                    new AddEntry(item, [new EntryAttribute("objectClass", "organizationalRole"), new EntryAttribute("cn", "item"), new EntryAttribute("description", "first")]),
+                    new ModifyEntry(item, [
+                        AttributeModification.Replace("description", marker),
+                        AttributeModification.Add("telephoneNumber", "+372 555 0100", "+372 555 0101"),
+                    ]),
+                    new RenameEntry(item, "cn=item-renamed", true)));
                 await handler.HandleAsync(Event(item), ct);
 
                 Assert.False(await ExistsAsync(reader, item, ct));
                 LdapEntry entry = await reader.ReadAsync(renamed, ["description", "telephoneNumber", "cn"], ct);
                 Assert.Equal(marker, entry.Get("description").StringValue);
-                Assert.Equal(["+372 555 0101", "+372 5550100"], entry.Get("telephoneNumber").StringValueArray.Order(StringComparer.Ordinal)); // the fold drops one space
+                Assert.Equal(["+372 555 0100", "+372 555 0101"], entry.Get("telephoneNumber").StringValueArray.Order(StringComparer.Ordinal));
                 Assert.Equal(["item-renamed"], entry.Get("cn").StringValueArray); // deleteoldrdn removed "item"
 
-                // 2: a base64 value is applied; a record eDirectory refuses fails alone, and the one after it is still applied.
+                // 2: a UTF-8 value is applied; a record eDirectory refuses fails alone, and the one after it is still applied.
                 string text = "jürgen ✓";
-                scripts.Enqueue($"""
-                    dn: {renamed}
-                    changetype: modify
-                    replace: description
-                    description:: {Convert.ToBase64String(Encoding.UTF8.GetBytes(text))}
-                    -
-
-                    dn: cn=missing,{people}
-                    changetype: modify
-                    replace: description
-                    description: {marker}
-                    -
-
-                    dn: {renamed}
-                    changetype: modify
-                    add: telephoneNumber
-                    telephoneNumber: +372 555 0102
-                    -
-                    """);
+                responses.Enqueue(new HandlerResponse(
+                    new ModifyEntry(renamed, [AttributeModification.Replace("description", text)]),
+                    new ModifyEntry($"cn=missing,{people}", [AttributeModification.Replace("description", marker)]),
+                    new ModifyEntry(renamed, [AttributeModification.Add("telephoneNumber", "+372 555 0102")])));
                 await handler.HandleAsync(Event(renamed), ct);
 
                 Assert.Contains("+372 555 0102", (await reader.ReadAsync(renamed, ["telephoneNumber"], ct)).Get("telephoneNumber").StringValueArray);
@@ -147,13 +107,7 @@ namespace Beryllium.Tests.Integration
                 Assert.Equal(1, capture.Sum("beryllium.writeback.records", ("outcome", "failed")));
 
                 // 3: delete, on the same connection as before.
-                scripts.Enqueue($"""
-                    dn: {renamed}
-                    changetype: delete
-
-                    dn: {people}
-                    changetype: delete
-                    """);
+                responses.Enqueue(new HandlerResponse(new DeleteEntry(renamed), new DeleteEntry(people)));
                 await handler.HandleAsync(Event(renamed), ct);
 
                 Assert.False(await ExistsAsync(reader, people, ct));
@@ -163,14 +117,8 @@ namespace Beryllium.Tests.Integration
                 Assert.Empty(capture.Recorded("beryllium.writeback.refused"));
                 Assert.Equal(3, scripted.Calls);
 
-                // A script with one record that does not parse has none applied.
-                scripts.Enqueue($"dn: {root}\nchangetype: delete\n\ndn: {root}\nchangetype: modify\nincrement: uidNumber\nuidNumber: 1\n-\n");
-                await handler.HandleAsync(Event(root), ct);
-                Assert.True(await ExistsAsync(reader, root, ct));
-                Assert.Equal(1, capture.Sum("beryllium.writeback.refused", ("reason", "invalid-ldif")));
-
                 Assert.DoesNotContain(log.Lines, l => l.Contains(marker, StringComparison.Ordinal) || l.Contains(text, StringComparison.Ordinal));
-                Assert.Contains(log.Lines, l => l.Contains("record 2 at line 7", StringComparison.Ordinal));
+                Assert.Contains(log.Lines, l => l.Contains("record 2 (cn=missing,", StringComparison.Ordinal));
             }
             finally
             {

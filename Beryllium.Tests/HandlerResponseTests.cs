@@ -105,37 +105,6 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void Ldif_text_round_trips_through_the_old_parser()
-        {
-            AddEntry add = new("cn=jürgen,o=org", [new EntryAttribute("objectClass", "top", "person"), new EntryAttribute("description", "jürgen ✓", " lead")]);
-            ModifyEntry modify = new("cn=x,o=org", [AttributeModification.Replace("title", "Engineer"), AttributeModification.Add("mail", "x@o", "y@o"), AttributeModification.Delete("fax")]);
-            RenameEntry rename = new("cn=x,o=org", "cn=y", false, "ou=a,o=org");
-            DeleteEntry delete = new("cn=x,o=org");
-
-            LdifRecord[] parsed = [.. LdifParser.Parse(string.Join("\n\n", new ChangeRecord[] { add, modify, rename, delete }.Select(static r => r.ToString())))];
-
-            Assert.Equal(4, parsed.Length);
-
-            Assert.Equal(add.Dn, parsed[0].Dn);
-            Assert.Equal(LdifChangeType.Add, parsed[0].ChangeType);
-            Assert.Equal(add.Attributes.Select(static a => a.Name), parsed[0].Attributes.Select(static a => a.Name));
-            Assert.Equal(add.Attributes.SelectMany(static a => a.Values), parsed[0].Attributes.SelectMany(static a => a.Values));
-
-            Assert.Equal(LdifChangeType.Modify, parsed[1].ChangeType);
-            Assert.Equal(["title", "mail", "fax"], parsed[1].Modifications.Select(static m => m.Attribute));
-            Assert.Equal([LdifModificationKind.Replace, LdifModificationKind.Add, LdifModificationKind.Delete], parsed[1].Modifications.Select(static m => m.Kind));
-            Assert.Equal(modify.Modifications.SelectMany(static m => m.Values), parsed[1].Modifications.SelectMany(static m => m.Values));
-
-            Assert.Equal(LdifChangeType.ModRdn, parsed[2].ChangeType);
-            Assert.Equal("cn=y", parsed[2].NewRdn);
-            Assert.False(parsed[2].DeleteOldRdn);
-            Assert.Equal("ou=a,o=org", parsed[2].NewSuperior);
-
-            Assert.Equal(LdifChangeType.Delete, parsed[3].ChangeType);
-            Assert.Equal(delete.Dn, parsed[3].Dn);
-        }
-
-        [Fact]
         public void None_has_no_records() => Assert.Empty(HandlerResponse.None.Records);
     }
 }

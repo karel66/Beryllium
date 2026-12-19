@@ -31,9 +31,9 @@ namespace Beryllium.Diagnostics;
 /// <item><c>beryllium.ldap.pool.reconnects</c> (per account and <c>reason</c>: <c>connection-error</c>, <c>stale</c>):
 /// pooled connections found broken and replaced.</item>
 /// <item><c>beryllium.writeback.records</c> (per filter, <c>change_type</c> and outcome: <c>applied</c>, <c>failed</c>):
-/// LDIF records a handler returned.</item>
-/// <item><c>beryllium.writeback.refused</c> (per filter and <c>reason</c>: <c>invalid-ldif</c>, <c>no-password</c>):
-/// scripts whose records were not applied at all.</item>
+/// records a handler returned.</item>
+/// <item><c>beryllium.writeback.refused</c> (per filter and <c>reason</c>: <c>no-password</c>):
+/// responses whose records were not applied at all.</item>
 /// </list>
 /// </summary>
 public sealed class BerylliumMetrics : IDisposable
@@ -117,9 +117,9 @@ public sealed class BerylliumMetrics : IDisposable
         _poolReconnects = _meter.CreateCounter<long>("beryllium.ldap.pool.reconnects", "{connection}",
             "Pooled LDAP connections found broken and replaced, per account and reason.");
         _writeBackRecords = _meter.CreateCounter<long>("beryllium.writeback.records", "{record}",
-            "LDIF records from handlers, per filter, change type and outcome (applied, failed).");
+            "Records from handlers, per filter, change type and outcome (applied, failed).");
         _writeBackRefused = _meter.CreateCounter<long>("beryllium.writeback.refused", "{script}",
-            "Handler scripts whose LDIF records were not applied at all, per filter and reason.");
+            "Handler responses whose records were not applied at all, per filter and reason.");
     }
 
     /// <summary>The meter the instruments belong to (tests listen to this one only).</summary>

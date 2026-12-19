@@ -1,11 +1,9 @@
-using System.Text;
-
 using Beryllium.API;
 
 namespace Beryllium.Tests
 {
     /// <summary>
-    /// A test handler for the users filter: it answers a change to a user's <c>groupMembership</c> with LDIF that makes
+    /// A test handler for the users filter: it answers a change to a user's <c>groupMembership</c> with records that make
     /// each group's <c>member</c> follow, so a group added to the user gets the user as a member and a group removed
     /// loses it. eDirectory keeps the two sides apart over LDAP: writing <c>groupMembership</c> does not touch the group.
     /// It returns null when there is nothing to write. Other attributes, deletes and renames are left alone: eDirectory
@@ -15,34 +13,34 @@ namespace Beryllium.Tests
     {
         public const string Attribute = "groupMembership";
 
-        private readonly List<string> _scripts = [];
+        private readonly List<HandlerResponse> _responses = [];
         private readonly Lock _lock = new();
         private int _calls;
 
         /// <summary>Changes handed over.</summary>
         public int Calls => Volatile.Read(ref this._calls);
 
-        /// <summary>The LDIF scripts returned so far, in order.</summary>
-        public IReadOnlyList<string> Scripts
+        /// <summary>The responses returned so far, in order.</summary>
+        public IReadOnlyList<HandlerResponse> Responses
         {
             get
             {
                 lock (this._lock)
                 {
-                    return [.. this._scripts];
+                    return [.. this._responses];
                 }
             }
         }
 
-        /// <summary>The LDIF that brings the groups in line with <paramref name="change"/>, or null when there is none.</summary>
-        public static string? Script(DirectoryChangeEvent change)
+        /// <summary>The response that brings the groups in line with <paramref name="change"/>, or null when there is none.</summary>
+        public static HandlerResponse? Response(DirectoryChangeEvent change)
         {
             if (change.ChangeType is not (DirectoryChangeType.Add or DirectoryChangeType.Modify))
             {
                 return null;
             }
 
-            StringBuilder ldif = new();
+            List<ChangeRecord> records = [];
             foreach (AttributeChange attribute in change.AttributeChanges)
             {
                 if (!string.Equals(attribute.Attribute, Attribute, StringComparison.OrdinalIgnoreCase))
@@ -52,45 +50,28 @@ namespace Beryllium.Tests
                 // DeleteAttribute comes without values; the DeleteValue events before it name the groups.
                 foreach (string group in attribute.RemovedValues)
                 {
-                    Record(ldif, group, "delete", change.Dn);
+                    records.Add(new ModifyEntry(group, [AttributeModification.Delete("member", change.Dn)]));
                 }
                 foreach (string group in attribute.AddedValues)
                 {
-                    Record(ldif, group, "add", change.Dn);
+                    records.Add(new ModifyEntry(group, [AttributeModification.Add("member", change.Dn)]));
                 }
             }
-            return ldif.Length == 0 ? null : "version: 1" + "\n" + ldif;
+            return records.Count == 0 ? null : new HandlerResponse(records);
         }
 
-        public Task<string?> HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken)
+        public Task<HandlerResponse?> HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref this._calls);
-            string? script = Script(change);
-            if (script is not null)
+            HandlerResponse? response = Response(change);
+            if (response is not null)
             {
                 lock (this._lock)
                 {
-                    this._scripts.Add(script);
+                    this._responses.Add(response);
                 }
             }
-            return Task.FromResult(script);
-        }
-
-        private static void Record(StringBuilder ldif, string group, string operation, string user)
-        {
-            ldif.Append('\n');
-            Line(ldif, "dn", group);
-            ldif.Append("changetype: modify\n").Append(operation).Append(": member\n");
-            Line(ldif, "member", user);
-            ldif.Append("-\n");
-        }
-
-        /// <summary>One <c>name: value</c> line, base64 (<c>name:: ...</c>) when the value is not a plain LDIF string.</summary>
-        private static void Line(StringBuilder ldif, string name, string value)
-        {
-            bool plain = value.Length > 0 && value[0] is not (' ' or ':' or '<') && value[^1] != ' '
-                && value.All(static c => c is > '\0' and < '\u0080' and not '\r' and not '\n');
-            ldif.Append(name).Append(plain ? ": " + value : ":: " + Convert.ToBase64String(Encoding.UTF8.GetBytes(value))).Append('\n');
+            return Task.FromResult(response);
         }
     }
 }

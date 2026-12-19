@@ -8,7 +8,7 @@ using Novell.Directory.Ldap;
 namespace Beryllium.Handlers
 {
     /// <summary>
-    /// Applies the LDIF records a handler returned for an event, bound as the writer account through the
+    /// Applies the records a handler returned for an event, bound as the writer account through the
     /// <see cref="LdapConnectionPool"/>. Records are applied in order over one connection; the event's worker waits
     /// meanwhile, so an entry's changes and the writes they cause stay in order.
     /// <list type="bullet">
@@ -23,8 +23,8 @@ namespace Beryllium.Handlers
     /// count as failed and the event is done, and the pool pauses binds as that account
     /// (<see cref="LdapPoolOptions.BindPauseSeconds"/>), so retries cannot lock it.</item>
     /// <item>Any other LDAP error is about the record itself (no rights, no such entry, schema violation): logged with
-    /// the record's number, line, DN and change type (never values) and counted as failed, and the records after it are
-    /// still applied. A script whose records depend on each other may then fail further on; each failure is logged.
+    /// the record's number, DN and change type (never values) and counted as failed, and the records after it are
+    /// still applied. A response whose records depend on each other may then fail further on; each failure is logged.
     /// The event is done either way; the handler hears of failures through its own checks.</item>
     /// </list>
     /// </summary>
@@ -45,7 +45,7 @@ namespace Beryllium.Handlers
         /// Applies <paramref name="records"/> for <paramref name="filter"/>, as the writer account. Returns when every record is
         /// applied or failed for good; throws only when stopped.
         /// </summary>
-        public async Task ApplyAsync(MonitoredSearch filter, DirectoryChangeEvent change, IReadOnlyList<LdifRecord> records,
+        public async Task ApplyAsync(MonitoredSearch filter, DirectoryChangeEvent change, IReadOnlyList<ChangeRecord> records,
             Func<TimeSpan, CancellationToken, Task> delay, CancellationToken cancellationToken)
         {
             int next = 0, started = -1, failed = 0;
@@ -64,16 +64,16 @@ namespace Beryllium.Handlers
                             try
                             {
                                 await ApplyAsync(connection, records[next], again, ct);
-                                metrics?.WriteBackRecords(filter.Name, Name(records[next].ChangeType), "applied");
+                                metrics?.WriteBackRecords(filter.Name, records[next].ChangeType, "applied");
                             }
                             catch (LdapException ex) when (!IsTransient(ex) && !ct.IsCancellationRequested)
                             {
                                 // About this record, not the server: the connection is fine, so go on with the next one.
                                 failed++;
-                                metrics?.WriteBackRecords(filter.Name, Name(records[next].ChangeType), "failed");
+                                metrics?.WriteBackRecords(filter.Name, records[next].ChangeType, "failed");
                                 logger.LogError("[{Filter}] Write-back for {ChangeType} {Dn} ({DeliveryId}) as {Account}: {Record} failed with {Error}. " +
                                     "Going on with the {Left} record(s) after it.",
-                                    filter.Name, change.ChangeType, change.Dn, change.DeliveryId, pool.AccountDn, records[next], Describe(ex),
+                                    filter.Name, change.ChangeType, change.Dn, change.DeliveryId, pool.AccountDn, Describe(next + 1, records[next]), Describe(ex),
                                     records.Count - next - 1);
                             }
                             next++;
@@ -93,7 +93,7 @@ namespace Beryllium.Handlers
                     logger.Log(attempt == 1 ? LogLevel.Warning : LogLevel.Error,
                         "[{Filter}] Write-back for {ChangeType} {Dn} as {Account} failed at {Record} (attempt {Attempt}): {Error}. " +
                         "{Done} of {Count} record(s) done; trying again from there in {Wait}.",
-                        filter.Name, change.ChangeType, change.Dn, pool.AccountDn, records[next], attempt, Describe(ex),
+                        filter.Name, change.ChangeType, change.Dn, pool.AccountDn, Describe(next + 1, records[next]), attempt, Describe(ex),
                         next, records.Count, wait);
                     await delay(wait, cancellationToken);
                 }
@@ -102,7 +102,7 @@ namespace Beryllium.Handlers
                     // Only a connect or bind gets here (record errors are handled above): nothing more can be written now.
                     for (int i = next; i < records.Count; i++)
                     {
-                        metrics?.WriteBackRecords(filter.Name, Name(records[i].ChangeType), "failed");
+                        metrics?.WriteBackRecords(filter.Name, records[i].ChangeType, "failed");
                     }
                     logger.LogError("[{Filter}] Write-back for {ChangeType} {Dn} ({DeliveryId}) as {Account} cannot bind: {Error}. " +
                         "{Done} of {Count} record(s) applied; the other {Left} are not, and are not tried again.",
@@ -114,35 +114,38 @@ namespace Beryllium.Handlers
         }
 
         /// <summary>Applies one record; <paramref name="again"/> accepts the results that show it was applied before.</summary>
-        internal static async Task ApplyAsync(IPooledLdapConnection connection, LdifRecord record, bool again, CancellationToken ct)
+        internal static async Task ApplyAsync(IPooledLdapConnection connection, ChangeRecord record, bool again, CancellationToken ct)
         {
             try
             {
-                switch (record.ChangeType)
+                switch (record)
                 {
-                    case LdifChangeType.Add:
+                    case AddEntry add:
                         LdapAttributeSet attributes = [];
-                        foreach (LdifAttribute attribute in record.Attributes)
+                        foreach (EntryAttribute attribute in add.Attributes)
                         {
                             attributes.Add(ToLdap(attribute.Name, attribute.Values));
                         }
-                        await connection.AddAsync(new LdapEntry(record.Dn, attributes), ct);
+                        await connection.AddAsync(new LdapEntry(add.Dn, attributes), ct);
                         break;
-                    case LdifChangeType.Delete:
-                        await connection.DeleteAsync(record.Dn, ct);
+                    case DeleteEntry delete:
+                        await connection.DeleteAsync(delete.Dn, ct);
                         break;
-                    case LdifChangeType.Modify:
-                        LdapModification[] modifications = [.. record.Modifications.Select(static m => new LdapModification(m.Kind switch
+                    case ModifyEntry modify:
+                        LdapModification[] modifications = [.. modify.Modifications.Select(static m => new LdapModification(m.Kind switch
                         {
-                            LdifModificationKind.Add => LdapModification.Add,
-                            LdifModificationKind.Delete => LdapModification.Delete,
+                            ModificationKind.Add => LdapModification.Add,
+                            ModificationKind.Delete => LdapModification.Delete,
                             _ => LdapModification.Replace,
                         }, ToLdap(m.Attribute, m.Values)))];
-                        await connection.ModifyAsync(record.Dn, modifications, ct);
+                        await connection.ModifyAsync(modify.Dn, modifications, ct);
                         break;
-                    case LdifChangeType.ModRdn:
-                        await connection.RenameAsync(record.Dn, record.NewRdn!, record.NewSuperior, record.DeleteOldRdn, ct);
+                    case RenameEntry rename:
+                        await connection.RenameAsync(rename.Dn, rename.NewRdn, rename.NewSuperior, rename.DeleteOldRdn, ct);
                         break;
+                    default:
+                        // ChangeRecord can only be derived in Beryllium.API, so this is a bug, not a handler's mistake.
+                        throw new InvalidOperationException($"Unknown change record type {record.GetType().Name}.");
                 }
             }
             catch (LdapException ex) when (again && !LdapConnectionPool.IsConnectionError(ex))
@@ -154,16 +157,23 @@ namespace Beryllium.Handlers
             }
         }
 
-        private static async Task<bool> AlreadyAppliedAsync(IPooledLdapConnection connection, LdifRecord record, LdapException ex, CancellationToken ct) =>
-            (record.ChangeType, ex.ResultCode) switch
+        private static async Task<bool> AlreadyAppliedAsync(IPooledLdapConnection connection, ChangeRecord record, LdapException ex, CancellationToken ct) =>
+            (record, ex.ResultCode) switch
             {
-                (LdifChangeType.Add, LdapException.EntryAlreadyExists) => true,
-                (LdifChangeType.Delete, LdapException.NoSuchObject) => true,
-                (LdifChangeType.Modify, LdapException.AttributeOrValueExists or LdapException.NoSuchAttribute) => true,
-                (LdifChangeType.ModRdn, LdapException.NoSuchObject or LdapException.EntryAlreadyExists) =>
-                    !await connection.ExistsAsync(record.Dn, ct) && await connection.ExistsAsync(record.NewDn!, ct),
+                (AddEntry, LdapException.EntryAlreadyExists) => true,
+                (DeleteEntry, LdapException.NoSuchObject) => true,
+                (ModifyEntry, LdapException.AttributeOrValueExists or LdapException.NoSuchAttribute) => true,
+                (RenameEntry rename, LdapException.NoSuchObject or LdapException.EntryAlreadyExists) =>
+                    !await connection.ExistsAsync(rename.Dn, ct) && await connection.ExistsAsync(NewDn(rename), ct),
                 _ => false,
             };
+
+        /// <summary>
+        /// The DN of the entry after the rename: the new RDN under the new superior, or under the old parent. An entry
+        /// without a parent gets the RDN alone.
+        /// </summary>
+        internal static string NewDn(RenameEntry rename) =>
+            (rename.NewSuperior ?? DN.Parent(rename.Dn)) is { Length: > 0 } parent ? $"{rename.NewRdn},{parent}" : rename.NewRdn;
 
         private static LdapAttribute ToLdap(string name, IReadOnlyList<byte[]> values)
         {
@@ -175,7 +185,8 @@ namespace Beryllium.Handlers
             return attribute;
         }
 
-        internal static string Name(LdifChangeType type) => type.ToString().ToLowerInvariant();
+        /// <summary>Names a record for the log by its number, DN and change type. Never <c>{record}</c>: its text is LDIF with the values.</summary>
+        internal static string Describe(int number, ChangeRecord record) => $"record {number} ({record.Dn}, {record.ChangeType})";
 
         // The result code and the server's message: eDirectory's messages name the error, not the values.
         private static string Describe(Exception ex) => ex is LdapException ldap

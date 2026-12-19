@@ -14,7 +14,7 @@ namespace Beryllium.Tests.Integration
 {
     /// <summary>
     /// The users filter with <see cref="GroupMembershipResponder"/> as its handler, against a live eDirectory: the
-    /// monitor's account changes a user's <c>groupMembership</c>, the monitor reports it, the responder returns LDIF, and Beryllium writes it back as the <c>WriterAccount</c>, so the groups' <c>member</c> follows.
+    /// monitor's account changes a user's <c>groupMembership</c>, the monitor reports it, the responder returns records, and Beryllium writes it back as the <c>WriterAccount</c>, so the groups' <c>member</c> follows.
     /// It CREATES objects, only inside a temporary container ou=beryllium-test-&lt;id&gt; under
     /// IntegrationTest:TempParentDn (default o=org), which it removes again. Needs Beryllium:WriterAccount with a User
     /// other than the monitor's and a Password, with write rights on the groups.
@@ -86,7 +86,7 @@ namespace Beryllium.Tests.Integration
                 run = monitor.RunAsync(stop.Token);
                 await monitor.Ready.WaitAsync(ReadyTimeout, ct);
 
-                // Joining two groups: each AddValue is its own event and its own script.
+                // Joining two groups: each AddValue is its own event and its own response.
                 await ModifyAsync(admin, user, ct, new LdapModification(LdapModification.Add,
                     new LdapAttribute(GroupMembershipResponder.Attribute, [staff, admins])));
                 await WaitForAsync(admin, staff, user, isMember: true, ct);
@@ -98,7 +98,8 @@ namespace Beryllium.Tests.Integration
                 await WaitForAsync(admin, admins, user, isMember: false, ct);
                 Assert.True(await IsMemberAsync(admin, staff, user, ct));
 
-                Assert.Equal(3, responder.Scripts.Count);
+                Assert.Equal(3, responder.Responses.Count);
+                Assert.All(responder.Responses, static r => Assert.IsType<ModifyEntry>(Assert.Single(r.Records)));
                 Assert.Equal(3, capture.Sum("beryllium.writeback.records", ("outcome", "applied")));
                 Assert.Empty(capture.Recorded("beryllium.writeback.refused"));
                 Assert.Equal(0, capture.Sum("beryllium.writeback.records", ("outcome", "failed")));
@@ -116,9 +117,12 @@ namespace Beryllium.Tests.Integration
                     {
                     }
                 }
-                foreach (string script in responder.Scripts)
+                foreach (HandlerResponse response in responder.Responses)
                 {
-                    output?.WriteLine("Answered:\n" + script);
+                    foreach (ChangeRecord record in response.Records)
+                    {
+                        output?.WriteLine("Answered:\n" + record);
+                    }
                 }
                 await LiveDirectory.DeleteTreeAsync(admin, root, output);
             }
