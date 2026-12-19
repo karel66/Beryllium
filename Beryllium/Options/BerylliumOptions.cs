@@ -289,14 +289,15 @@ public sealed class LdapPoolOptions
     /// <summary>
     /// Longest wait for eDirectory to answer one write-back operation. A server that takes the request and never
     /// answers, or a connection dropped without a word, would otherwise hold the entry's worker and the pooled
-    /// connection forever; after this long the connection is closed and the operation tried again on a new one.
+    /// connection forever; after this long the connection is closed and the operation tried again on a new one. Opening
+    /// a connection (TLS handshake and bind) may take <see cref="BerylliumOptions.ConnectTimeoutSeconds"/> plus this.
     /// </summary>
     public int OperationTimeoutSeconds { get; set; } = 30;
 
     /// <summary>
     /// After eDirectory refuses an account's bind (wrong or expired password, account locked), write-back does not try
     /// that bind again for this long, so failed binds from every worker cannot trip intruder detection and lock the
-    /// account. 0 = try on the next write-back.
+    /// account. Until a bind has worked, binds go one at a time for the same reason. 0 = try on the next write-back.
     /// </summary>
     public int BindPauseSeconds { get; set; } = 300;
 

@@ -46,9 +46,14 @@ namespace Beryllium.Ldap
     /// closed, and the work is run once more on a new connection; the work itself knows what it already did. An
     /// operation with no answer within <see cref="LdapPoolOptions.OperationTimeoutSeconds"/> counts as an LDAP
     /// timeout: the library sets no limit of its own on writes.</item>
+    /// <item>Opening a connection (connect, TLS and bind) is limited to <see cref="BerylliumOptions.ConnectTimeoutSeconds"/>
+    /// plus <see cref="LdapPoolOptions.OperationTimeoutSeconds"/>: the library limits only the TCP connect, so a server
+    /// that stalls the TLS handshake or the bind would otherwise hold the caller's slot for good.</item>
     /// <item>A refused bind (invalid credentials) goes to the caller, and the account is not bound again for
     /// <see cref="LdapPoolOptions.BindPauseSeconds"/>: callers meanwhile get the same error without a bind, so a wrong
-    /// password does not turn into a stream of failed binds that locks the account.</item>
+    /// password does not turn into a stream of failed binds that locks the account. Until a bind has worked (at
+    /// startup, and after a refusal), callers bind one at a time, so the first wave of write-backs tries a wrong password
+    /// once, not once per worker.</item>
     /// </list>
     /// </summary>
     public sealed class LdapConnectionPool : IPoolGauge, IDisposable
@@ -62,6 +67,7 @@ namespace Beryllium.Ldap
         private readonly TimeSpan _idleTimeout;
         private readonly TimeSpan _pingTimeout;
         private readonly TimeSpan _operationTimeout;
+        private readonly TimeSpan _openTimeout;
         private readonly TimeSpan _bindPause;
         private readonly ConditionalWeakTable<IPooledLdapConnection, TimedConnection> _timed = [];
         private readonly ITimer _reaper;
@@ -85,6 +91,7 @@ namespace Beryllium.Ldap
             this._idleTimeout = TimeSpan.FromSeconds(options.Pool.IdleTimeoutSeconds);
             this._pingTimeout = TimeSpan.FromSeconds(Math.Max(1, options.ConnectTimeoutSeconds));
             this._operationTimeout = TimeSpan.FromSeconds(options.Pool.OperationTimeoutSeconds);
+            this._openTimeout = this._pingTimeout + this._operationTimeout;
             this._bindPause = TimeSpan.FromSeconds(options.Pool.BindPauseSeconds);
 
             if (options.CanWriteBack)
@@ -238,20 +245,43 @@ namespace Beryllium.Ldap
                 }
             }
 
+            // Until a bind has worked, one at a time: a wrong password then fails once and starts the pause, which the
+            // callers waiting here see before they bind.
+            bool oneAtATime = !Volatile.Read(ref account.BindWorked);
+            if (oneAtATime)
+            {
+                await account.FirstBind.WaitAsync(cancellationToken);
+            }
             IPooledLdapConnection connection;
             try
             {
-                connection = await this._connect(account.Credentials, cancellationToken);
-            }
-            catch (LdapException ex) when (ex.ResultCode == LdapException.InvalidCredentials && this._bindPause > TimeSpan.Zero)
-            {
-                lock (account.Gate)
+                if (oneAtATime)
                 {
-                    account.BindRefusedAt = this._time.GetTimestamp();
+                    this.ThrowIfBindPaused(account);
                 }
-                this._logger.LogError("eDirectory refused the bind as {Account} ({Error}); write-back does not bind as it again for {Pause}. " +
-                    "Check the WriterAccount's Password and whether the account is locked or expired.", account.Dn, Describe(ex), this._bindPause);
+                connection = await this.OpenAsync(account, cancellationToken);
+                Volatile.Write(ref account.BindWorked, true);
+            }
+            catch (LdapException ex) when (ex.ResultCode == LdapException.InvalidCredentials)
+            {
+                Volatile.Write(ref account.BindWorked, false);
+                if (this._bindPause > TimeSpan.Zero && ex.LdapErrorMessage?.StartsWith(PausedPrefix, StringComparison.Ordinal) != true)
+                {
+                    lock (account.Gate)
+                    {
+                        account.BindRefusedAt = this._time.GetTimestamp();
+                    }
+                    this._logger.LogError("eDirectory refused the bind as {Account} ({Error}); write-back does not bind as it again for {Pause}. " +
+                        "Check the WriterAccount's Password and whether the account is locked or expired.", account.Dn, Describe(ex), this._bindPause);
+                }
                 throw;
+            }
+            finally
+            {
+                if (oneAtATime)
+                {
+                    account.FirstBind.Release();
+                }
             }
             lock (account.Gate)
             {
@@ -260,6 +290,48 @@ namespace Beryllium.Ldap
             this._logger.LogDebug("Opened an LDAP connection for {Account}", account.Dn);
             return connection;
         }
+
+        /// <summary>
+        /// Connects, secures and binds, within the open timeout. A connection that arrives after the caller gave up is
+        /// closed, and a late failure is observed.
+        /// </summary>
+        private async Task<IPooledLdapConnection> OpenAsync(Account account, CancellationToken cancellationToken)
+        {
+            using CancellationTokenSource limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            Task<IPooledLdapConnection> pending = this._connect(account.Credentials, limit.Token);
+            try
+            {
+                return await pending.WaitAsync(this._openTimeout, this._time, cancellationToken);
+            }
+            catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
+            {
+                await limit.CancelAsync();
+                _ = pending.ContinueWith(static t =>
+                {
+                    if (t.IsCompletedSuccessfully)
+                    {
+                        // Bound after the caller gave up: nobody else will close it.
+                        try
+                        {
+                            t.Result.Dispose();
+                        }
+                        catch (Exception)
+                        {
+                        }
+                    }
+                    return t.Exception;
+                }, TaskScheduler.Default);
+                if (ex is TimeoutException)
+                {
+                    string why = $"No connection bound as {account.Dn} within {this._openTimeout.TotalSeconds:0} s.";
+                    throw new LdapException(why, LdapException.LdapTimeout, why);
+                }
+                throw;
+            }
+        }
+
+        /// <summary>Starts the server message of the error <see cref="ThrowIfBindPaused"/> throws.</summary>
+        private const string PausedPrefix = "The bind as ";
 
         /// <summary>Throws the refused bind again, without binding, while the account's bind pause lasts.</summary>
         private void ThrowIfBindPaused(Account account)
@@ -272,7 +344,7 @@ namespace Beryllium.Ldap
             if (refusedAt is { } at && this._time.GetElapsedTime(at) is TimeSpan since && since < this._bindPause)
             {
                 // The text goes in the server message too: LdapException.Message gives only the result code's name.
-                string why = $"The bind as {account.Dn} was refused {since.TotalSeconds:0} s ago; not binding again for another " +
+                string why = $"{PausedPrefix}{account.Dn} was refused {since.TotalSeconds:0} s ago; not binding again for another " +
                     $"{(this._bindPause - since).TotalSeconds:0} s.";
                 throw new LdapException(why, LdapException.InvalidCredentials, why);
             }
@@ -371,6 +443,12 @@ namespace Beryllium.Ldap
 
             /// <summary><see cref="TimeProvider.GetTimestamp"/> of the last refused bind, or null.</summary>
             public long? BindRefusedAt { get; set; }
+
+            /// <summary>Whether the last bind worked; until then, binds go one at a time (<see cref="FirstBind"/>).</summary>
+            public bool BindWorked;
+
+            /// <summary>Lets one caller bind at a time while <see cref="BindWorked"/> is false.</summary>
+            public SemaphoreSlim FirstBind { get; } = new(1, 1);
         }
 
         /// <summary>
@@ -419,12 +497,17 @@ namespace Beryllium.Ldap
                     // WaitAsync gives up even when the library does not honour the token on a pending request.
                     await pending.WaitAsync(timeout, time, cancellationToken);
                 }
-                catch (TimeoutException)
+                catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
                 {
                     await limit.CancelAsync();
-                    _ = pending.ContinueWith(static t => t.Exception, TaskScheduler.Default); // observe its late failure
-                    string why = $"No answer to the LDAP {name} within {timeout.TotalSeconds:0} s.";
-                    throw new LdapException(why, LdapException.LdapTimeout, why);
+                    // Timed out or stopped, the request may still fail once the pool closes its connection: observe that.
+                    _ = pending.ContinueWith(static t => t.Exception, TaskScheduler.Default);
+                    if (ex is TimeoutException)
+                    {
+                        string why = $"No answer to the LDAP {name} within {timeout.TotalSeconds:0} s.";
+                        throw new LdapException(why, LdapException.LdapTimeout, why);
+                    }
+                    throw;
                 }
             }
         }

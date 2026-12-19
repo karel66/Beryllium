@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 using Beryllium.Diagnostics;
 using Beryllium.Ldap;
 using Beryllium.Options;
@@ -17,7 +19,7 @@ namespace Beryllium.Tests
         private readonly FakeTimeProvider _time = new();
 
         private LdapConnectionPool Create(int workers = 2, int maxConnections = 8, BerylliumMetrics? metrics = null, string? password = "cms:pw",
-            params MonitoredSearch[] more)
+            Func<Credentials, CancellationToken, Task<IPooledLdapConnection>>? connect = null, params MonitoredSearch[] more)
         {
             BerylliumOptions options = new()
             {
@@ -25,7 +27,7 @@ namespace Beryllium.Tests
                 Pool = { MaxConnections = maxConnections, ValidateAfterSeconds = 60, IdleTimeoutSeconds = 300 },
                 Filters = [Filter("users", workers), .. more],
             };
-            return new LdapConnectionPool(options, this._directory.ConnectAsync, this._time, NullLogger.Instance, metrics);
+            return new LdapConnectionPool(options, connect ?? this._directory.ConnectAsync, this._time, NullLogger.Instance, metrics);
         }
 
         private static MonitoredSearch Filter(string name, int workers = 1) => new()
@@ -102,6 +104,153 @@ namespace Beryllium.Tests
             this._time.Advance(TimeSpan.FromSeconds(1));
             await pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken);
             Assert.Equal(2, this._directory.Connects);
+        }
+
+        [Fact]
+        public async Task Until_a_bind_has_worked_callers_bind_one_at_a_time_so_a_wrong_password_is_tried_once()
+        {
+            int binds = 0;
+            TaskCompletionSource answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            using LdapConnectionPool pool = this.Create(workers: 4, connect: async (_, _) =>
+            {
+                Interlocked.Increment(ref binds);
+                await answer.Task;
+                throw FakeLdap.Error(LdapException.InvalidCredentials);
+            });
+
+            Task[] calls = [.. Enumerable.Range(0, 4).Select(_ => pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken))];
+            await Task.Delay(100, TestContext.Current.CancellationToken); // all four are waiting to bind
+            answer.SetResult();
+
+            foreach (Task call in calls)
+            {
+                LdapException ex = await Assert.ThrowsAsync<LdapException>(() => call.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+                Assert.Equal(LdapException.InvalidCredentials, ex.ResultCode);
+            }
+            Assert.Equal(1, binds);
+        }
+
+        [Fact]
+        public async Task Once_a_bind_has_worked_connections_open_side_by_side()
+        {
+            int opening = 0, most = 0;
+            TaskCompletionSource busy = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            using LdapConnectionPool pool = this.Create(workers: 4, connect: async (credentials, ct) =>
+            {
+                int now = Interlocked.Increment(ref opening);
+                InterlockedMax(ref most, now);
+                await Task.Delay(50, ct);
+                Interlocked.Decrement(ref opening);
+                return await this._directory.ConnectAsync(credentials, ct);
+            });
+            await pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken);
+            most = 0;
+
+            await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => pool.ExecuteAsync((_, _) => busy.Task, TestContext.Current.CancellationToken))
+                .Append(Task.Delay(300, TestContext.Current.CancellationToken).ContinueWith(_ => busy.SetResult(), TaskScheduler.Default)));
+
+            Assert.True(most > 1, $"at most {most} connection(s) opened at once");
+        }
+
+        [Fact]
+        public async Task Opening_a_connection_without_an_answer_times_out_and_frees_the_slot()
+        {
+            TaskCompletionSource<IPooledLdapConnection> answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            using LdapConnectionPool pool = this.Create(workers: 1, connect: (_, _) => answer.Task); // ignores the token
+
+            Task run = pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken);
+            await Task.Delay(50, TestContext.Current.CancellationToken);
+            this._time.Advance(TimeSpan.FromSeconds(59));
+            Assert.False(run.IsCompleted);
+            this._time.Advance(TimeSpan.FromSeconds(1)); // ConnectTimeoutSeconds + OperationTimeoutSeconds
+
+            LdapException ex = await Assert.ThrowsAsync<LdapException>(() => run.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+            Assert.Equal(LdapException.LdapTimeout, ex.ResultCode);
+            Assert.Equal((A1, 0, 0), Assert.Single(pool.Snapshot()));
+
+            FakeLdapConnection late = new(this._directory);
+            answer.SetResult(late); // the bind answers after all: that connection is closed, not leaked
+            for (int i = 0; i < 100 && !late.Disposed; i++)
+            {
+                await Task.Delay(10, TestContext.Current.CancellationToken);
+            }
+            Assert.True(late.Disposed);
+        }
+
+        [Fact]
+        public async Task An_operation_that_fails_after_its_caller_stopped_is_observed()
+        {
+            string marker = "late failure " + Guid.NewGuid();
+            int unobserved = 0;
+            void Watch(object? sender, UnobservedTaskExceptionEventArgs e)
+            {
+                if (e.Exception.Flatten().InnerExceptions.Any(x => x.Message == marker))
+                {
+                    Interlocked.Increment(ref unobserved);
+                }
+            }
+            EventHandler<UnobservedTaskExceptionEventArgs> watch = Watch;
+            TaskScheduler.UnobservedTaskException += watch;
+            try
+            {
+                await this.StopThenFailAsync(marker);
+                for (int i = 0; i < 3; i++)
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                }
+                Assert.Equal(0, unobserved);
+            }
+            finally
+            {
+                TaskScheduler.UnobservedTaskException -= watch;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private async Task StopThenFailAsync(string marker)
+        {
+            TaskCompletionSource answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            using LdapConnectionPool pool = this.Create(workers: 1,
+                connect: (_, _) => Task.FromResult<IPooledLdapConnection>(new AnsweringConnection(answer.Task)));
+            using CancellationTokenSource stop = new();
+
+            Task run = pool.ExecuteAsync(static (c, ct) => c.DeleteAsync("cn=x,o=org", ct), stop.Token); // ignores the token
+            await Task.Delay(50, TestContext.Current.CancellationToken);
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+            answer.SetException(new IOException(marker)); // the closed connection fails the request afterwards
+            await Task.Delay(50, TestContext.Current.CancellationToken);
+        }
+
+        /// <summary>A connection whose operations answer when <paramref name="answer"/> does, whatever the token.</summary>
+        private sealed class AnsweringConnection(Task answer) : IPooledLdapConnection
+        {
+            public bool Connected => true;
+
+            public Task AddAsync(LdapEntry entry, CancellationToken cancellationToken) => answer;
+
+            public Task DeleteAsync(string dn, CancellationToken cancellationToken) => answer;
+
+            public Task ModifyAsync(string dn, LdapModification[] modifications, CancellationToken cancellationToken) => answer;
+
+            public Task RenameAsync(string dn, string newRdn, string? newParent, bool deleteOldRdn, CancellationToken cancellationToken) => answer;
+
+            public Task<bool> ExistsAsync(string dn, CancellationToken cancellationToken) => Task.FromResult(true);
+
+            public Task PingAsync(CancellationToken cancellationToken) => answer;
+
+            public void Dispose()
+            {
+            }
+        }
+
+        private static void InterlockedMax(ref int target, int value)
+        {
+            int seen;
+            while ((seen = Volatile.Read(ref target)) < value && Interlocked.CompareExchange(ref target, value, seen) != seen)
+            {
+            }
         }
 
         private async Task WaitForConnectsAsync(int count)

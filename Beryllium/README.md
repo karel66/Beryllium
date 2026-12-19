@@ -214,6 +214,8 @@ return new HandlerResponse(
   fail at once with the same error), so retries from every worker cannot trip intruder detection and lock the account.
 - **Refused by eDirectory**: any other LDAP error (no rights, schema violation, no such object, ...) is logged as an error
   with the record's number, DN, change type and the server's message, e.g. "record 3 (cn=jane,ou=users,o=org, modify)", and counted as failed. The records after it
+  Until a bind has worked (at startup, and again after a refusal), write-backs bind one at a time, so when the first
+  responses of many workers arrive together with a wrong password, eDirectory sees one failed bind, not one per worker.
   are still applied, each on its own, so a record that depends on a failed one (a change to an entry whose add failed)
   fails as well and is logged too. The event is done when every record is applied or failed.
 
@@ -226,6 +228,9 @@ closed, and the write goes on over a new one. The library sets no time limit on 
 with no answer within `OperationTimeoutSeconds` closes its connection and goes on over a new one, as for a broken one.
 
 | Setting | Default | Meaning |
+The library limits only the TCP connect (`ConnectTimeoutSeconds`), so opening a connection, TLS handshake and bind
+included, is limited to `ConnectTimeoutSeconds` plus `OperationTimeoutSeconds`; past that it fails as an LDAP timeout,
+and the write is tried again as for a server that is down.
 |---|---|---|
 | `Pool:MaxConnections` | `8` | most connections of the writer account, 1 to 64 |
 | `Pool:ValidateAfterSeconds` | `60` | idle time after which a connection is checked before use, 0 (always) to 86400 |
