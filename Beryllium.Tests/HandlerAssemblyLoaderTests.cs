@@ -1,6 +1,13 @@
+using System.Reflection;
+using System.Runtime.Loader;
+
 using Beryllium.API;
 using Beryllium.Handlers;
 using Beryllium.Options;
+
+using Microsoft.Extensions.Logging;
+
+using Novell.Directory.Ldap;
 
 namespace Beryllium.Tests
 {
@@ -54,6 +61,54 @@ namespace Beryllium.Tests
             }
 
             Assert.Equal("Beryllium.Tests.Plugin.EchoHandler", new HandlerAssemblyLoader().Resolve(this._folder, TestPlugin.Name).FullName);
+        }
+
+        [Fact]
+        public void A_library_the_handler_brings_is_its_own_even_when_the_service_has_it_too()
+        {
+            HandlerLoadContext context = new(this.Bring("Novell.Directory.Ldap.NETStandard"));
+
+            Assembly loaded = context.LoadFromAssemblyName(new AssemblyName("Novell.Directory.Ldap.NETStandard"));
+
+            Assert.Same(context, AssemblyLoadContext.GetLoadContext(loaded));
+            Assert.NotSame(typeof(LdapConnection).Assembly, loaded);
+        }
+
+        [Fact]
+        public void A_shared_library_is_the_services_even_when_the_handler_brings_its_own()
+        {
+            HandlerLoadContext context = new(this.Bring("Microsoft.Extensions.Logging.Abstractions", "Beryllium.API"));
+
+            Assert.Same(typeof(ILogger).Assembly, context.LoadFromAssemblyName(new AssemblyName("Microsoft.Extensions.Logging.Abstractions")));
+            Assert.Same(typeof(IDirectoryChangeHandler).Assembly, context.LoadFromAssemblyName(new AssemblyName("Beryllium.API")));
+        }
+
+        [Theory]
+        [InlineData("Microsoft.Extensions.Logging.Abstractions")]
+        [InlineData("Beryllium.API")]
+        public void A_handler_built_against_a_newer_shared_library_is_refused_rather_than_given_its_own_copy(string library)
+        {
+            HandlerLoadContext context = new(this.Bring(library));
+
+            FileLoadException ex = Assert.Throws<FileLoadException>(() => context.LoadFromAssemblyName(new AssemblyName($"{library}, Version=99.0.0.0")));
+
+            Assert.Contains("99.0.0.0", ex.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain(context.Assemblies, a => a.GetName().Name == library);
+        }
+
+        /// <summary>
+        /// A handler folder without a .deps.json (so the folder is its dependencies) holding the test plugin and copies of
+        /// <paramref name="libraries"/> from the service's folder; the path of the plugin.
+        /// </summary>
+        private string Bring(params string[] libraries)
+        {
+            string plugin = Path.Combine(this._folder, TestPlugin.Name + ".dll");
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "Handlers", TestPlugin.Name, TestPlugin.Name + ".dll"), plugin);
+            foreach (string library in libraries)
+            {
+                File.Copy(Path.Combine(AppContext.BaseDirectory, library + ".dll"), Path.Combine(this._folder, library + ".dll"));
+            }
+            return plugin;
         }
 
         [Theory]

@@ -111,20 +111,18 @@ namespace Beryllium.Handlers
                 return new Result(null, $"{path} has {handlers.Length} handler classes ({string.Join(", ", handlers.Select(t => t.FullName))}); it must have exactly one.");
             }
 
-            // A class built against a Beryllium.API the service cannot share implements an interface of the same name
-            // that is not the service's.
-            Type? lookalike = types.FirstOrDefault(t => t.GetInterfaces().Any(i => i.FullName == typeof(IDirectoryChangeHandler).FullName));
-            return new Result(null, lookalike is not null
-                ? $"{lookalike.FullName} in {path} implements another {typeof(IDirectoryChangeHandler).FullName} than the service's; build it against the service's Beryllium.API ({typeof(IDirectoryChangeHandler).Assembly.GetName().Version}) or older."
-                : $"{path} has no public class implementing {typeof(IDirectoryChangeHandler).FullName}.");
+            // Beryllium.API is always the service's (HandlerLoadContext refuses a newer one), so there is no other
+            // IDirectoryChangeHandler a class could implement.
+            return new Result(null, $"{path} has no public class implementing {typeof(IDirectoryChangeHandler).FullName}.");
         }
     }
 
     /// <summary>
-    /// The load context of one handler assembly. The service's own assemblies win: anything the service itself can load
-    /// (Beryllium.API, Microsoft.Extensions.*, the framework) is shared, so the handler interface and the types passed to
-    /// a handler's constructor are the service's. Anything else comes from the handler's folder, as its .deps.json (or,
-    /// without one, the folder) says.
+    /// The load context of one handler assembly. Beryllium.API and the Microsoft.Extensions.* libraries the service has
+    /// are always the service's, so the handler interface and the types passed to a handler's constructor
+    /// (<c>ILogger&lt;T&gt;</c>, <c>IConfiguration</c>) are the service's. Everything else comes from the handler's folder,
+    /// as its .deps.json (or, without one, the folder) says, even when the service has its own copy, so a handler keeps the
+    /// versions it was built and tested with. What the handler does not bring (the framework) is the service's.
     /// </summary>
     internal sealed class HandlerLoadContext(string path) : AssemblyLoadContext(System.IO.Path.GetFileNameWithoutExtension(path))
     {
@@ -132,17 +130,45 @@ namespace Beryllium.Handlers
 
         protected override Assembly? Load(AssemblyName assemblyName)
         {
-            try
+            if (Shared(assemblyName) is { } shared)
             {
-                return Default.LoadFromAssemblyName(assemblyName);
-            }
-            catch (Exception ex) when (ex is FileNotFoundException or FileLoadException)
-            {
-                // Not the service's (or a newer version than it has): the handler's own copy.
+                return shared;
             }
 
             string? file = this._resolver.ResolveAssemblyToPath(assemblyName);
+            // Null leaves it to the default context: the framework, or a library the handler lacks.
             return file is null ? null : LoadFromAssemblyPath(file);
+        }
+
+        /// <summary>
+        /// The service's copy of a shared library, or null when the library is not shared or the service does not have it.
+        /// Its version must be at least the one the handler was built against: a handler's own newer copy would be a second
+        /// copy with types of the same names that are not the service's, so a filter's handler would not match the
+        /// interface or the constructor arguments. Such a handler does not load, and the startup check names the library.
+        /// </summary>
+        private static Assembly? Shared(AssemblyName requested)
+        {
+            if (requested.Name is not { } name
+                || !(name.Equals(typeof(IDirectoryChangeHandler).Assembly.GetName().Name, StringComparison.OrdinalIgnoreCase)
+                    || name.StartsWith("Microsoft.Extensions.", StringComparison.OrdinalIgnoreCase)))
+            {
+                return null;
+            }
+
+            Assembly service;
+            try
+            {
+                service = Default.LoadFromAssemblyName(new AssemblyName(name));
+            }
+            catch (FileNotFoundException)
+            {
+                return null; // A Microsoft.Extensions library the service does not use: the handler's own.
+            }
+
+            Version? has = service.GetName().Version;
+            return requested.Version is null || (has is not null && has >= requested.Version)
+                ? service
+                : throw new FileLoadException($"The handler was built against {name} {requested.Version}, but the service has {has}; build it against {has} or older.");
         }
 
         protected override IntPtr LoadUnmanagedDll(string unmanagedDllName)

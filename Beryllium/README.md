@@ -154,11 +154,14 @@ public sealed class UserHandler(IConfigurationSection settings, ILogger<UserHand
   back. `TransientHandlerException` asks for the event again (see *Retries*); any other exception drops it.
 - **Disposal**: a handler that implements `IDisposable` or `IAsyncDisposable` is disposed when the session ends.
 - **Loading**: each assembly is loaded once, in a load context of its own, so handlers can use their own versions of
-  libraries. `Beryllium.API` and the `Microsoft.Extensions.*` libraries the service has are always the service's,
-  so the types match; a copy in the handler's folder is ignored. Loading runs the assembly's code with the service
+  libraries: a library in the handler's folder is the handler's even when the service has its own copy, and only what
+  the handler does not bring (the .NET framework) is the service's. `Beryllium.API` and the `Microsoft.Extensions.*`
+  libraries the service has are always the service's, so the types match; a copy in the handler's folder is ignored,
+  and a handler built against a newer version of one than the service has does not load (two copies would split
+  `ILogger<T>` and `IConfiguration` into types that are not the service's). Loading runs the assembly's code with the service
   account's rights, so only put trusted assemblies in the handlers folder and let only administrators write to it.
 - **Checked at startup**: a filter without `Assembly`, a name with a path or `.dll`, an assembly that is missing or does
-  not load, or one with no handler class or more than one stops the service with a message naming the filter.
+  not load (also one built against a newer `Beryllium.API` or `Microsoft.Extensions.*` than the service's), or one with no handler class or more than one stops the service with a message naming the filter.
 
 | Setting | Default | Meaning |
 |---|---|---|
