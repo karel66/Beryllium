@@ -1,0 +1,77 @@
+using System.Reflection;
+
+using Beryllium.API;
+
+namespace Beryllium.Handlers
+{
+    /// <summary>
+    /// Picks the constructor of a handler class the service calls, and calls it. The settings validation picks it the same
+    /// way, so a class whose constructor asks for something the service does not have stops the service at startup,
+    /// naming the filter, rather than when the monitor starts.
+    /// <para>
+    /// A constructor can be called when the service can give each of its parameters: the filter's section
+    /// (<c>IConfigurationSection</c>), a registered service, or the parameter's default value. Of those, the one with the
+    /// most parameters is used, or the one marked <see cref="ActivatorUtilitiesConstructorAttribute"/>. ActivatorUtilities
+    /// itself is not used: given the section, it insists on a constructor that takes it, so a class with a second
+    /// constructor for its tests (<c>(IConfigurationSection, FakeDependency)</c>) could not be created at all.
+    /// </para>
+    /// </summary>
+    internal static class HandlerConstructor
+    {
+        /// <summary>Why no constructor of <paramref name="type"/> can be called with <paramref name="services"/>, or null.</summary>
+        public static string? Problem(Type type, IServiceProviderIsService services)
+        {
+            _ = Choose(type, services, out string? problem);
+            return problem;
+        }
+
+        /// <summary>A new <paramref name="type"/>, its constructor given <paramref name="section"/> and services.</summary>
+        /// <exception cref="InvalidOperationException">No constructor can be called (see <see cref="Problem"/>).</exception>
+        public static IDirectoryChangeHandler Create(Type type, IServiceProvider services, IConfigurationSection section)
+        {
+            ConstructorInfo constructor = Choose(type, services.GetRequiredService<IServiceProviderIsService>(), out string? problem)
+                ?? throw new InvalidOperationException(problem);
+            object?[] arguments = [.. constructor.GetParameters().Select(p => Argument(p, services, section))];
+            // Unwrapped, so a constructor's own exception is what the caller sees, not a TargetInvocationException.
+            return (IDirectoryChangeHandler)constructor.Invoke(BindingFlags.DoNotWrapExceptions, null, arguments, null);
+        }
+
+        private static ConstructorInfo? Choose(Type type, IServiceProviderIsService services, out string? problem)
+        {
+            ConstructorInfo[] all = type.GetConstructors();
+            ConstructorInfo[] marked = [.. all.Where(static c => c.IsDefined(typeof(ActivatorUtilitiesConstructorAttribute), false))];
+            ConstructorInfo[] candidates = marked.Length > 0 ? marked : all;
+            ConstructorInfo[] usable = [.. candidates
+                .Where(c => c.GetParameters().All(p => CanGive(p, services)))
+                .OrderByDescending(static c => c.GetParameters().Length)];
+            if (usable.Length == 0)
+            {
+                IEnumerable<string> missing = candidates
+                    .SelectMany(c => c.GetParameters().Where(p => !CanGive(p, services)))
+                    .Select(static p => p.ParameterType.FullName ?? p.ParameterType.Name)
+                    .Distinct();
+                problem = candidates.Length == 0
+                    ? $"{type.FullName} has no public constructor."
+                    : $"no constructor of {type.FullName} can be called: the service has no {string.Join(", ", missing)}. A handler's " +
+                        "constructor may take IConfigurationSection (the filter's settings), ILogger<T>, TimeProvider and IConfiguration.";
+                return null;
+            }
+            if (usable.Length > 1 && usable[1].GetParameters().Length == usable[0].GetParameters().Length)
+            {
+                problem = $"{type.FullName} has more than one constructor with {usable[0].GetParameters().Length} parameter(s) the " +
+                    "service can call; mark the one to use with [ActivatorUtilitiesConstructor].";
+                return null;
+            }
+            problem = null;
+            return usable[0];
+        }
+
+        private static bool CanGive(ParameterInfo parameter, IServiceProviderIsService services) =>
+            parameter.ParameterType == typeof(IConfigurationSection) || services.IsService(parameter.ParameterType) || parameter.HasDefaultValue;
+
+        private static object? Argument(ParameterInfo parameter, IServiceProvider services, IConfigurationSection section) =>
+            parameter.ParameterType == typeof(IConfigurationSection)
+                ? section
+                : services.GetService(parameter.ParameterType) ?? (parameter.HasDefaultValue ? parameter.DefaultValue : null);
+    }
+}

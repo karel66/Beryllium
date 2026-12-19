@@ -216,14 +216,19 @@ public sealed class MonitoredSearch
 
     /// <summary>
     /// Configuration errors in the handler assembly (checked with <paramref name="loader"/> in
-    /// <paramref name="handlersPath"/>) and workers of the filter at <paramref name="index"/>.
+    /// <paramref name="handlersPath"/>, and its constructor against <paramref name="services"/> when given) and workers
+    /// of the filter at <paramref name="index"/>.
     /// </summary>
-    public IEnumerable<string> Problems(int index, HandlerAssemblyLoader loader, string handlersPath)
+    public IEnumerable<string> Problems(int index, HandlerAssemblyLoader loader, string handlersPath, IServiceProviderIsService? services = null)
     {
         string at = $"{BerylliumOptions.SectionName}:Filters:{index}";
         if (loader.Problem(handlersPath, Assembly) is { } why)
         {
             yield return $"{at}:Assembly (filter \"{Name}\"): {why}";
+        }
+        else if (services is not null && HandlerConstructor.Problem(loader.Resolve(handlersPath, Assembly), services) is { } constructor)
+        {
+            yield return $"{at}:Assembly (filter \"{Name}\"): {constructor}";
         }
 
         if (Workers is < 1 or > MaxWorkers)
@@ -238,11 +243,11 @@ public sealed class MonitoredSearch
 /// <summary>
 /// Fails startup when the monitor's credentials are half configured, its user is not an LDAP DN or its password does
 /// not decrypt on this computer, when the WriterAccount is not an LDAP DN or has a password that does not decrypt, when
-/// a filter's handler assembly is missing, does not load or has no single handler class, or when the Handlers, Pool or
-/// Metrics settings are out of range. <paramref name="loader"/> is the service's own, so the assemblies checked here
-/// are the ones the filters then use.
+/// a filter's handler assembly is missing, does not load, has no single handler class or (with <paramref name="services"/>)
+/// no constructor the service can call, or when the Handlers, Pool or Metrics settings are out of range.
+/// <paramref name="loader"/> is the service's own, so the assemblies checked here are the ones the filters then use.
 /// </summary>
-public sealed class SettingsValidator(HandlerAssemblyLoader? loader = null) : Microsoft.Extensions.Options.IValidateOptions<BerylliumOptions>
+public sealed class SettingsValidator(HandlerAssemblyLoader? loader = null, IServiceProviderIsService? services = null) : Microsoft.Extensions.Options.IValidateOptions<BerylliumOptions>
 {
     private readonly HandlerAssemblyLoader _loader = loader ?? new HandlerAssemblyLoader();
 
@@ -251,7 +256,7 @@ public sealed class SettingsValidator(HandlerAssemblyLoader? loader = null) : Mi
         var problems = (options.Credentials?.Problems($"{BerylliumOptions.SectionName}:Credentials", "monitor account") ?? [])
             .Concat(options.WriterAccount?.Problems($"{BerylliumOptions.SectionName}:WriterAccount", "writer account", passwordRequired: false) ?? [])
             .Concat(options.Handlers.Problem() is { } handlers ? [$"{BerylliumOptions.SectionName}:Handlers: {handlers}"] : [])
-            .Concat(options.Filters.SelectMany((f, i) => f.Problems(i, _loader, options.Handlers.Path)))
+            .Concat(options.Filters.SelectMany((f, i) => f.Problems(i, _loader, options.Handlers.Path, services)))
             .Concat(options.Metrics.Problem() is { } metrics ? [$"{BerylliumOptions.SectionName}:Metrics: {metrics}"] : [])
             .Concat(options.Pool.Problem() is { } pool ? [$"{BerylliumOptions.SectionName}:Pool: {pool}"] : [])
             .Concat(options.FilterCheckWorkers is < 1 or > MonitoredSearch.MaxWorkers

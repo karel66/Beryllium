@@ -82,7 +82,7 @@ public sealed class Startup(IConfiguration configuration, IHostEnvironment envir
                 "Names in Beryllium:Filters must not contain characters a file name cannot hold (\\ / : * ? \" < > |); they name the pending-events folders.")
             .ValidateOnStart();
         // One loader for the validation and the filters, so the handler classes checked at startup are the ones used.
-        services.AddSingleton<HandlerAssemblyLoader>(_ => new HandlerAssemblyLoader());
+        services.AddSingleton(_ => new HandlerAssemblyLoader(baseDirectory)); // Handlers:Path is relative to the service's folder
         services.AddSingleton<IValidateOptions<BerylliumOptions>, SettingsValidator>(); // passwords, writer account, handler assemblies
 
         services.TryAddSingleton(TimeProvider.System);

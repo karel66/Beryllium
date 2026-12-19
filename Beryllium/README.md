@@ -146,8 +146,10 @@ public sealed class UserHandler(IConfigurationSection settings, ILogger<UserHand
 
 - **Constructor**: Beryllium creates one instance per filter. Its constructor may take `ILogger<T>`, `TimeProvider`,
   `IConfiguration` (all settings) and `IConfigurationSection`: the filter's own section, `Beryllium:Filters:<n>`, so a
-  handler reads its own settings (like `Target` above) from the filter that uses it. A constructor that throws stops the
-  service with the error.
+  handler reads its own settings (like `Target` above) from the filter that uses it. Of the public constructors whose
+  parameters the service can all give (or that have default values), the one with the most parameters is used, or the
+  one marked `[ActivatorUtilitiesConstructor]`; other constructors, such as one for the handler's own tests, are
+  ignored. A constructor that throws stops the service with the error, when the monitor starts.
 - **Calls**: with `Workers` above 1 the handler gets up to that many calls at once (never two for the same entry), so
   it must be thread-safe. Calls are cancelled when the service stops; a handler that ignores the token delays shutdown.
 - **Result**: a `HandlerResponse` of change records, applied as described in *Write-back*; `null` means nothing to write
@@ -161,7 +163,7 @@ public sealed class UserHandler(IConfigurationSection settings, ILogger<UserHand
   `ILogger<T>` and `IConfiguration` into types that are not the service's). Loading runs the assembly's code with the service
   account's rights, so only put trusted assemblies in the handlers folder and let only administrators write to it.
 - **Checked at startup**: a filter without `Assembly`, a name with a path or `.dll`, an assembly that is missing or does
-  not load (also one built against a newer `Beryllium.API` or `Microsoft.Extensions.*` than the service's), or one with no handler class or more than one stops the service with a message naming the filter.
+  not load (also one built against a newer `Beryllium.API` or `Microsoft.Extensions.*` than the service's), one with no handler class or more than one, or a handler class with no constructor the service can call (it asks for something the service does not have, or two constructors tie) stops the service with a message naming the filter.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -212,10 +214,10 @@ return new HandlerResponse(
   locked), it is not tried again: the records not yet applied count as failed, an error names the account, and the
   event is done. For `Pool:BindPauseSeconds` after that, write-back does not bind at all (responses of every filter
   fail at once with the same error), so retries from every worker cannot trip intruder detection and lock the account.
-- **Refused by eDirectory**: any other LDAP error (no rights, schema violation, no such object, ...) is logged as an error
-  with the record's number, DN, change type and the server's message, e.g. "record 3 (cn=jane,ou=users,o=org, modify)", and counted as failed. The records after it
   Until a bind has worked (at startup, and again after a refusal), write-backs bind one at a time, so when the first
   responses of many workers arrive together with a wrong password, eDirectory sees one failed bind, not one per worker.
+- **Refused by eDirectory**: any other LDAP error (no rights, schema violation, no such object, ...) is logged as an error
+  with the record's number, DN, change type and the server's message, e.g. "record 3 (cn=jane,ou=users,o=org, modify)", and counted as failed. The records after it
   are still applied, each on its own, so a record that depends on a failed one (a change to an entry whose add failed)
   fails as well and is logged too. The event is done when every record is applied or failed.
 
@@ -226,11 +228,11 @@ drop idle connections without telling the client, so a connection idle for `Vali
 DSE read before it is used, and one idle for `IdleTimeoutSeconds` is closed. A connection that breaks during a write is
 closed, and the write goes on over a new one. The library sets no time limit on writes, so Beryllium does: an operation
 with no answer within `OperationTimeoutSeconds` closes its connection and goes on over a new one, as for a broken one.
-
-| Setting | Default | Meaning |
 The library limits only the TCP connect (`ConnectTimeoutSeconds`), so opening a connection, TLS handshake and bind
 included, is limited to `ConnectTimeoutSeconds` plus `OperationTimeoutSeconds`; past that it fails as an LDAP timeout,
 and the write is tried again as for a server that is down.
+
+| Setting | Default | Meaning |
 |---|---|---|
 | `Pool:MaxConnections` | `8` | most connections of the writer account, 1 to 64 |
 | `Pool:ValidateAfterSeconds` | `60` | idle time after which a connection is checked before use, 0 (always) to 86400 |

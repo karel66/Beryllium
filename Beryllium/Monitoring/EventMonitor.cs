@@ -120,7 +120,7 @@ public sealed class EventMonitor
             {
                 var handler = _handlerFactory.Create(filter);
                 handlers.Add((filter, handler, spools?[filter.Name]));
-                _logger.LogInformation("[{Filter}] Handled by {Handler}", filter.Name, handler.GetType().Name);
+                _logger.LogInformation("[{Filter}] Handled by {Handler}", filter.Name, handler.Name);
             }
 
             while (!stoppingToken.IsCancellationRequested)

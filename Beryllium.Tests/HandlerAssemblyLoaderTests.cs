@@ -143,6 +143,31 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public void An_assembly_that_cannot_be_read_is_a_problem_not_a_crash()
+        {
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "Handlers", TestPlugin.Name, TestPlugin.Name + ".dll"),
+                Path.Combine(this._folder, "Locked.dll"));
+            using FileStream locked = new(Path.Combine(this._folder, "Locked.dll"), FileMode.Open, FileAccess.Read, FileShare.None);
+
+            Assert.Contains("does not load", new HandlerAssemblyLoader().Problem(this._folder, "Locked"));
+        }
+
+        [Fact]
+        public void The_services_loader_resolves_the_handlers_folder_against_the_given_base_folder()
+        {
+            Microsoft.Extensions.DependencyInjection.ServiceCollection services = new();
+            Microsoft.Extensions.Configuration.IConfiguration configuration = new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build();
+            new Startup(configuration, new Microsoft.Extensions.Hosting.Internal.HostingEnvironment(), this._folder).ConfigureBeryllium(services);
+            using Microsoft.Extensions.DependencyInjection.ServiceProvider provider =
+                Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions.BuildServiceProvider(services);
+
+            HandlerAssemblyLoader loader = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions
+                .GetRequiredService<HandlerAssemblyLoader>(provider);
+
+            Assert.Equal(Path.Combine(this._folder, "Handlers"), loader.Directory("Handlers"));
+        }
+
+        [Fact]
         public void The_validator_names_the_filters_assembly_setting()
         {
             BerylliumOptions options = new()

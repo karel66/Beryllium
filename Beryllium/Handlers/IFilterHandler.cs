@@ -10,5 +10,8 @@ namespace Beryllium.Handlers
     public interface IFilterHandler
     {
         Task HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken);
+
+        /// <summary>What the log calls the handler: the class that does the work, not a wrapper around it.</summary>
+        string Name => this.GetType().Name;
     }
 }

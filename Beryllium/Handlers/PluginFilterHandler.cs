@@ -37,6 +37,9 @@ namespace Beryllium.Handlers
         private readonly RetryGate _gate;
         private readonly WriteBack? _writeBack;
 
+        /// <summary>The plugin's class, which the log names (this class only wraps it).</summary>
+        public string Name => this._handler.GetType().FullName ?? this._handler.GetType().Name;
+
         public PluginFilterHandler(MonitoredSearch filter, IDirectoryChangeHandler handler, BerylliumOptions options,
             ILogger<PluginFilterHandler> logger, BerylliumMetrics? metrics = null, LdapConnectionPool? pool = null)
         {

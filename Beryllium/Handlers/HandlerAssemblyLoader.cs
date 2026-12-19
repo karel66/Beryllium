@@ -95,7 +95,8 @@ namespace Beryllium.Handlers
                 string missing = string.Join("; ", ex.LoaderExceptions.OfType<Exception>().Select(e => e.Message).Distinct());
                 return new Result(null, $"{path} does not load: {missing}");
             }
-            catch (Exception ex) when (ex is BadImageFormatException or FileLoadException or FileNotFoundException or TypeLoadException)
+            // IOException covers FileLoadException and FileNotFoundException, and a file another process has locked.
+            catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException or TypeLoadException)
             {
                 return new Result(null, $"{path} does not load: {ex.Message}");
             }

@@ -236,7 +236,7 @@ internal sealed class FilterWorker : IDisposable
         {
             // Includes a handler's own timeouts (TaskCanceledException): only the session's cancellation stops the worker.
             _logger.LogError(ex, "[{Filter}] {Handler} failed for {ChangeType} {Dn}",
-                _filter.Name, _handler.GetType().Name, directoryChange.ChangeType, directoryChange.Dn);
+                _filter.Name, _handler.Name, directoryChange.ChangeType, directoryChange.Dn);
         }
     }
 
