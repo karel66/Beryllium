@@ -41,7 +41,8 @@ namespace Beryllium.API
     }
 
     /// <summary>
-    /// One change to write back. <see cref="object.ToString"/> returns the record as LDIF (RFC 2849), values included,
+    /// One change to write back. Record equality compares the lists by reference, not their contents.
+    /// <see cref="object.ToString"/> returns the record as LDIF (RFC 2849), values included,
     /// so do not log a record; log its <see cref="Dn"/> and <see cref="ChangeType"/>. The DN is not parsed here:
     /// eDirectory decides whether it is valid, and refuses the record if not.
     /// </summary>
@@ -176,8 +177,8 @@ namespace Beryllium.API
         {
         }
 
-        /// <summary>The attribute name. It must not be blank.</summary>
-        public string Name { get; } = Require.NotBlank(Name, nameof(Name));
+        /// <summary>The attribute name. It must not be blank, contain CR, LF, NUL or <c>:</c>, or start or end with whitespace, which would make <see cref="ChangeRecord.ToString"/> invalid LDIF. Inner spaces are allowed.</summary>
+        public string Name { get; } = Require.AttributeName(Name, nameof(Name));
 
         /// <summary>The values, copied. There must be at least one.</summary>
         public IReadOnlyList<byte[]> Values { get; } = Require.Values(Values, nameof(Values), false);
@@ -205,8 +206,8 @@ namespace Beryllium.API
         /// <summary>The kind of change.</summary>
         public ModificationKind Kind { get; } = Enum.IsDefined(Kind) ? Kind : throw new ArgumentException("Unknown modification kind.", nameof(Kind));
 
-        /// <summary>The attribute name. It must not be blank.</summary>
-        public string Attribute { get; } = Require.NotBlank(Attribute, nameof(Attribute));
+        /// <summary>The attribute name. It must not be blank, contain CR, LF, NUL or <c>:</c>, or start or end with whitespace, which would make <see cref="ChangeRecord.ToString"/> invalid LDIF. Inner spaces are allowed.</summary>
+        public string Attribute { get; } = Require.AttributeName(Attribute, nameof(Attribute));
 
         /// <summary>The values, copied. <see cref="ModificationKind.Add"/> needs at least one.</summary>
         public IReadOnlyList<byte[]> Values { get; } = Require.Values(Values, nameof(Values), Kind != ModificationKind.Add);
@@ -234,6 +235,17 @@ namespace Beryllium.API
     internal static class Require
     {
         public static string NotBlank(string? value, string name) => string.IsNullOrWhiteSpace(value) ? throw new ArgumentException("Must not be blank.", name) : value;
+
+        public static string AttributeName(string? value, string name)
+        {
+            string text = NotBlank(value, name);
+            if (text.AsSpan().IndexOfAny("\r\n\0:") >= 0 || char.IsWhiteSpace(text[0]) || char.IsWhiteSpace(text[^1]))
+            {
+                throw new ArgumentException("Must not contain CR, LF, NUL or ':', or start or end with whitespace.", name);
+            }
+
+            return text;
+        }
 
         public static IReadOnlyList<T> NotEmpty<T>(IReadOnlyList<T>? items, string name)
             where T : class

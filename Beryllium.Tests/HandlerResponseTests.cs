@@ -1,7 +1,6 @@
 using System.Text;
 
 using Beryllium.API;
-using Beryllium.Ldap;
 
 namespace Beryllium.Tests
 {
@@ -55,6 +54,26 @@ namespace Beryllium.Tests
         public void Records_without_what_they_need_are_refused(int index) =>
             Assert.Throws<ArgumentException>(Refused[index]);
 
+        [Theory]
+        [InlineData("a:b")]
+        [InlineData("cn\n")]
+        [InlineData("a\rb")]
+        [InlineData("a\0b")]
+        [InlineData(" cn")]
+        [InlineData("cn ")]
+        public void Attribute_names_that_break_ldif_are_refused(string name)
+        {
+            Assert.Throws<ArgumentException>(() => new EntryAttribute(name, "x"));
+            Assert.Throws<ArgumentException>(() => AttributeModification.Replace(name, "x"));
+        }
+
+        [Fact]
+        public void Attribute_names_may_have_inner_spaces()
+        {
+            Assert.Equal("Login Disabled", new EntryAttribute("Login Disabled", "x").Name);
+            Assert.Equal("Login Disabled", AttributeModification.Replace("Login Disabled", "x").Attribute);
+        }
+
         [Fact]
         public void Delete_and_replace_need_no_values()
         {
@@ -90,6 +109,8 @@ namespace Beryllium.Tests
         [InlineData(":x")]
         [InlineData("<x")]
         [InlineData("a\nb")]
+        [InlineData("a\rb")]
+        [InlineData("a\0b")]
         public void Unsafe_values_are_base64(string value)
         {
             string text = new AddEntry("cn=x", [new EntryAttribute("description", value)]).ToString();
@@ -102,6 +123,18 @@ namespace Beryllium.Tests
         {
             Assert.EndsWith("\ndescription: plain", new AddEntry("cn=x", [new EntryAttribute("description", "plain")]).ToString());
             Assert.StartsWith("dn:: " + Convert.ToBase64String(Encoding.UTF8.GetBytes("cn=jürgen,o=org")) + "\n", new DeleteEntry("cn=jürgen,o=org").ToString());
+        }
+
+        [Fact]
+        public void Empty_values_print_as_text() =>
+            Assert.EndsWith("\ndescription: ", new AddEntry("cn=x", [new EntryAttribute("description", "")]).ToString());
+
+        [Fact]
+        public void Bytes_that_are_not_utf8_print_as_their_base64()
+        {
+            byte[] value = [0xFF, 0x00];
+
+            Assert.EndsWith("\ndescription:: /wA=", new AddEntry("cn=x", [new EntryAttribute("description", [value])]).ToString());
         }
 
         [Fact]

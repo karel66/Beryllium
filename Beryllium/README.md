@@ -192,8 +192,7 @@ return new HandlerResponse(
 - **Nothing to apply**: `null`, `HandlerResponse.None`, or a response with no records. No connection is opened.
 - **All or nothing up front**: the records are checked when the handler builds them, so a mistake there is an exception
   in the handler (logged, the event is dropped, nothing is written). Beryllium then checks that the `WriterAccount` has a
-  `Password`; without one, none of the records is applied. The error names the cause and the record, e.g. "record 3
-  (cn=jane,ou=users,o=org, modify)", never a value. The event counts as delivered either way: it is not handed over again.
+  `Password`; without one, none of the records is applied. The error names the cause and the event, never a value. The event counts as delivered either way: it is not handed over again.
   A record's `ToString()` is its LDIF (RFC 2849), values included, so a handler should not log records that may carry
   secrets such as a password; log the DN and `ChangeType`.
 - **Server down**: when eDirectory is unreachable or busy, or does not answer an operation within
@@ -203,14 +202,14 @@ return new HandlerResponse(
   with the connection may already be applied; tried again, "already exists" for an add, "no such object" for a delete,
   "value exists" or "no such attribute" for a modify, and for a rename the old DN gone with the new one present, count
   as done. A stop meanwhile leaves the event pending: after a restart it is handed to the handler again, which returns the
-  records again, so make the records safe to apply twice where possible (`replace:` rather than `add:`). Write-back
+  records again, so make the records safe to apply twice where possible (`AttributeModification.Replace` rather than `Add`). Write-back
   runs after the handler has returned, so nothing that happens while writing back makes Beryllium call it again.
 - **Bind refused**: when eDirectory refuses the bind as the `WriterAccount` (wrong or expired password, account
   locked), it is not tried again: the records not yet applied count as failed, an error names the account, and the
   event is done. For `Pool:BindPauseSeconds` after that, write-back does not bind at all (responses of every filter
   fail at once with the same error), so retries from every worker cannot trip intruder detection and lock the account.
 - **Refused by eDirectory**: any other LDAP error (no rights, schema violation, no such object, ...) is logged as an error
-  with the record's number, DN, change type and the server's message, and counted as failed. The records after it
+  with the record's number, DN, change type and the server's message, e.g. "record 3 (cn=jane,ou=users,o=org, modify)", and counted as failed. The records after it
   are still applied, each on its own, so a record that depends on a failed one (a change to an entry whose add failed)
   fails as well and is logged too. The event is done when every record is applied or failed.
 
