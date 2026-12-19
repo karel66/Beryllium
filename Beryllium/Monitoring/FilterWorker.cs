@@ -21,7 +21,6 @@ namespace Beryllium.Monitoring;
 internal sealed class FilterWorker : IDisposable
 {
     private readonly MonitoredSearch _filter;
-    private readonly HashSet<string>? _monitored;
     private readonly IFilterHandler _handler;
     private readonly ILogger _logger;
     private readonly CancellationTokenSource _session;
@@ -43,9 +42,6 @@ internal sealed class FilterWorker : IDisposable
         _spool = spool;
         _onFault = onFault;
         _filter = filter;
-        _monitored = filter.Attributes.Count == 0 || filter.Attributes.Contains("*")
-            ? null
-            : new HashSet<string>(filter.Attributes, StringComparer.OrdinalIgnoreCase);
         _handler = handler;
         _logger = logger;
         _session = session;
@@ -64,13 +60,6 @@ internal sealed class FilterWorker : IDisposable
 
     /// <summary>True while the worker runs (started and not finished yet).</summary>
     public bool IsAlive => _run is { IsCompleted: false };
-
-    /// <summary>Cheap checks done on the reader side: base DN and scope, change type and attribute.</summary>
-    public bool Accepts(ClassifiedEvent change) =>
-        (DN.IsInScope(change.Dn, _filter.BaseDn, _filter.Scope)
-         || change.PreviousDn is not null && DN.IsInScope(change.PreviousDn, _filter.BaseDn, _filter.Scope))
-        && _filter.ChangeTypes.HasFlag(ToFlag(change.ChangeType))
-        && (change.Attribute is null || _monitored is null || _monitored.Contains(change.Attribute.Attribute));
 
     /// <summary>Queues a change without a filter check (taken as matching), saving it first.</summary>
     public void Post(EdirEvent e, ClassifiedEvent change) => Post(PendingEvent.From(e, change, DateTimeOffset.UtcNow));
@@ -96,9 +85,6 @@ internal sealed class FilterWorker : IDisposable
             _spool.Update(e with { Checked = true }, Saved, ex => NotSaved(e, ex));
         }
     }
-
-    /// <summary>Waits until every event posted so far is saved and queued.</summary>
-    private void FlushSaves() => _spool?.Flush();
 
     private void Saved(PendingEvent e)
     {
@@ -188,7 +174,7 @@ internal sealed class FilterWorker : IDisposable
     /// </summary>
     public void Complete()
     {
-        FlushSaves();
+        _spool?.Flush(); // events posted so far are saved and queued first
         _queue.Writer.TryComplete();
     }
 
@@ -253,16 +239,6 @@ internal sealed class FilterWorker : IDisposable
                 _filter.Name, _handler.GetType().Name, directoryChange.ChangeType, directoryChange.Dn);
         }
     }
-
-    private static ChangeTypes ToFlag(DirectoryChangeType type) => type switch
-    {
-        DirectoryChangeType.Add => ChangeTypes.Add,
-        DirectoryChangeType.Delete => ChangeTypes.Delete,
-        DirectoryChangeType.ModDn => ChangeTypes.ModDn,
-        DirectoryChangeType.PasswordChange => ChangeTypes.PasswordChange,
-        DirectoryChangeType.Other => ChangeTypes.Other,
-        _ => ChangeTypes.Modify,
-    };
 
     public void Dispose() => _queue.Writer.TryComplete();
 }

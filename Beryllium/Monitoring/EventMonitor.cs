@@ -371,14 +371,10 @@ public sealed class EventMonitor
             checker.Complete();
         }
 
-        var stillChecking = await DrainAsync(checkers.Select(c => new Stage($"Filter check {c.Name}", () => c.Pending, c.Completion)).ToList(),
+        await DrainAsync(checkers.Select(c => new Stage($"Filter check {c.Name}", () => c.Pending, c.Completion)).ToList(),
             deadline, workerStop, "{Name} still running {TimeoutSeconds} s after cancellation; the events it had queued are lost");
-        foreach (var checker in checkers)
+        foreach (var checker in checkers.Where(c => c.Completion.IsCompleted))
         {
-            if (stillChecking.Contains($"Filter check {checker.Name}"))
-            {
-                continue;
-            }
 
             KeepUnchecked(checker.TakeLeftovers());
             checker.Dispose();
@@ -399,12 +395,12 @@ public sealed class EventMonitor
             }
         }
 
-        var stillRunning = await DrainAsync(workers.Select(w => new Stage($"[{w.Name}] Worker", () => w.Pending, w.Completion)).ToList(),
+        await DrainAsync(workers.Select(w => new Stage($"[{w.Name}] Worker", () => w.Pending, w.Completion)).ToList(),
             deadline, workerStop, "{Name} still running {TimeoutSeconds} s after cancellation; its handler ignores the cancellation token. " +
                                   "Monitoring resumes when it returns.");
         foreach (var worker in workers)
         {
-            if (stillRunning.Contains($"[{worker.Name}] Worker"))
+            if (!worker.Completion.IsCompleted)
             {
                 _stuck.Add(worker);
             }
@@ -420,10 +416,10 @@ public sealed class EventMonitor
 
     /// <summary>
     /// Waits for the stages until the deadline (not at all once <paramref name="stop"/> is cancelled; a stop during
-    /// the wait ends it at once), then cancels the late ones and waits <see cref="CancelTimeout"/> more. Returns the
-    /// names of those still running.
+    /// the wait ends it at once), then cancels the late ones and waits <see cref="CancelTimeout"/> more, logging those
+    /// still running.
     /// </summary>
-    private async Task<HashSet<string>> DrainAsync(List<Stage> stages, DateTimeOffset deadline, CancellationTokenSource stop,
+    private async Task DrainAsync(List<Stage> stages, DateTimeOffset deadline, CancellationTokenSource stop,
         string stillRunningMessage)
     {
         if (!stop.IsCancellationRequested)
@@ -434,7 +430,7 @@ public sealed class EventMonitor
         var late = stages.Where(s => !s.Completion.IsCompleted).ToList();
         if (late.Count == 0)
         {
-            return [];
+            return;
         }
 
         if (!stop.IsCancellationRequested)
@@ -448,13 +444,10 @@ public sealed class EventMonitor
 
         try { stop.Cancel(); } catch (ObjectDisposedException) { }
         await WaitAsync(late, CancelTimeout, CancellationToken.None);
-        var still = new HashSet<string>();
         foreach (var stage in late.Where(s => !s.Completion.IsCompleted))
         {
             _logger.LogError(stillRunningMessage, stage.Name, CancelTimeout.TotalSeconds);
-            still.Add(stage.Name);
         }
-        return still;
     }
 
     /// <summary>Waits until all stages have stopped, the timeout passes or <paramref name="ct"/> is cancelled, whichever is first.</summary>

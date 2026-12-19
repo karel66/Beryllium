@@ -1,3 +1,4 @@
+using Beryllium.API;
 using Beryllium.Diagnostics;
 using Beryllium.Ldap;
 using Beryllium.Options;
@@ -16,6 +17,8 @@ internal sealed class FilterGroup : IQueueGauge
 {
     private const string MatchAllFilter = "(objectClass=*)";
 
+    private readonly MonitoredSearch _filter;
+    private readonly HashSet<string>? _monitored; // null: every attribute
     private readonly FilterWorker[] _lanes;
     private readonly ILogger _logger;
     private bool _spoolFailing;
@@ -29,6 +32,10 @@ internal sealed class FilterGroup : IQueueGauge
         }
 
         Name = filter.Name;
+        _filter = filter;
+        _monitored = filter.Attributes.Count == 0 || filter.Attributes.Contains("*")
+            ? null
+            : new HashSet<string>(filter.Attributes, StringComparer.OrdinalIgnoreCase);
         MatchAll = string.IsNullOrWhiteSpace(filter.Filter) || filter.Filter.Trim().Equals(MatchAllFilter, StringComparison.OrdinalIgnoreCase);
         LdapFilter = MatchAll ? MatchAllFilter : filter.Filter;
         _lanes = [.. lanes];
@@ -51,8 +58,22 @@ internal sealed class FilterGroup : IQueueGauge
     /// <summary>Events waiting in memory for delivery, in all lanes.</summary>
     public int Pending => _lanes.Sum(static l => l.Pending);
 
-    /// <summary>Base DN, scope, change type and attribute checks (the same for every lane).</summary>
-    public bool Accepts(ClassifiedEvent change) => _lanes[0].Accepts(change);
+    /// <summary>Cheap checks done on the reader side: base DN and scope, change type and attribute.</summary>
+    public bool Accepts(ClassifiedEvent change) =>
+        (DN.IsInScope(change.Dn, _filter.BaseDn, _filter.Scope)
+         || change.PreviousDn is not null && DN.IsInScope(change.PreviousDn, _filter.BaseDn, _filter.Scope))
+        && _filter.ChangeTypes.HasFlag(ToFlag(change.ChangeType))
+        && (change.Attribute is null || _monitored is null || _monitored.Contains(change.Attribute.Attribute));
+
+    private static ChangeTypes ToFlag(DirectoryChangeType type) => type switch
+    {
+        DirectoryChangeType.Add => ChangeTypes.Add,
+        DirectoryChangeType.Delete => ChangeTypes.Delete,
+        DirectoryChangeType.ModDn => ChangeTypes.ModDn,
+        DirectoryChangeType.PasswordChange => ChangeTypes.PasswordChange,
+        DirectoryChangeType.Other => ChangeTypes.Other,
+        _ => ChangeTypes.Modify,
+    };
 
     /// <summary>Delivers a change without a filter check (it is taken as matching): saves and queues it on its entry's lane.</summary>
     public void Post(EdirEvent e, ClassifiedEvent change) => Deliver(PendingEvent.From(e, change, DateTimeOffset.UtcNow));
