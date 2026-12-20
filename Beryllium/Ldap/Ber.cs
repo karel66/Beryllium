@@ -1,165 +1,166 @@
 using System.Text;
 
-namespace Beryllium.Ldap;
-
-/// <summary>Minimal BER reader for the fixed structures used by eDirectory event notifications.</summary>
-internal ref struct BerReader(ReadOnlySpan<byte> data)
+namespace Beryllium.Ldap
 {
-    public const byte Integer = 0x02;
-    public const byte OctetString = 0x04;
-    public const byte Enumerated = 0x0A;
-    public const byte Sequence = 0x30;
-    public const byte Set = 0x31;
-
-    private readonly ReadOnlySpan<byte> _data = data;
-    private int _pos;
-
-    public readonly bool HasMore => _pos < _data.Length;
-
-    public readonly byte PeekTag() => HasMore ? _data[_pos] : throw new FormatException("Unexpected end of BER data.");
-
-    /// <summary>Reads one element and returns its tag and contents.</summary>
-    public ReadOnlySpan<byte> ReadElement(out byte tag)
+    /// <summary>Minimal BER reader for the fixed structures used by eDirectory event notifications.</summary>
+    internal ref struct BerReader(ReadOnlySpan<byte> data)
     {
-        tag = PeekTag();
-        _pos++;
-        int length = ReadLength();
-        if (length > _data.Length - _pos)
+        public const byte Integer = 0x02;
+        public const byte OctetString = 0x04;
+        public const byte Enumerated = 0x0A;
+        public const byte Sequence = 0x30;
+        public const byte Set = 0x31;
+
+        private readonly ReadOnlySpan<byte> _data = data;
+        private int _pos;
+
+        public readonly bool HasMore => this._pos < this._data.Length;
+
+        public readonly byte PeekTag() => this.HasMore ? this._data[this._pos] : throw new FormatException("Unexpected end of BER data.");
+
+        /// <summary>Reads one element and returns its tag and contents.</summary>
+        public ReadOnlySpan<byte> ReadElement(out byte tag)
         {
-            throw new FormatException($"BER element (tag 0x{tag:X2}) is longer than the remaining data.");
+            tag = PeekTag();
+            this._pos++;
+            int length = ReadLength();
+            if (length > this._data.Length - this._pos)
+            {
+                throw new FormatException($"BER element (tag 0x{tag:X2}) is longer than the remaining data.");
+            }
+
+            ReadOnlySpan<byte> content = this._data.Slice(this._pos, length);
+            this._pos += length;
+            return content;
         }
 
-        var content = _data.Slice(_pos, length);
-        _pos += length;
-        return content;
-    }
-
-    public ReadOnlySpan<byte> ReadElement(byte expectedTag)
-    {
-        var content = ReadElement(out byte tag);
-        if (tag != expectedTag)
+        public ReadOnlySpan<byte> ReadElement(byte expectedTag)
         {
-            throw new FormatException($"Expected BER tag 0x{expectedTag:X2} but found 0x{tag:X2}.");
+            ReadOnlySpan<byte> content = ReadElement(out byte tag);
+            if (tag != expectedTag)
+            {
+                throw new FormatException($"Expected BER tag 0x{expectedTag:X2} but found 0x{tag:X2}.");
+            }
+
+            return content;
         }
 
-        return content;
-    }
+        public long ReadInteger() => DecodeInteger(ReadElement(Integer));
 
-    public long ReadInteger() => DecodeInteger(ReadElement(Integer));
-
-    public long ReadIntegerOrEnumerated()
-    {
-        var content = ReadElement(out byte tag);
-        if (tag is not (Integer or Enumerated))
+        public long ReadIntegerOrEnumerated()
         {
-            throw new FormatException($"Expected INTEGER or ENUMERATED but found tag 0x{tag:X2}.");
+            ReadOnlySpan<byte> content = ReadElement(out byte tag);
+            if (tag is not (Integer or Enumerated))
+            {
+                throw new FormatException($"Expected INTEGER or ENUMERATED but found tag 0x{tag:X2}.");
+            }
+
+            return DecodeInteger(content);
         }
 
-        return DecodeInteger(content);
-    }
+        public byte[] ReadOctetString() => ReadElement(OctetString).ToArray();
 
-    public byte[] ReadOctetString() => ReadElement(OctetString).ToArray();
+        public string ReadString() => DecodeString(ReadElement(OctetString));
 
-    public string ReadString() => DecodeString(ReadElement(OctetString));
+        public BerReader ReadSequence() => new(ReadElement(Sequence));
 
-    public BerReader ReadSequence() => new(ReadElement(Sequence));
-
-    public static long DecodeInteger(ReadOnlySpan<byte> content)
-    {
-        if (content.Length is 0 or > 8)
+        public static long DecodeInteger(ReadOnlySpan<byte> content)
         {
-            throw new FormatException("Unsupported BER integer length.");
+            if (content.Length is 0 or > 8)
+            {
+                throw new FormatException("Unsupported BER integer length.");
+            }
+
+            long value = (sbyte)content[0];
+            for (int i = 1; i < content.Length; i++)
+            {
+                value = (value << 8) | content[i];
+            }
+
+            return value;
         }
 
-        long value = (sbyte)content[0];
-        for (int i = 1; i < content.Length; i++)
+        /// <summary>eDirectory strings are UTF-8; some carry a trailing NUL terminator.</summary>
+        public static string DecodeString(ReadOnlySpan<byte> content) =>
+            Encoding.UTF8.GetString(content).TrimEnd('\0');
+
+        private int ReadLength()
         {
-            value = (value << 8) | content[i];
-        }
-
-        return value;
-    }
-
-    /// <summary>eDirectory strings are UTF-8; some carry a trailing NUL terminator.</summary>
-    public static string DecodeString(ReadOnlySpan<byte> content) =>
-        Encoding.UTF8.GetString(content).TrimEnd('\0');
-
-    private int ReadLength()
-    {
-        if (!HasMore)
-        {
-            throw new FormatException("Unexpected end of BER data.");
-        }
-
-        int first = _data[_pos++];
-        if (first < 0x80)
-        {
-            return first;
-        }
-
-        int count = first & 0x7F;
-        if (count is 0 or > 4)
-        {
-            throw new FormatException("Unsupported BER length encoding.");
-        }
-
-        int length = 0;
-        for (int i = 0; i < count; i++)
-        {
-            if (!HasMore)
+            if (!this.HasMore)
             {
                 throw new FormatException("Unexpected end of BER data.");
             }
 
-            length = (length << 8) | _data[_pos++];
-        }
-        if (length < 0)
-        {
-            throw new FormatException("Unsupported BER length encoding.");
-        }
-
-        return length;
-    }
-}
-
-/// <summary>Minimal BER writer (definite lengths, minimal integers).</summary>
-internal static class BerWriter
-{
-    public static byte[] Element(byte tag, ReadOnlySpan<byte> content)
-    {
-        var buffer = new List<byte>(content.Length + 6) { tag };
-        if (content.Length < 0x80)
-        {
-            buffer.Add((byte)content.Length);
-        }
-        else
-        {
-            var lengthBytes = new List<byte>();
-            for (int n = content.Length; n > 0; n >>= 8)
+            int first = this._data[this._pos++];
+            if (first < 0x80)
             {
-                lengthBytes.Insert(0, (byte)(n & 0xFF));
+                return first;
             }
 
-            buffer.Add((byte)(0x80 | lengthBytes.Count));
-            buffer.AddRange(lengthBytes);
+            int count = first & 0x7F;
+            if (count is 0 or > 4)
+            {
+                throw new FormatException("Unsupported BER length encoding.");
+            }
+
+            int length = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (!this.HasMore)
+                {
+                    throw new FormatException("Unexpected end of BER data.");
+                }
+
+                length = (length << 8) | this._data[this._pos++];
+            }
+            if (length < 0)
+            {
+                throw new FormatException("Unsupported BER length encoding.");
+            }
+
+            return length;
         }
-        buffer.AddRange(content.ToArray());
-        return [.. buffer];
     }
 
-    public static byte[] Constructed(byte tag, IEnumerable<byte[]> children) =>
-        Element(tag, children.SelectMany(c => c).ToArray());
-
-    public static byte[] Integer(long value, byte tag = BerReader.Integer)
+    /// <summary>Minimal BER writer (definite lengths, minimal integers).</summary>
+    internal static class BerWriter
     {
-        var bytes = new List<byte>();
-        long v = value;
-        do
+        public static byte[] Element(byte tag, ReadOnlySpan<byte> content)
         {
-            bytes.Insert(0, (byte)(v & 0xFF));
-            v >>= 8;
+            List<byte> buffer = new(content.Length + 6) { tag };
+            if (content.Length < 0x80)
+            {
+                buffer.Add((byte)content.Length);
+            }
+            else
+            {
+                List<byte> lengthBytes = [];
+                for (int n = content.Length; n > 0; n >>= 8)
+                {
+                    lengthBytes.Insert(0, (byte)(n & 0xFF));
+                }
+
+                buffer.Add((byte)(0x80 | lengthBytes.Count));
+                buffer.AddRange(lengthBytes);
+            }
+            buffer.AddRange(content.ToArray());
+            return [.. buffer];
         }
-        while (!(v == 0 && (bytes[0] & 0x80) == 0) && !(v == -1 && (bytes[0] & 0x80) != 0));
-        return Element(tag, bytes.ToArray());
+
+        public static byte[] Constructed(byte tag, IEnumerable<byte[]> children) =>
+            Element(tag, children.SelectMany(c => c).ToArray());
+
+        public static byte[] Integer(long value, byte tag = BerReader.Integer)
+        {
+            List<byte> bytes = [];
+            long v = value;
+            do
+            {
+                bytes.Insert(0, (byte)(v & 0xFF));
+                v >>= 8;
+            }
+            while (!(v == 0 && (bytes[0] & 0x80) == 0) && !(v == -1 && (bytes[0] & 0x80) != 0));
+            return Element(tag, bytes.ToArray());
+        }
     }
 }

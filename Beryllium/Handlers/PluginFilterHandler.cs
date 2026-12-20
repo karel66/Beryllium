@@ -4,6 +4,7 @@ using System.Text;
 using Beryllium.API;
 using Beryllium.Diagnostics;
 using Beryllium.Ldap;
+using Beryllium.Logging;
 using Beryllium.Options;
 
 namespace Beryllium.Handlers
@@ -69,8 +70,11 @@ namespace Beryllium.Handlers
 
         public async Task HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken)
         {
+            // Everything logged while the change is handled, the handler's own lines included, names the filter, so the
+            // filter's trace file (MonitoredSearch.TraceFile) gets it. The handler's lines carry no filter name otherwise.
+            using IDisposable? scope = this._logger.BeginScope(new Dictionary<string, object> { [FileLogging.FilterProperty] = this._filter.Name });
             this._logger.LogInformation(
-                "[{Search}] {ChangeType} ({EventType}) {Dn}{PreviousDn}{Details} by {Perpetrator} at {ChangeTime:u} (event {EventId})",
+                "[{Filter}] {ChangeType} ({EventType}) {Dn}{PreviousDn}{Details} by {Perpetrator} at {ChangeTime:u} (event {EventId})",
                 change.SearchName,
                 change.ChangeType,
                 change.EventType,

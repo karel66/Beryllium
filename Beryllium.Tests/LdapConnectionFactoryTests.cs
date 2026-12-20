@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading.Channels;
 
 using Beryllium.Ldap;
 using Beryllium.Options;
@@ -66,6 +67,26 @@ namespace Beryllium.Tests
             AllowCleartextBind = true,
             ConnectTimeoutSeconds = 1,
         }, NullLogger<LdapConnectionFactory>.Instance);
+
+        [Fact]
+        public async Task A_keep_alive_without_an_answer_ends_the_event_stream()
+        {
+            BerylliumOptions options = new()
+            {
+                Host = "127.0.0.1",
+                Port = ((IPEndPoint)this._silent.LocalEndpoint).Port,
+                UseSsl = false,
+                ConnectTimeoutSeconds = 1,
+                KeepAliveSeconds = 1,
+            };
+            Channel<EdirEvent> events = Channel.CreateUnbounded<EdirEvent>();
+            await using EdirEventStream stream = new(options, new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance), NullLogger.Instance);
+            // The Monitor Events request is only sent here (its answers come later as a stream), so the silent server lets it start.
+            await stream.StartAsync(events.Writer, TestContext.Current.CancellationToken);
+
+            // The keep-alive read is limited to 10 s at least; the stream ends with an error so the monitor reconnects.
+            await Assert.ThrowsAsync<IOException>(() => events.Reader.Completion.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        }
 
         [Fact]
         public async Task A_step_with_a_result_returns_it()

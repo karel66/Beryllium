@@ -4,7 +4,7 @@ using Microsoft.Extensions.Configuration;
 
 namespace Beryllium.Tests
 {
-    public class WriterAccountTests
+    public sealed class WriterAccountTests
     {
         private static MonitoredSearch Filter(string name) => new()
         {

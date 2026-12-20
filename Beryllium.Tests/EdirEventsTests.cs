@@ -4,180 +4,181 @@ using Beryllium.Ldap;
 
 using static Beryllium.Tests.TestBer;
 
-namespace Beryllium.Tests;
-
-public class EdirEventsTests
+namespace Beryllium.Tests
 {
-    private static readonly byte[] ValueData = Concat(
-        Str("cn=admin,o=services"), Str("cn=jdoe,ou=users,o=xiam"), Str("mail"), Str("Case Ignore String"), Str("User"),
-        Timestamp(1765000000, 1, 7), Str("jdoe@example.org"), Int(3));
-
-    [Fact]
-    public void Monitor_request_encodes_count_and_specifiers()
+    public sealed class EdirEventsTests
     {
-        var request = EdirEvents.EncodeMonitorRequest([5, 6], EdirEventResultType.Success);
+        private static readonly byte[] ValueData = Concat(
+            Str("cn=admin,o=services"), Str("cn=jdoe,ou=users,o=xiam"), Str("mail"), Str("Case Ignore String"), Str("User"),
+            Timestamp(1765000000, 1, 7), Str("jdoe@example.org"), Int(3));
 
-        Assert.Equal("3015020102311030060201050A01013006020106" + "0A0101", Convert.ToHexString(request));
-    }
+        [Fact]
+        public void Monitor_request_encodes_count_and_specifiers()
+        {
+            byte[] request = EdirEvents.EncodeMonitorRequest([5, 6], EdirEventResultType.Success);
 
-    [Fact]
-    public void Value_event_with_implicit_tag_decodes_all_fields()
-    {
-        var e = EdirEvents.DecodeNotification(Tlv(0x30, Int(5), Int(1), Tlv(0x82, ValueData)));
+            Assert.Equal("3015020102311030060201050A01013006020106" + "0A0101", Convert.ToHexString(request));
+        }
 
-        Assert.Equal(5, e.EventType);
-        Assert.Equal("AddValue", e.TypeName);
-        Assert.Equal(EdirEventDataType.ValueEventData, e.DataType);
-        Assert.Equal("cn=admin,o=services", e.Perpetrator);
-        Assert.Equal("cn=jdoe,ou=users,o=xiam", e.Entry);
-        Assert.Equal("mail", e.Attribute);
-        Assert.Equal("Case Ignore String", e.Syntax);
-        Assert.Equal("User", e.ClassId);
-        Assert.Equal("jdoe@example.org", Encoding.UTF8.GetString(e.Value!));
-        Assert.Equal(3, e.Verb);
-        Assert.Equal("1765000000.1.7", e.Timestamp!.ToString());
-    }
+        [Fact]
+        public void Value_event_with_implicit_tag_decodes_all_fields()
+        {
+            EdirEvent e = EdirEvents.DecodeNotification(Tlv(0x30, Int(5), Int(1), Tlv(0x82, ValueData)));
 
-    [Fact]
-    public void Value_event_wrapped_in_a_single_octet_string_is_unwrapped()
-    {
-        var e = EdirEvents.DecodeNotification(Tlv(0x30, Int(5), Int(1), Tlv(0xA2, Tlv(0x04, ValueData))));
+            Assert.Equal(5, e.EventType);
+            Assert.Equal("AddValue", e.TypeName);
+            Assert.Equal(EdirEventDataType.ValueEventData, e.DataType);
+            Assert.Equal("cn=admin,o=services", e.Perpetrator);
+            Assert.Equal("cn=jdoe,ou=users,o=xiam", e.Entry);
+            Assert.Equal("mail", e.Attribute);
+            Assert.Equal("Case Ignore String", e.Syntax);
+            Assert.Equal("User", e.ClassId);
+            Assert.Equal("jdoe@example.org", Encoding.UTF8.GetString(e.Value!));
+            Assert.Equal(3, e.Verb);
+            Assert.Equal("1765000000.1.7", e.Timestamp!.ToString());
+        }
 
-        Assert.Equal("mail", e.Attribute);
-        Assert.Equal("cn=jdoe,ou=users,o=xiam", e.Entry);
-    }
+        [Fact]
+        public void Value_event_wrapped_in_a_single_octet_string_is_unwrapped()
+        {
+            EdirEvent e = EdirEvents.DecodeNotification(Tlv(0x30, Int(5), Int(1), Tlv(0xA2, Tlv(0x04, ValueData))));
 
-    [Fact]
-    public void Rename_event_strips_nul_terminators()
-    {
-        var data = Concat(Str("cn=admin,o=services\0"), Str("cn=jdoe,ou=users,o=xiam\0"), Str("User\0"),
-            Timestamp(1765000000, 1, 7), Int(12), Int(0), Str("cn=jsmith\0"));
+            Assert.Equal("mail", e.Attribute);
+            Assert.Equal("cn=jdoe,ou=users,o=xiam", e.Entry);
+        }
 
-        var e = EdirEvents.DecodeNotification(Tlv(0x30, Int(3), Int(1), Tlv(0x81, data)));
+        [Fact]
+        public void Rename_event_strips_nul_terminators()
+        {
+            byte[] data = Concat(Str("cn=admin,o=services\0"), Str("cn=jdoe,ou=users,o=xiam\0"), Str("User\0"),
+                Timestamp(1765000000, 1, 7), Int(12), Int(0), Str("cn=jsmith\0"));
 
-        Assert.Equal("RenameEntry", e.TypeName);
-        Assert.Equal("cn=jdoe,ou=users,o=xiam", e.Entry);
-        Assert.Equal("cn=jsmith", e.NewDn);
-        Assert.Equal("User", e.ClassId);
-    }
+            EdirEvent e = EdirEvents.DecodeNotification(Tlv(0x30, Int(3), Int(1), Tlv(0x81, data)));
 
-    [Fact]
-    public void Event_without_data_decodes_types_only()
-    {
-        var e = EdirEvents.DecodeNotification(Tlv(0x30, Int(7), Int(1)));
+            Assert.Equal("RenameEntry", e.TypeName);
+            Assert.Equal("cn=jdoe,ou=users,o=xiam", e.Entry);
+            Assert.Equal("cn=jsmith", e.NewDn);
+            Assert.Equal("User", e.ClassId);
+        }
 
-        Assert.Equal("CloseStream", e.TypeName);
-        Assert.Equal(EdirEventDataType.None, e.DataType);
-    }
+        [Fact]
+        public void Event_without_data_decodes_types_only()
+        {
+            EdirEvent e = EdirEvents.DecodeNotification(Tlv(0x30, Int(7), Int(1)));
 
-    [Fact]
-    public void Unhandled_data_type_keeps_the_tag_and_no_entry()
-    {
-        var e = EdirEvents.DecodeNotification(Tlv(0x30, Int(100), Int(1), Tlv(0x83, Str("x"))));
+            Assert.Equal("CloseStream", e.TypeName);
+            Assert.Equal(EdirEventDataType.None, e.DataType);
+        }
 
-        Assert.Equal(EdirEventDataType.GeneralEventData, e.DataType);
-        Assert.Null(e.Entry);
-    }
+        [Fact]
+        public void Unhandled_data_type_keeps_the_tag_and_no_entry()
+        {
+            EdirEvent e = EdirEvents.DecodeNotification(Tlv(0x30, Int(100), Int(1), Tlv(0x83, Str("x"))));
 
-    [Fact]
-    public void Long_form_lengths_are_supported()
-    {
-        string big = new('x', 300);
-        var data = Concat(Str("p"), Str("cn=a,o=b"), Str("description"), Str("s"), Str("User"),
-            Timestamp(1765000000, 1, 1), Str(big), Int(1));
+            Assert.Equal(EdirEventDataType.GeneralEventData, e.DataType);
+            Assert.Null(e.Entry);
+        }
 
-        var e = EdirEvents.DecodeNotification(Tlv(0x30, Int(5), Int(1), Tlv(0x82, data)));
+        [Fact]
+        public void Long_form_lengths_are_supported()
+        {
+            string big = new('x', 300);
+            byte[] data = Concat(Str("p"), Str("cn=a,o=b"), Str("description"), Str("s"), Str("User"),
+                Timestamp(1765000000, 1, 1), Str(big), Int(1));
 
-        Assert.Equal(big, Encoding.UTF8.GetString(e.Value!));
-    }
+            EdirEvent e = EdirEvents.DecodeNotification(Tlv(0x30, Int(5), Int(1), Tlv(0x82, data)));
 
-    [Fact]
-    public void Truncated_notification_throws_FormatException()
-    {
-        var full = Tlv(0x30, Int(5), Int(1), Tlv(0x82, ValueData));
+            Assert.Equal(big, Encoding.UTF8.GetString(e.Value!));
+        }
 
-        Assert.Throws<FormatException>(() => EdirEvents.DecodeNotification(full[..^5]));
-    }
+        [Fact]
+        public void Truncated_notification_throws_FormatException()
+        {
+            byte[] full = Tlv(0x30, Int(5), Int(1), Tlv(0x82, ValueData));
 
-    [Fact]
-    public void Overflowing_four_byte_length_and_out_of_range_timestamp_throw_FormatException()
-    {
-        byte[] negativeLength = [0x30, 0x84, 0x80, 0x00, 0x00, 0x01, 0x00];
-        Assert.Throws<FormatException>(() => EdirEvents.DecodeNotification(negativeLength));
+            Assert.Throws<FormatException>(() => EdirEvents.DecodeNotification(full[..^5]));
+        }
 
-        byte[] maxUintLength = [0x30, 0x84, 0xFF, 0xFF, 0xFF, 0xFF, 0x00];
-        Assert.Throws<FormatException>(() => EdirEvents.DecodeNotification(maxUintLength));
+        [Fact]
+        public void Overflowing_four_byte_length_and_out_of_range_timestamp_throw_FormatException()
+        {
+            byte[] negativeLength = [0x30, 0x84, 0x80, 0x00, 0x00, 0x01, 0x00];
+            Assert.Throws<FormatException>(() => EdirEvents.DecodeNotification(negativeLength));
 
-        // 8-byte integer far past DateTimeOffset.MaxValue
-        byte[] hugeSeconds = [0x02, 0x08, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
-        var badTimestamp = Tlv(0x30, hugeSeconds, Int(1), Int(1));
-        var badEntry = Concat(Str("cn=admin,o=x"), Str("cn=a,o=x"), Str("User"), badTimestamp, Int(1), Int(0));
-        Assert.Throws<FormatException>(() => EdirEvents.DecodeNotification(Tlv(0x30, Int(1), Int(1), Tlv(0x81, badEntry))));
-    }
+            byte[] maxUintLength = [0x30, 0x84, 0xFF, 0xFF, 0xFF, 0xFF, 0x00];
+            Assert.Throws<FormatException>(() => EdirEvents.DecodeNotification(maxUintLength));
 
-    [Fact]
-    public void General_event_strips_nul_terminators_from_entry_dns()
-    {
-        var values = Tlv(0xA7, Str("ou=users,o=xiam\0"), Str("cn=jdoe,ou=users,o=xiam\0"), Int(9), [0x04, 0x06, 0, 0, 0, 0, 0, 0]);
-        var general = Concat([0x81, 0x04, 0x6B, 0x17, 0x21, 0x09], Tlv(0x85, Encoding.UTF8.GetBytes("cn=admin,o=xiam\0")), values);
+            // 8-byte integer far past DateTimeOffset.MaxValue
+            byte[] hugeSeconds = [0x02, 0x08, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+            byte[] badTimestamp = Tlv(0x30, hugeSeconds, Int(1), Int(1));
+            byte[] badEntry = Concat(Str("cn=admin,o=x"), Str("cn=a,o=x"), Str("User"), badTimestamp, Int(1), Int(0));
+            Assert.Throws<FormatException>(() => EdirEvents.DecodeNotification(Tlv(0x30, Int(1), Int(1), Tlv(0x81, badEntry))));
+        }
 
-        var e = EdirEvents.DecodeNotification(Tlv(0x30, Int((int)EdirEventType.ChangePassword), Int(0), Tlv(0x63, general)));
+        [Fact]
+        public void General_event_strips_nul_terminators_from_entry_dns()
+        {
+            byte[] values = Tlv(0xA7, Str("ou=users,o=xiam\0"), Str("cn=jdoe,ou=users,o=xiam\0"), Int(9), [0x04, 0x06, 0, 0, 0, 0, 0, 0]);
+            byte[] general = Concat([0x81, 0x04, 0x6B, 0x17, 0x21, 0x09], Tlv(0x85, Encoding.UTF8.GetBytes("cn=admin,o=xiam\0")), values);
 
-        Assert.Equal("cn=admin,o=xiam", e.Perpetrator);
-        Assert.Equal("cn=jdoe,ou=users,o=xiam", e.Entry);
-    }
+            EdirEvent e = EdirEvents.DecodeNotification(Tlv(0x30, Int((int)EdirEventType.ChangePassword), Int(0), Tlv(0x63, general)));
 
-    [Fact]
-    public void Monitor_response_lists_rejected_specifiers()
-    {
-        var response = Tlv(0x30, Int(1), Tlv(0x31, Tlv(0x30, Int(101), Tlv(0x0A, [1]))));
+            Assert.Equal("cn=admin,o=xiam", e.Perpetrator);
+            Assert.Equal("cn=jdoe,ou=users,o=xiam", e.Entry);
+        }
 
-        var rejected = EdirEvents.DecodeMonitorResponse(response);
+        [Fact]
+        public void Monitor_response_lists_rejected_specifiers()
+        {
+            byte[] response = Tlv(0x30, Int(1), Tlv(0x31, Tlv(0x30, Int(101), Tlv(0x0A, [1]))));
 
-        Assert.Equal([(101, 1)], rejected);
-    }
+            List<(int EventType, int ResultType)> rejected = EdirEvents.DecodeMonitorResponse(response);
 
-    /// <summary>A DeleteValue on loginTime captured from eDirectory 9 (xiam.local).</summary>
-    [Fact]
-    public void Real_eDirectory_9_notification_decodes()
-    {
-        var raw = Convert.FromHexString(
-            "3084000000C90201060201006284000000BD0421636E3D5849414D2D6E64732C6F753D736572766572732C6F3D7365727669636573" +
-            "042E636E3D61646D696E2C6F753D75736572732C6F753D61646D696E697374726174696F6E2C6F3D736572766963657304096C6F67" +
-            "696E54696D65041D312E332E362E312E342E312E313436362E3131352E3132312E312E3234040D696E65744F7267506572736F6E30" +
-            "840000000C02046B15D7B7020101020101040F32303236313230363231343633315A02010902010C0406000000000000");
+            Assert.Equal([(101, 1)], rejected);
+        }
 
-        var e = EdirEvents.DecodeNotification(raw);
+        /// <summary>A DeleteValue on loginTime captured from eDirectory 9 (xiam.local).</summary>
+        [Fact]
+        public void Real_eDirectory_9_notification_decodes()
+        {
+            byte[] raw = Convert.FromHexString(
+                "3084000000C90201060201006284000000BD0421636E3D5849414D2D6E64732C6F753D736572766572732C6F3D7365727669636573" +
+                "042E636E3D61646D696E2C6F753D75736572732C6F753D61646D696E697374726174696F6E2C6F3D736572766963657304096C6F67" +
+                "696E54696D65041D312E332E362E312E342E312E313436362E3131352E3132312E312E3234040D696E65744F7267506572736F6E30" +
+                "840000000C02046B15D7B7020101020101040F32303236313230363231343633315A02010902010C0406000000000000");
 
-        Assert.Equal("DeleteValue", e.TypeName);
-        Assert.Equal(EdirEventDataType.ValueEventData, e.DataType);
-        Assert.Equal("cn=XIAM-nds,ou=servers,o=services", e.Perpetrator);
-        Assert.Equal("cn=admin,ou=users,ou=administration,o=services", e.Entry);
-        Assert.Equal("loginTime", e.Attribute);
-        Assert.Equal("1.3.6.1.4.1.1466.115.121.1.24", e.Syntax);
-        Assert.Equal("inetOrgPerson", e.ClassId);
-        Assert.Equal("20261206214631Z", Encoding.UTF8.GetString(e.Value!));
-        Assert.Equal(9, e.Verb);
-        Assert.Equal(new DateTimeOffset(2026, 12, 6, 21, 46, 31, TimeSpan.Zero), e.Timestamp!.Time);
-    }
+            EdirEvent e = EdirEvents.DecodeNotification(raw);
 
-    [Fact]
-    public void Real_eDirectory_9_ChangePassword_general_event_decodes()
-    {
-        // Captured from xiam.local: admin set the password of a throwaway test user over LDAP.
-        byte[] raw = Convert.FromHexString(
-            "3084000000B30201650201006384000000A781046B1721098202026183013684020F70852E636E3D61646D696E2C6F753D7573" +
-            "6572732C6F753D61646D696E697374726174696F6E2C6F3D7365727669636573A78400000055041F6F753D656469726D6F6E" +
-            "2D746573742D39636633633534342C6F3D5869616D0432636E3D7077746573742D39636633633534342C6F753D656469726D" +
-            "6F6E2D746573742D39636633633534342C6F3D5869616D0201090406E191A9FEF5EA");
+            Assert.Equal("DeleteValue", e.TypeName);
+            Assert.Equal(EdirEventDataType.ValueEventData, e.DataType);
+            Assert.Equal("cn=XIAM-nds,ou=servers,o=services", e.Perpetrator);
+            Assert.Equal("cn=admin,ou=users,ou=administration,o=services", e.Entry);
+            Assert.Equal("loginTime", e.Attribute);
+            Assert.Equal("1.3.6.1.4.1.1466.115.121.1.24", e.Syntax);
+            Assert.Equal("inetOrgPerson", e.ClassId);
+            Assert.Equal("20261206214631Z", Encoding.UTF8.GetString(e.Value!));
+            Assert.Equal(9, e.Verb);
+            Assert.Equal(new DateTimeOffset(2026, 12, 6, 21, 46, 31, TimeSpan.Zero), e.Timestamp!.Time);
+        }
 
-        var e = EdirEvents.DecodeNotification(raw);
+        [Fact]
+        public void Real_eDirectory_9_ChangePassword_general_event_decodes()
+        {
+            // Captured from xiam.local: admin set the password of a throwaway test user over LDAP.
+            byte[] raw = Convert.FromHexString(
+                "3084000000B30201650201006384000000A781046B1721098202026183013684020F70852E636E3D61646D696E2C6F753D7573" +
+                "6572732C6F753D61646D696E697374726174696F6E2C6F3D7365727669636573A78400000055041F6F753D656469726D6F6E" +
+                "2D746573742D39636633633534342C6F3D5869616D0432636E3D7077746573742D39636633633534342C6F753D656469726D" +
+                "6F6E2D746573742D39636633633534342C6F3D5869616D0201090406E191A9FEF5EA");
 
-        Assert.Equal((int)EdirEventType.ChangePassword, e.EventType);
-        Assert.Equal(EdirEventDataType.GeneralEventData, e.DataType);
-        Assert.Equal("cn=admin,ou=users,ou=administration,o=services", e.Perpetrator);
-        Assert.Equal("cn=pwtest-9cf3c544,ou=edirmon-test-9cf3c544,o=Xiam", e.Entry); // not the container DN
-        Assert.Equal(0x6B172109, e.Timestamp!.Seconds);
-        Assert.Equal(54, e.Verb);
+            EdirEvent e = EdirEvents.DecodeNotification(raw);
+
+            Assert.Equal((int)EdirEventType.ChangePassword, e.EventType);
+            Assert.Equal(EdirEventDataType.GeneralEventData, e.DataType);
+            Assert.Equal("cn=admin,ou=users,ou=administration,o=services", e.Perpetrator);
+            Assert.Equal("cn=pwtest-9cf3c544,ou=edirmon-test-9cf3c544,o=Xiam", e.Entry); // not the container DN
+            Assert.Equal(0x6B172109, e.Timestamp!.Seconds);
+            Assert.Equal(54, e.Verb);
+        }
     }
 }

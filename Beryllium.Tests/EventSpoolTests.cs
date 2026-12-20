@@ -1,331 +1,357 @@
+using System.Collections.Concurrent;
+
 using Beryllium.API;
 using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
 
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace Beryllium.Tests;
-
-public sealed class EventSpoolTests : IDisposable
+namespace Beryllium.Tests
 {
-    private static readonly MonitoredSearch AllUsers = new() { Name = "users", BaseDn = "ou=users,o=x" };
-
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beryllium-spool-" + Guid.NewGuid().ToString("N"));
-
-    private readonly List<EventSpool> _open = [];
-
-    public void Dispose()
+    public sealed class EventSpoolTests : IDisposable
     {
-        foreach (var spool in _open)
+        private static readonly MonitoredSearch AllUsers = new() { Name = "users", BaseDn = "ou=users,o=x" };
+
+        private readonly string _dir = Path.Combine(Path.GetTempPath(), "beryllium-spool-" + Guid.NewGuid().ToString("N"));
+
+        private readonly List<EventSpool> _open = [];
+
+        public void Dispose()
         {
-            spool.Dispose();
-        }
-
-        if (Directory.Exists(_dir))
-        {
-            Directory.Delete(_dir, recursive: true);
-        }
-    }
-
-    /// <summary>Opens the spool; closed at the end of the test (or earlier with Dispose, to "restart").</summary>
-    private EventSpool Spool()
-    {
-        var spool = new EventSpool(_dir, NullLogger.Instance);
-        _open.Add(spool);
-        return spool;
-    }
-
-    private static EdirEvent ValueEvent(string value) =>
-        new((int)EdirEventType.AddValue, 1, EdirEventDataType.ValueEventData, Perpetrator: "cn=admin,o=x",
-            Entry: "cn=a,ou=users,o=x", ClassId: "inetOrgPerson", Timestamp: new EdirTimestamp(1_700_000_000, 1, 7),
-            Attribute: "mail", Syntax: "1.3.6.1.4.1.1466.115.121.1.26", Value: System.Text.Encoding.UTF8.GetBytes(value));
-
-    private static ClassifiedEvent Mail(string value) =>
-        new(DirectoryChangeType.Modify, "cn=a,ou=users,o=x", null, new AttributeChange("mail", AttributeChangeKind.Added, [value], []));
-
-    private static PendingEvent Pending(string value) =>
-        PendingEvent.From(ValueEvent(value), Mail(value), new DateTimeOffset(2026, 12, 8, 10, 0, 0, TimeSpan.Zero));
-
-    [Fact]
-    public void Events_read_back_in_order_with_their_data()
-    {
-        var saved = Pending("a@x");
-        using (var spool = Spool())
-        {
-            spool.Add(saved);
-            spool.Add(Pending("b@x"));
-        }
-
-        var loaded = Spool().Load();
-
-        Assert.Equal(["a@x", "b@x"], loaded.Select(e => e.Change.Attribute!.AddedValues.Single()));
-        var first = loaded[0];
-        Assert.True(first.Replayed);
-        var change = Mail("a@x"); // lists compare by reference: put the same change on both sides
-        Assert.Equal(saved with { Change = change, Sequence = first.Sequence, Replayed = true }, first with { Change = change }); // same DeliveryId too
-        Assert.NotEqual(Guid.Empty, first.DeliveryId);
-        Assert.NotEqual(first.DeliveryId, loaded[1].DeliveryId);
-        Assert.Equal(change with { Attribute = null }, first.Change with { Attribute = null });
-        Assert.Equal(change.Attribute!.Attribute, first.Change.Attribute!.Attribute);
-        Assert.Equal(change.Attribute.Kind, first.Change.Attribute.Kind);
-        Assert.Empty(first.Change.Attribute.RemovedValues);
-        Assert.Equal("AddValue", first.TypeName);
-    }
-
-    [Fact]
-    public void Removed_events_are_gone_and_numbering_continues_after_a_restart()
-    {
-        PendingEvent b;
-        using (var spool = Spool())
-        {
-            var a = spool.Add(Pending("a@x"));
-            b = spool.Add(Pending("b@x"));
-            spool.Remove(a);
-        }
-
-        var restarted = Spool();
-        var c = restarted.Add(Pending("c@x"));
-
-        Assert.True(c.Sequence > b.Sequence);
-        Assert.Equal(["b@x", "c@x"], restarted.Load().Select(e => e.Change.Attribute!.AddedValues.Single()));
-    }
-
-    [Fact]
-    public void Handled_events_leave_the_spool()
-    {
-        var spool = Spool();
-        var handler = new RecordingHandler();
-        using var session = new CancellationTokenSource();
-        using var worker = new FilterWorker(AllUsers, handler, NullLogger.Instance, session, spool: spool);
-        worker.Start();
-        worker.Post(ValueEvent("a@x"), Mail("a@x"));
-        worker.Post(ValueEvent("b@x"), Mail("b@x"));
-        worker.Complete();
-
-        Assert.True(worker.Completion.Within(TimeSpan.FromSeconds(10)));
-        Assert.Equal(2, handler.Changes.Count);
-        Assert.All(handler.Changes, c => Assert.False(c.Replayed));
-        Assert.Equal(0, spool.Count);
-    }
-
-    [Fact]
-    public void Events_not_handled_when_the_session_ends_are_replayed_by_the_next_worker_first()
-    {
-        var spool = Spool();
-        var blocking = new BlockingHandler();
-        using (var session = new CancellationTokenSource())
-        using (var worker = new FilterWorker(AllUsers, blocking, NullLogger.Instance, session, spool: spool))
-        {
-            worker.Start();
-            worker.Post(ValueEvent("a@x"), Mail("a@x")); // the handler is inside this one when the session ends
-            worker.Post(ValueEvent("b@x"), Mail("b@x")); // still queued
-            Assert.True(blocking.Entered.Wait(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
-            session.Cancel();
-            Assert.True(worker.Completion.Within(TimeSpan.FromSeconds(10)));
-        }
-        Assert.Equal(2, spool.Count);
-        var savedIds = spool.Load().Select(e => e.DeliveryId).ToList();
-
-        var handler = new RecordingHandler();
-        using var next = new CancellationTokenSource();
-        using var nextWorker = new FilterWorker(AllUsers, handler, NullLogger.Instance, next, spool: spool);
-        Assert.Equal(2, nextWorker.RestorePending());
-        nextWorker.Start();
-        nextWorker.Post(ValueEvent("c@x"), Mail("c@x"));
-        nextWorker.Complete();
-
-        Assert.True(nextWorker.Completion.Within(TimeSpan.FromSeconds(10)));
-        Assert.Equal(["a@x", "b@x", "c@x"], handler.Changes.Select(c => c.AttributeChanges.Single().AddedValues.Single()));
-        Assert.Equal([true, true, false], handler.Changes.Select(c => c.Replayed));
-        // A replayed change keeps the id it was queued with; every change has its own.
-        Assert.Equal(savedIds, handler.Changes.Take(2).Select(c => c.DeliveryId));
-        Assert.Equal(3, handler.Changes.Select(c => c.DeliveryId).Where(id => id != Guid.Empty).Distinct().Count());
-        Assert.Equal(new DateTimeOffset(1_700_000_000 * TimeSpan.TicksPerSecond + DateTimeOffset.UnixEpoch.Ticks, TimeSpan.Zero),
-            handler.Changes[0].EventTime);
-        Assert.Equal("cn=admin,o=x", handler.Changes[0].Perpetrator);
-        Assert.Equal(0, spool.Count);
-    }
-
-    [Fact]
-    public void Failures_are_counted_per_event_until_it_is_removed()
-    {
-        var spool = Spool();
-        var a = spool.Add(Pending("a@x"));
-        var b = spool.Add(Pending("b@x"));
-
-        Assert.Equal(1, spool.RecordFailure(a));
-        Assert.Equal(2, spool.RecordFailure(a));
-        Assert.Equal(1, spool.RecordFailure(b));
-        spool.Remove(a);
-        Assert.Equal(1, spool.RecordFailure(a));
-    }
-
-    [Fact]
-    public void A_second_process_cannot_open_the_same_folder()
-    {
-        Spool();
-        var ex = Assert.Throws<InvalidOperationException>(() => new EventSpool(_dir, NullLogger.Instance));
-        Assert.Contains("in use by another Beryllium process", ex.Message);
-    }
-
-    [Fact]
-    public void A_saved_event_is_committed_before_Add_returns()
-    {
-        var spool = Spool();
-        var e = spool.Add(Pending("a@x"));
-
-        // Another connection (as after a crash) sees it, although the store is still open and has not closed anything.
-        Assert.Equal(1, Rows("SELECT COUNT(*) FROM events WHERE seq = " + e.Sequence));
-    }
-
-    [Fact]
-    public void Removes_not_waited_for_are_committed_when_the_store_closes()
-    {
-        using (var spool = Spool())
-        {
-            var a = spool.Add(Pending("a@x"));
-            spool.Add(Pending("b@x"));
-            spool.Remove(a);
-        }
-        Assert.Equal(["b@x"], Spool().Load().Select(e => e.Change.Attribute!.AddedValues.Single()));
-    }
-
-    [Fact]
-    public void Concurrent_saves_are_batched_and_all_kept_in_order_per_thread()
-    {
-        var spool = Spool();
-        var saved = new System.Collections.Concurrent.ConcurrentDictionary<int, List<long>>();
-        Parallel.For(0, 8, t =>
-        {
-            var mine = saved.GetOrAdd(t, _ => []);
-            for (int i = 0; i < 200; i++)
+            foreach (EventSpool spool in this._open)
             {
-                mine.Add(spool.Add(Pending($"{t}-{i}@x")).Sequence);
+                spool.Dispose();
             }
-        });
 
-        Assert.Equal(1600, spool.Count);
-        Assert.All(saved.Values, seqs => Assert.Equal(seqs.Order(), seqs));
-        var loaded = spool.Load();
-        Assert.Equal(loaded.Select(e => e.Sequence).Order(), loaded.Select(e => e.Sequence));
-    }
-
-    [Fact]
-    public void Each_filter_sees_only_its_own_events()
-    {
-        using var store = new SpoolStore(_dir, NullLogger.Instance);
-        var users = store.For("users");
-        var groups = store.For("groups");
-        users.Add(Pending("u@x"));
-        groups.Add(Pending("g@x"));
-        groups.Add(Pending("g2@x"));
-
-        Assert.Equal(["u@x"], users.Load().Select(e => e.Change.Attribute!.AddedValues.Single()));
-        Assert.Equal(2, groups.Count);
-        Assert.Equal((1, 0), store.Counts()["users"]);
-        Assert.Equal((2, 0), store.Counts()["groups"]);
-    }
-
-    [Fact]
-    public void Unreadable_and_poisoned_events_move_to_poison_events()
-    {
-        PendingEvent b;
-        using (var spool = Spool())
-        {
-            var a = spool.Add(Pending("a@x"));
-            b = spool.Add(Pending("b@x"));
-            spool.Add(Pending("c@x"));
-            spool.Poison(a, "test reason");
+            if (Directory.Exists(this._dir))
+            {
+                Directory.Delete(this._dir, recursive: true);
+            }
         }
-        Execute($"UPDATE events SET body = 'not json' WHERE seq = {b.Sequence}");
 
-        var reopened = Spool();
-        Assert.Equal(["c@x"], reopened.Load().Select(e => e.Change.Attribute!.AddedValues.Single()));
-        Assert.Equal(1, reopened.Count);
-        reopened.Dispose();
-        Assert.Equal(2, Rows("SELECT COUNT(*) FROM poison_events"));
-        Assert.Equal(1, Rows("SELECT COUNT(*) FROM poison_events WHERE reason = 'test reason' AND body LIKE '%a@x%'"));
-        Assert.Equal((1, 2), SpoolStore.CountsOf(_dir)![""]); // c@x still pending
-    }
-
-    [Fact]
-    public void Counts_can_be_read_while_the_service_has_the_store_open()
-    {
-        var spool = Spool();
-        spool.Add(Pending("a@x"));
-        Assert.Equal((1, 0), SpoolStore.CountsOf(_dir)![""]);
-        Assert.Null(SpoolStore.CountsOf(Path.Combine(_dir, "none")));
-    }
-
-    [Fact]
-    public void A_damaged_database_is_reported_and_releases_the_folder()
-    {
-        Directory.CreateDirectory(_dir);
-        File.WriteAllText(Path.Combine(_dir, SpoolStore.DatabaseName), new string('x', 4096));
-
-        var ex = Assert.Throws<InvalidOperationException>(() => new EventSpool(_dir, NullLogger.Instance));
-        Assert.Contains("cannot be opened", ex.Message);
-        File.Delete(Path.Combine(_dir, SpoolStore.DatabaseName)); // moved aside: the folder is usable again
-        Spool().Add(Pending("a@x"));
-    }
-
-    [Fact]
-    public void A_closed_store_refuses_saves_with_an_IO_error()
-    {
-        var spool = Spool();
-        spool.Dispose();
-        Assert.Throws<IOException>(() => spool.Add(Pending("a@x")));
-        spool.Remove(Pending("a@x") with { Sequence = 1 }); // ignored
-    }
-
-    private long Rows(string sql)
-    {
-        using var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(_dir, SpoolStore.DatabaseName)};Pooling=False");
-        db.Open();
-        using var cmd = db.CreateCommand();
-        cmd.CommandText = sql;
-        return (long)cmd.ExecuteScalar()!;
-    }
-
-    private void Execute(string sql)
-    {
-        using var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(_dir, SpoolStore.DatabaseName)};Pooling=False");
-        db.Open();
-        using var cmd = db.CreateCommand();
-        cmd.CommandText = sql;
-        cmd.ExecuteNonQuery();
-    }
-
-    [Fact]
-    public void A_relative_folder_is_taken_from_the_program_folder()
-    {
-        var options = new BerylliumOptions { PendingEventsDirectory = "pending" };
-        Assert.Equal(Path.Combine(AppContext.BaseDirectory, "pending"), options.EffectivePendingEventsDirectory);
-        Assert.True(new BerylliumOptions().PersistPendingEvents);
-        Assert.EndsWith(Path.Combine("Beryllium", "PendingEvents"), new BerylliumOptions().EffectivePendingEventsDirectory);
-    }
-
-    private sealed class RecordingHandler : IFilterHandler
-    {
-        public List<DirectoryChangeEvent> Changes { get; } = [];
-
-        public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct)
+        /// <summary>Opens the spool; closed at the end of the test (or earlier with Dispose, to "restart").</summary>
+        private EventSpool Spool()
         {
-            Changes.Add(change);
-            return Task.CompletedTask;
+            EventSpool spool = new(this._dir, NullLogger.Instance);
+            this._open.Add(spool);
+            return spool;
         }
-    }
 
-    private sealed class BlockingHandler : IFilterHandler
-    {
-        public ManualResetEventSlim Entered { get; } = new();
+        private static EdirEvent ValueEvent(string value) =>
+            new((int)EdirEventType.AddValue, 1, EdirEventDataType.ValueEventData, Perpetrator: "cn=admin,o=x",
+                Entry: "cn=a,ou=users,o=x", ClassId: "inetOrgPerson", Timestamp: new EdirTimestamp(1_700_000_000, 1, 7),
+                Attribute: "mail", Syntax: "1.3.6.1.4.1.1466.115.121.1.26", Value: System.Text.Encoding.UTF8.GetBytes(value));
 
-        public async Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct)
+        private static ClassifiedEvent Mail(string value) =>
+            new(DirectoryChangeType.Modify, "cn=a,ou=users,o=x", null, new AttributeChange("mail", AttributeChangeKind.Added, [value], []));
+
+        private static PendingEvent Pending(string value) =>
+            PendingEvent.From(ValueEvent(value), Mail(value), new DateTimeOffset(2026, 12, 8, 10, 0, 0, TimeSpan.Zero));
+
+        [Fact]
+        public void Events_read_back_in_order_with_their_data()
         {
-            Entered.Set();
-            await Task.Delay(Timeout.Infinite, ct);
+            PendingEvent saved = Pending("a@x");
+            using (EventSpool spool = Spool())
+            {
+                spool.Add(saved);
+                spool.Add(Pending("b@x"));
+            }
+
+            List<PendingEvent> loaded = Spool().Load();
+
+            Assert.Equal(["a@x", "b@x"], loaded.Select(e => e.Change.Attribute!.AddedValues.Single()));
+            PendingEvent first = loaded[0];
+            Assert.True(first.Replayed);
+            ClassifiedEvent change = Mail("a@x"); // lists compare by reference: put the same change on both sides
+            Assert.Equal(saved with { Change = change, Sequence = first.Sequence, Replayed = true }, first with { Change = change }); // same DeliveryId too
+            Assert.NotEqual(Guid.Empty, first.DeliveryId);
+            Assert.NotEqual(first.DeliveryId, loaded[1].DeliveryId);
+            Assert.Equal(change with { Attribute = null }, first.Change with { Attribute = null });
+            Assert.Equal(change.Attribute!.Attribute, first.Change.Attribute!.Attribute);
+            Assert.Equal(change.Attribute.Kind, first.Change.Attribute.Kind);
+            Assert.Empty(first.Change.Attribute.RemovedValues);
+            Assert.Equal("AddValue", first.TypeName);
+        }
+
+        [Fact]
+        public void Removed_events_are_gone_and_numbering_continues_after_a_restart()
+        {
+            PendingEvent b;
+            using (EventSpool spool = Spool())
+            {
+                PendingEvent a = spool.Add(Pending("a@x"));
+                b = spool.Add(Pending("b@x"));
+                spool.Remove(a);
+            }
+
+            EventSpool restarted = Spool();
+            PendingEvent c = restarted.Add(Pending("c@x"));
+
+            Assert.True(c.Sequence > b.Sequence);
+            Assert.Equal(["b@x", "c@x"], restarted.Load().Select(e => e.Change.Attribute!.AddedValues.Single()));
+        }
+
+        [Fact]
+        public void Handled_events_leave_the_spool()
+        {
+            EventSpool spool = Spool();
+            RecordingHandler handler = new();
+            using CancellationTokenSource session = new();
+            using FilterWorker worker = new(AllUsers, handler, NullLogger.Instance, session, spool: spool);
+            worker.Start();
+            worker.Post(ValueEvent("a@x"), Mail("a@x"));
+            worker.Post(ValueEvent("b@x"), Mail("b@x"));
+            worker.Complete();
+
+            Assert.True(worker.Completion.Within(TimeSpan.FromSeconds(10)));
+            Assert.Equal(2, handler.Changes.Count);
+            Assert.All(handler.Changes, c => Assert.False(c.Replayed));
+            Assert.Equal(0, spool.Count);
+        }
+
+        [Fact]
+        public void Events_not_handled_when_the_session_ends_are_replayed_by_the_next_worker_first()
+        {
+            EventSpool spool = Spool();
+            BlockingHandler blocking = new();
+            using (CancellationTokenSource session = new())
+            using (FilterWorker worker = new(AllUsers, blocking, NullLogger.Instance, session, spool: spool))
+            {
+                worker.Start();
+                worker.Post(ValueEvent("a@x"), Mail("a@x")); // the handler is inside this one when the session ends
+                worker.Post(ValueEvent("b@x"), Mail("b@x")); // still queued
+                Assert.True(blocking.Entered.Wait(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+                session.Cancel();
+                Assert.True(worker.Completion.Within(TimeSpan.FromSeconds(10)));
+            }
+            Assert.Equal(2, spool.Count);
+            List<Guid> savedIds = [.. spool.Load().Select(e => e.DeliveryId)];
+
+            RecordingHandler handler = new();
+            using CancellationTokenSource next = new();
+            using FilterWorker nextWorker = new(AllUsers, handler, NullLogger.Instance, next, spool: spool);
+            Assert.Equal(2, nextWorker.RestorePending());
+            nextWorker.Start();
+            nextWorker.Post(ValueEvent("c@x"), Mail("c@x"));
+            nextWorker.Complete();
+
+            Assert.True(nextWorker.Completion.Within(TimeSpan.FromSeconds(10)));
+            Assert.Equal(["a@x", "b@x", "c@x"], handler.Changes.Select(c => c.AttributeChanges.Single().AddedValues.Single()));
+            Assert.Equal([true, true, false], handler.Changes.Select(c => c.Replayed));
+            // A replayed change keeps the id it was queued with; every change has its own.
+            Assert.Equal(savedIds, handler.Changes.Take(2).Select(c => c.DeliveryId));
+            Assert.Equal(3, handler.Changes.Select(c => c.DeliveryId).Where(id => id != Guid.Empty).Distinct().Count());
+            Assert.Equal(new DateTimeOffset(1_700_000_000 * TimeSpan.TicksPerSecond + DateTimeOffset.UnixEpoch.Ticks, TimeSpan.Zero),
+                handler.Changes[0].EventTime);
+            Assert.Equal("cn=admin,o=x", handler.Changes[0].Perpetrator);
+            Assert.Equal(0, spool.Count);
+        }
+
+        [Fact]
+        public void Failures_are_counted_per_event_until_it_is_removed()
+        {
+            EventSpool spool = Spool();
+            PendingEvent a = spool.Add(Pending("a@x"));
+            PendingEvent b = spool.Add(Pending("b@x"));
+
+            Assert.Equal(1, spool.RecordFailure(a));
+            Assert.Equal(2, spool.RecordFailure(a));
+            Assert.Equal(1, spool.RecordFailure(b));
+            spool.Remove(a);
+            Assert.Equal(1, spool.RecordFailure(a));
+        }
+
+        [Fact]
+        public void A_second_process_cannot_open_the_same_folder()
+        {
+            Spool();
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => new EventSpool(this._dir, NullLogger.Instance));
+            Assert.Contains("in use by another Beryllium process", ex.Message);
+        }
+
+        [Fact]
+        public void A_saved_event_is_committed_before_Add_returns()
+        {
+            EventSpool spool = Spool();
+            PendingEvent e = spool.Add(Pending("a@x"));
+
+            // Another connection (as after a crash) sees it, although the store is still open and has not closed anything.
+            Assert.Equal(1, Rows("SELECT COUNT(*) FROM events WHERE seq = " + e.Sequence));
+        }
+
+        [Fact]
+        public void Removes_not_waited_for_are_committed_when_the_store_closes()
+        {
+            using (EventSpool spool = Spool())
+            {
+                PendingEvent a = spool.Add(Pending("a@x"));
+                spool.Add(Pending("b@x"));
+                spool.Remove(a);
+            }
+            Assert.Equal(["b@x"], Spool().Load().Select(e => e.Change.Attribute!.AddedValues.Single()));
+        }
+
+        [Fact]
+        public void Concurrent_saves_are_batched_and_all_kept_in_order_per_thread()
+        {
+            EventSpool spool = Spool();
+            ConcurrentDictionary<int, List<long>> saved = new();
+            Parallel.For(0, 8, t =>
+            {
+                List<long> mine = saved.GetOrAdd(t, _ => []);
+                for (int i = 0; i < 200; i++)
+                {
+                    mine.Add(spool.Add(Pending($"{t}-{i}@x")).Sequence);
+                }
+            });
+
+            Assert.Equal(1600, spool.Count);
+            Assert.All(saved.Values, seqs => Assert.Equal(seqs.Order(), seqs));
+            List<PendingEvent> loaded = spool.Load();
+            Assert.Equal(loaded.Select(e => e.Sequence).Order(), loaded.Select(e => e.Sequence));
+        }
+
+        [Fact]
+        public void Each_filter_sees_only_its_own_events()
+        {
+            using SpoolStore store = new(this._dir, NullLogger.Instance);
+            EventSpool users = store.For("users");
+            EventSpool groups = store.For("groups");
+            users.Add(Pending("u@x"));
+            groups.Add(Pending("g@x"));
+            groups.Add(Pending("g2@x"));
+
+            Assert.Equal(["u@x"], users.Load().Select(e => e.Change.Attribute!.AddedValues.Single()));
+            Assert.Equal(2, groups.Count);
+            Assert.Equal((1, 0), store.Counts()["users"]);
+            Assert.Equal((2, 0), store.Counts()["groups"]);
+        }
+
+        [Fact]
+        public void Unreadable_and_poisoned_events_move_to_poison_events()
+        {
+            PendingEvent b;
+            using (EventSpool spool = Spool())
+            {
+                PendingEvent a = spool.Add(Pending("a@x"));
+                b = spool.Add(Pending("b@x"));
+                spool.Add(Pending("c@x"));
+                spool.Poison(a, "test reason");
+            }
+            Execute($"UPDATE events SET body = 'not json' WHERE seq = {b.Sequence}");
+
+            EventSpool reopened = Spool();
+            Assert.Equal(["c@x"], reopened.Load().Select(e => e.Change.Attribute!.AddedValues.Single()));
+            Assert.Equal(1, reopened.Count);
+            reopened.Dispose();
+            Assert.Equal(2, Rows("SELECT COUNT(*) FROM poison_events"));
+            Assert.Equal(1, Rows("SELECT COUNT(*) FROM poison_events WHERE reason = 'test reason' AND body LIKE '%a@x%'"));
+            Assert.Equal((1, 2), SpoolStore.CountsOf(this._dir)![""]); // c@x still pending
+        }
+
+        [Fact]
+        public void Reading_the_counts_leaves_the_database_files_as_they_are()
+        {
+            // The files of a service that stopped without closing the store: its last events are only in the WAL file.
+            EventSpool spool = Spool();
+            spool.Add(Pending("a@x"));
+            string copy = Path.Combine(this._dir, "copy");
+            Directory.CreateDirectory(copy);
+            foreach (string file in Directory.GetFiles(this._dir, "pending.db*"))
+            {
+                File.Copy(file, Path.Combine(copy, Path.GetFileName(file)));
+            }
+            string wal = Path.Combine(copy, "pending.db-wal");
+            long walLength = new FileInfo(wal).Length;
+            Assert.True(walLength > 0);
+
+            Assert.Equal((1, 0), SpoolStore.CountsOf(copy)![""]);
+
+            // A read-write reader would fold the WAL into pending.db as it closed (the last connection checkpoints).
+            Assert.Equal(walLength, new FileInfo(wal).Length);
+        }
+
+        [Fact]
+        public void Counts_can_be_read_while_the_service_has_the_store_open()
+        {
+            EventSpool spool = Spool();
+            spool.Add(Pending("a@x"));
+            Assert.Equal((1, 0), SpoolStore.CountsOf(this._dir)![""]);
+            Assert.Null(SpoolStore.CountsOf(Path.Combine(this._dir, "none")));
+        }
+
+        [Fact]
+        public void A_damaged_database_is_reported_and_releases_the_folder()
+        {
+            Directory.CreateDirectory(this._dir);
+            File.WriteAllText(Path.Combine(this._dir, SpoolStore.DatabaseName), new string('x', 4096));
+
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => new EventSpool(this._dir, NullLogger.Instance));
+            Assert.Contains("cannot be opened", ex.Message);
+            File.Delete(Path.Combine(this._dir, SpoolStore.DatabaseName)); // moved aside: the folder is usable again
+            Spool().Add(Pending("a@x"));
+        }
+
+        [Fact]
+        public void A_closed_store_refuses_saves_with_an_IO_error()
+        {
+            EventSpool spool = Spool();
+            spool.Dispose();
+            Assert.Throws<IOException>(() => spool.Add(Pending("a@x")));
+            spool.Remove(Pending("a@x") with { Sequence = 1 }); // ignored
+        }
+
+        private long Rows(string sql)
+        {
+            using SqliteConnection db = new($"Data Source={Path.Combine(this._dir, SpoolStore.DatabaseName)};Pooling=False");
+            db.Open();
+            using SqliteCommand cmd = db.CreateCommand();
+            cmd.CommandText = sql;
+            return (long)cmd.ExecuteScalar()!;
+        }
+
+        private void Execute(string sql)
+        {
+            using SqliteConnection db = new($"Data Source={Path.Combine(this._dir, SpoolStore.DatabaseName)};Pooling=False");
+            db.Open();
+            using SqliteCommand cmd = db.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.ExecuteNonQuery();
+        }
+
+        [Fact]
+        public void A_relative_folder_is_taken_from_the_program_folder()
+        {
+            BerylliumOptions options = new() { PendingEventsDirectory = "pending" };
+            Assert.Equal(Path.Combine(AppContext.BaseDirectory, "pending"), options.EffectivePendingEventsDirectory);
+            Assert.True(new BerylliumOptions().PersistPendingEvents);
+            Assert.EndsWith(Path.Combine("Beryllium", "PendingEvents"), new BerylliumOptions().EffectivePendingEventsDirectory);
+        }
+
+        private sealed class RecordingHandler : IFilterHandler
+        {
+            public List<DirectoryChangeEvent> Changes { get; } = [];
+
+            public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct)
+            {
+                this.Changes.Add(change);
+                return Task.CompletedTask;
+            }
+        }
+
+        private sealed class BlockingHandler : IFilterHandler
+        {
+            public ManualResetEventSlim Entered { get; } = new();
+
+            public async Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct)
+            {
+                this.Entered.Set();
+                await Task.Delay(Timeout.Infinite, ct);
+            }
         }
     }
 }

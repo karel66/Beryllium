@@ -193,24 +193,51 @@ namespace Beryllium.Handlers
         }
 
         /// <summary>
-        /// Whether every modification of <paramref name="modify"/> holds on the entry now: values added are there, values
-        /// deleted are not (a whole attribute deleted has no values), and a replaced attribute has exactly the new values.
-        /// A modify is all or nothing, so one conflicting modification ("value exists", "no such attribute") does not show
-        /// that the first try was applied: it may never have arrived, and then none of it was. Values are compared by the
-        /// server (LDAP compare), with the attribute's matching rule. Modifications of one attribute that undo each other
-        /// cannot all hold, and the record's error stands.
+        /// Whether the entry is now as <paramref name="modify"/> leaves it. A modify is all or nothing, so one conflicting
+        /// modification ("value exists", "no such attribute") does not show that the first try was applied: it may never
+        /// have arrived, and then none of it was. An attribute's modifications are followed in order, as the server
+        /// applies them, because later ones build on earlier ones (a replace, then an add): after a replace or a whole
+        /// delete, the attribute must have exactly the values that leaves; before one, the values last added must be there
+        /// and the values last deleted must not. Values are compared by the server (LDAP compare), with the attribute's
+        /// matching rule; following the modifications compares them byte for byte.
         /// </summary>
         private static async Task<bool> HoldsAsync(IPooledLdapConnection connection, ModifyEntry modify, CancellationToken ct)
         {
-            foreach (AttributeModification m in modify.Modifications)
+            foreach (IGrouping<string, AttributeModification> attribute in modify.Modifications.GroupBy(m => m.Attribute, StringComparer.OrdinalIgnoreCase))
             {
-                bool holds = m.Kind switch
+                List<byte[]>? exact = null; // every value, once a replace or a whole delete says what they are
+                List<byte[]> present = [], absent = [];
+                foreach (AttributeModification m in attribute)
                 {
-                    ModificationKind.Add => await HasAllAsync(connection, modify.Dn, m, ct),
-                    ModificationKind.Delete when m.Values.Count == 0 => await connection.CountValuesAsync(modify.Dn, m.Attribute, ct) == 0,
-                    ModificationKind.Delete => !await HasAnyAsync(connection, modify.Dn, m, ct),
-                    _ => await connection.CountValuesAsync(modify.Dn, m.Attribute, ct) == m.Values.Count && await HasAllAsync(connection, modify.Dn, m, ct),
-                };
+                    switch (m.Kind)
+                    {
+                        case ModificationKind.Replace:
+                            exact = [.. m.Values];
+                            break;
+                        case ModificationKind.Delete when m.Values.Count == 0:
+                            exact = [];
+                            break;
+                        case ModificationKind.Add when exact is not null:
+                            exact.AddRange(m.Values.Where(v => !Contains(exact, v)));
+                            break;
+                        case ModificationKind.Delete when exact is not null:
+                            exact.RemoveAll(v => Contains(m.Values, v));
+                            break;
+                        case ModificationKind.Add:
+                            present.AddRange(m.Values);
+                            absent.RemoveAll(v => Contains(m.Values, v));
+                            break;
+                        default:
+                            absent.AddRange(m.Values);
+                            present.RemoveAll(v => Contains(m.Values, v));
+                            break;
+                    }
+                }
+                bool holds = exact is not null
+                    ? await connection.CountValuesAsync(modify.Dn, attribute.Key, ct) == exact.Count
+                        && await HasAllAsync(connection, modify.Dn, attribute.Key, exact, ct)
+                    : await HasAllAsync(connection, modify.Dn, attribute.Key, present, ct)
+                        && !await HasAnyAsync(connection, modify.Dn, attribute.Key, absent, ct);
                 if (!holds)
                 {
                     return false;
@@ -219,11 +246,13 @@ namespace Beryllium.Handlers
             return true;
         }
 
-        private static async Task<bool> HasAllAsync(IPooledLdapConnection connection, string dn, AttributeModification m, CancellationToken ct)
+        private static bool Contains(IEnumerable<byte[]> values, byte[] value) => values.Any(v => v.AsSpan().SequenceEqual(value));
+
+        private static async Task<bool> HasAllAsync(IPooledLdapConnection connection, string dn, string attribute, IEnumerable<byte[]> values, CancellationToken ct)
         {
-            foreach (byte[] value in m.Values)
+            foreach (byte[] value in values)
             {
-                if (!await connection.HasValueAsync(dn, m.Attribute, value, ct))
+                if (!await connection.HasValueAsync(dn, attribute, value, ct))
                 {
                     return false;
                 }
@@ -231,11 +260,11 @@ namespace Beryllium.Handlers
             return true;
         }
 
-        private static async Task<bool> HasAnyAsync(IPooledLdapConnection connection, string dn, AttributeModification m, CancellationToken ct)
+        private static async Task<bool> HasAnyAsync(IPooledLdapConnection connection, string dn, string attribute, IEnumerable<byte[]> values, CancellationToken ct)
         {
-            foreach (byte[] value in m.Values)
+            foreach (byte[] value in values)
             {
-                if (await connection.HasValueAsync(dn, m.Attribute, value, ct))
+                if (await connection.HasValueAsync(dn, attribute, value, ct))
                 {
                     return true;
                 }

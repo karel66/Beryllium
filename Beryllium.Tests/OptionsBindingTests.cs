@@ -1,62 +1,137 @@
+using System.Globalization;
+
 using Beryllium.Ldap;
 using Beryllium.Options;
 
 using Microsoft.Extensions.Configuration;
 
-namespace Beryllium.Tests;
-
-public class OptionsBindingTests
+namespace Beryllium.Tests
 {
-    private static BerylliumOptions Bind(Dictionary<string, string?> values)
+    public sealed class OptionsBindingTests
     {
-        var options = new BerylliumOptions();
-        new ConfigurationBuilder().AddInMemoryCollection(values).Build()
-            .GetSection(BerylliumOptions.SectionName).Bind(options);
-        return options;
-    }
-
-    [Fact]
-    public void Unconfigured_lists_fall_back_to_defaults()
-    {
-        var options = Bind([]);
-
-        Assert.Equal(BerylliumOptions.DefaultEventTypes, options.EffectiveEventTypes);
-        Assert.Equal(BerylliumOptions.DefaultPasswordAttributes, options.EffectivePasswordAttributes);
-    }
-
-    [Fact]
-    public void Configured_event_types_replace_the_defaults_and_accept_names_or_numbers()
-    {
-        var options = Bind(new()
+        private static BerylliumOptions Bind(Dictionary<string, string?> values)
         {
-            ["Beryllium:EventTypes:0"] = "AddValue",
-            ["Beryllium:EventTypes:1"] = "214",
-        });
+            BerylliumOptions options = new();
+            new ConfigurationBuilder().AddInMemoryCollection(values).Build()
+                .GetSection(BerylliumOptions.SectionName).Bind(options);
+            return options;
+        }
 
-        Assert.Equal([EdirEventType.AddValue, (EdirEventType)214], options.EffectiveEventTypes);
-    }
-
-    [Fact]
-    public void Filters_bind_scope_and_change_type_flags()
-    {
-        var options = Bind(new()
+        [Fact]
+        public void Unconfigured_lists_fall_back_to_defaults()
         {
-            ["Beryllium:Filters:0:Name"] = "users",
-            ["Beryllium:Filters:0:BaseDn"] = "ou=users,o=xiam",
-            ["Beryllium:Filters:0:Scope"] = "OneLevel",
-            ["Beryllium:Filters:0:ChangeTypes"] = "Add, Modify, PasswordChange",
-        });
+            BerylliumOptions options = Bind([]);
 
-        var filter = Assert.Single(options.Filters);
-        Assert.Equal(SearchScope.OneLevel, filter.Scope);
-        Assert.Equal(ChangeTypes.Add | ChangeTypes.Modify | ChangeTypes.PasswordChange, filter.ChangeTypes);
-        Assert.Equal("(objectClass=*)", filter.Filter);
+            Assert.Equal(BerylliumOptions.DefaultEventTypes, options.EffectiveEventTypes);
+            Assert.Equal(BerylliumOptions.DefaultPasswordAttributes, options.EffectivePasswordAttributes);
+        }
+
+        [Fact]
+        public void Configured_event_types_replace_the_defaults_and_accept_names_or_numbers()
+        {
+            BerylliumOptions options = Bind(new()
+            {
+                ["Beryllium:EventTypes:0"] = "AddValue",
+                ["Beryllium:EventTypes:1"] = "214",
+            });
+
+            Assert.Equal([EdirEventType.AddValue, (EdirEventType)214], options.EffectiveEventTypes);
+        }
+
+        [Fact]
+        public void Filters_bind_scope_and_change_type_flags()
+        {
+            BerylliumOptions options = Bind(new()
+            {
+                ["Beryllium:Filters:0:Name"] = "users",
+                ["Beryllium:Filters:0:BaseDn"] = "ou=users,o=xiam",
+                ["Beryllium:Filters:0:Scope"] = "OneLevel",
+                ["Beryllium:Filters:0:ChangeTypes"] = "Add, Modify, PasswordChange",
+            });
+
+            MonitoredSearch filter = Assert.Single(options.Filters);
+            Assert.Equal(SearchScope.OneLevel, filter.Scope);
+            Assert.Equal(ChangeTypes.Add | ChangeTypes.Modify | ChangeTypes.PasswordChange, filter.ChangeTypes);
+            Assert.Equal("(objectClass=*)", filter.Filter);
+        }
+
+        [Theory]
+        [InlineData(SearchScope.Base, 0)]
+        [InlineData(SearchScope.OneLevel, 1)]
+        [InlineData(SearchScope.Subtree, 2)]
+        public void Scope_maps_to_ldap_constants(SearchScope scope, int expected) =>
+            Assert.Equal(expected, scope.ToLdapScope());
+
+        private static Dictionary<string, string?> Minimal(params (string Key, string Value)[] more)
+        {
+            Dictionary<string, string?> values = new()
+            {
+                ["Beryllium:Host"] = "ldap.example.org",
+                ["Beryllium:Filters:0:Name"] = "users",
+                ["Beryllium:Filters:0:BaseDn"] = "ou=users,o=org",
+                ["Beryllium:Filters:0:Assembly"] = TestPlugin.Name,
+            };
+            foreach ((string key, string value) in more)
+            {
+                values[key] = value;
+            }
+            return values;
+        }
+
+        [Fact]
+        public void The_shipped_connection_settings_are_valid()
+        {
+            Assert.True(new SettingsValidator().Validate(null, Bind(Minimal())).Succeeded);
+        }
+
+        [Theory]
+        [InlineData("Port", 0, "Beryllium:Port: 0 is not between 1 and 65535.")]
+        [InlineData("Port", 65536, "Beryllium:Port: 65536 is not between 1 and 65535.")]
+        [InlineData("ConnectTimeoutSeconds", 0, "Beryllium:ConnectTimeoutSeconds: 0 is not between 1 and 3600.")]
+        [InlineData("KeepAliveSeconds", -1, "Beryllium:KeepAliveSeconds: -1 is not between 0 and 86400.")]
+        [InlineData("ReconnectDelaySeconds", 0, "Beryllium:ReconnectDelaySeconds: 0 is not between 1 and 86400.")]
+        [InlineData("MaxReconnectDelaySeconds", 4, "Beryllium:MaxReconnectDelaySeconds: 4 is not between ReconnectDelaySeconds (5) and 86400.")]
+        public void Connection_settings_out_of_range_are_refused_at_startup(string setting, int value, string expected)
+        {
+            BerylliumOptions options = Bind(Minimal(($"Beryllium:{setting}", value.ToString(CultureInfo.InvariantCulture))));
+
+            Assert.Equal(expected, Assert.Single(new SettingsValidator().Validate(null, options).Failures!));
+        }
+
+        [Fact]
+        public void A_base_dn_that_is_not_a_dn_is_refused_at_startup()
+        {
+            BerylliumOptions options = Bind(Minimal(("Beryllium:Filters:0:BaseDn", "users")));
+
+            Assert.Equal("Beryllium:Filters:0:BaseDn (filter \"users\"): \"users\" is not an LDAP DN (ou=unit,o=org).",
+                Assert.Single(new SettingsValidator().Validate(null, options).Failures!));
+        }
+
+        [Theory]
+        [InlineData("WriterAccount", "Dn")]
+        [InlineData("WriterAccount", "Pasword")]
+        [InlineData("Credentials", "UserDn")]
+        public void A_misspelt_account_setting_is_refused_at_startup(string account, string key)
+        {
+            Dictionary<string, string?> values = Minimal(($"Beryllium:{account}:{key}", "cn=a1,o=sys"));
+            IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+
+            string failure = Assert.Single(new SettingsValidator(configuration: configuration).Validate(null, Bind(values)).Failures!);
+
+            Assert.Equal($"Beryllium:{account}:{key} is not a setting; an account has only User and Password.", failure);
+        }
+
+        [Theory]
+        [InlineData("WriterAccount")]
+        [InlineData("Credentials")]
+        public void An_account_given_as_a_value_is_refused_at_startup(string account)
+        {
+            Dictionary<string, string?> values = Minimal(($"Beryllium:{account}", "cn=a1,o=sys"));
+            IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+
+            string failure = Assert.Single(new SettingsValidator(configuration: configuration).Validate(null, Bind(values)).Failures!);
+
+            Assert.Equal($"Beryllium:{account} is a value; an account is a section with User and Password.", failure);
+        }
     }
-
-    [Theory]
-    [InlineData(SearchScope.Base, 0)]
-    [InlineData(SearchScope.OneLevel, 1)]
-    [InlineData(SearchScope.Subtree, 2)]
-    public void Scope_maps_to_ldap_constants(SearchScope scope, int expected) =>
-        Assert.Equal(expected, scope.ToLdapScope());
 }

@@ -4,7 +4,7 @@ using Beryllium.API;
 
 namespace Beryllium.Tests
 {
-    public class HandlerResponseTests
+    public sealed class HandlerResponseTests
     {
         private static readonly Func<object>[] Refused =
         [
@@ -83,11 +83,18 @@ namespace Beryllium.Tests
         [InlineData("cn=jane+uid=")]
         [InlineData("-cn=jane")]
         [InlineData("c n=jane")]
+        [InlineData("cn= ")]
+        [InlineData("cn=  ")]
+        [InlineData("cn= +uid=7")]
+        [InlineData("cn=jane\r\nchangetype: delete")]
+        [InlineData("cn=jane\n")]
+        [InlineData("cn=ja\0ne")]
         public void A_new_rdn_that_is_not_one_rdn_is_refused(string rdn) =>
             Assert.Throws<ArgumentException>(() => new RenameEntry("cn=x,o=org", rdn));
 
         [Theory]
         [InlineData(@"cn=Doe\, Jane")]
+        [InlineData(@"cn=\ ")]
         [InlineData("cn=jane+uid=7")]
         [InlineData("2.5.4.3=jane")]
         [InlineData(@"cn=jane\\")]

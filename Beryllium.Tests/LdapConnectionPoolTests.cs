@@ -11,7 +11,7 @@ using Novell.Directory.Ldap;
 
 namespace Beryllium.Tests
 {
-    public class LdapConnectionPoolTests
+    public sealed class LdapConnectionPoolTests
     {
         private const string A1 = "cn=a1,ou=accounts,o=sys";
 
@@ -59,7 +59,7 @@ namespace Beryllium.Tests
             await run.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
             Assert.Equal(2, this._directory.Connects);
-            Assert.True(this._directory.Opened[0].Disposed); // the request is abandoned with its connection
+            Assert.True(this._directory.Opened[0].WaitClosed()); // the request is abandoned with its connection
             Assert.Equal(["delete cn=x,o=org"], this._directory.Applied);
             Assert.Equal(1, capture.Sum("beryllium.ldap.pool.reconnects", ("reason", "connection-error")));
         }
@@ -81,7 +81,7 @@ namespace Beryllium.Tests
             LdapException ex = await Assert.ThrowsAsync<LdapException>(() => run.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
             Assert.Equal(LdapException.LdapTimeout, ex.ResultCode);
             Assert.True(LdapConnectionPool.IsConnectionError(ex));
-            Assert.All(this._directory.Opened, static c => Assert.True(c.Disposed));
+            Assert.All(this._directory.Opened, static c => Assert.True(c.WaitClosed()));
             Assert.Equal((A1, 0, 0), Assert.Single(pool.Snapshot()));
         }
 
@@ -256,6 +256,85 @@ namespace Beryllium.Tests
             await Task.Delay(50, TestContext.Current.CancellationToken);
         }
 
+        /// <summary>
+        /// Like Novell's: the request methods wait for the answer synchronously before they return a task, and closing the
+        /// connection waits too (here until <paramref name="release"/> is set).
+        /// </summary>
+        private sealed class BlockingConnection(ManualResetEventSlim release) : IPooledLdapConnection
+        {
+            public bool Connected => true;
+
+            public Task AddAsync(LdapEntry entry, CancellationToken cancellationToken) => this.Block();
+
+            public Task DeleteAsync(string dn, CancellationToken cancellationToken) => this.Block();
+
+            public Task ModifyAsync(string dn, LdapModification[] modifications, CancellationToken cancellationToken) => this.Block();
+
+            public Task RenameAsync(string dn, string newRdn, string? newParent, bool deleteOldRdn, CancellationToken cancellationToken) => this.Block();
+
+            public Task<bool> ExistsAsync(string dn, CancellationToken cancellationToken) => Task.FromResult(true);
+
+            public Task<bool> HasValueAsync(string dn, string attribute, byte[] value, CancellationToken cancellationToken) => Task.FromResult(true);
+
+            public Task<int> CountValuesAsync(string dn, string attribute, CancellationToken cancellationToken) => Task.FromResult(0);
+
+            public Task PingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+            public void Dispose() => release.Wait();
+
+            private Task Block()
+            {
+                release.Wait();
+                return Task.CompletedTask;
+            }
+        }
+
+        [Fact]
+        public async Task Stopping_ends_a_request_that_blocks_before_it_returns_a_task()
+        {
+            using ManualResetEventSlim release = new();
+            using LdapConnectionPool pool = this.Create(workers: 1,
+                connect: (_, _) => Task.FromResult<IPooledLdapConnection>(new BlockingConnection(release)));
+            using CancellationTokenSource stop = new();
+            try
+            {
+                Task run = Task.Run(() => pool.ExecuteAsync(static (c, ct) => c.DeleteAsync("cn=x,o=org", ct), stop.Token), CancellationToken.None);
+                await Task.Delay(100, CancellationToken.None);
+                await stop.CancelAsync();
+
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None));
+            }
+            finally
+            {
+                release.Set();
+            }
+        }
+
+        [Fact]
+        public async Task A_request_that_blocks_before_it_returns_a_task_times_out()
+        {
+            using ManualResetEventSlim release = new();
+            using LdapConnectionPool pool = this.Create(workers: 1,
+                connect: (_, _) => Task.FromResult<IPooledLdapConnection>(new BlockingConnection(release)));
+            try
+            {
+                Task run = Task.Run(() => pool.ExecuteAsync(static (c, ct) => c.DeleteAsync("cn=x,o=org", ct), CancellationToken.None), CancellationToken.None);
+                // The pool tries a second connection after the first times out; keep the clock going until it gives up.
+                for (int i = 0; i < 100 && !run.IsCompleted; i++)
+                {
+                    await Task.Delay(50, CancellationToken.None);
+                    this._time.Advance(TimeSpan.FromSeconds(30));
+                }
+
+                LdapException ex = await Assert.ThrowsAsync<LdapException>(() => run.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None));
+                Assert.Equal(LdapException.LdapTimeout, ex.ResultCode);
+            }
+            finally
+            {
+                release.Set();
+            }
+        }
+
         /// <summary>A connection whose operations answer when <paramref name="answer"/> does, whatever the token.</summary>
         private sealed class AnsweringConnection(Task answer) : IPooledLdapConnection
         {
@@ -379,7 +458,7 @@ namespace Beryllium.Tests
 
             Assert.Equal(2, runs);
             Assert.Equal(2, this._directory.Connects);
-            Assert.True(this._directory.Opened[0].Disposed);
+            Assert.True(this._directory.Opened[0].WaitClosed());
             Assert.False(this._directory.Opened[1].Disposed);
             Assert.Equal(1, capture.Sum("beryllium.ldap.pool.reconnects", ("account", A1), ("reason", "connection-error")));
         }
@@ -397,7 +476,7 @@ namespace Beryllium.Tests
 
             Assert.Equal(resultCode, ex.ResultCode);
             Assert.Equal(2, runs);
-            Assert.All(this._directory.Opened, static c => Assert.True(c.Disposed));
+            Assert.All(this._directory.Opened, static c => Assert.True(c.WaitClosed()));
             Assert.Equal((A1, 0, 0), Assert.Single(pool.Snapshot()));
         }
 
@@ -440,7 +519,8 @@ namespace Beryllium.Tests
             await pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken);
 
             Assert.Equal(2, this._directory.Connects);
-            Assert.True(this._directory.Opened[0].Disposed);
+            // Closed on the thread pool, since a request may still be holding it.
+            Assert.True(this._directory.Opened[0].WaitClosed());
         }
 
         [Fact]
@@ -487,7 +567,7 @@ namespace Beryllium.Tests
             await pool.ExecuteAsync((c, _) => { used = c; return Task.CompletedTask; }, TestContext.Current.CancellationToken);
 
             Assert.Equal(2, this._directory.Connects);
-            Assert.True(this._directory.Opened[0].Disposed);
+            Assert.True(this._directory.Opened[0].WaitClosed());
             Assert.Same(this._directory.Opened[1], LdapConnectionPool.Unwrap(used!));
             Assert.Equal(1, capture.Sum("beryllium.ldap.pool.reconnects", ("reason", "stale")));
         }
@@ -517,7 +597,7 @@ namespace Beryllium.Tests
             Assert.False(this._directory.Opened[0].Disposed);
             this._time.Advance(TimeSpan.FromSeconds(120));
 
-            Assert.True(this._directory.Opened[0].Disposed);
+            Assert.True(this._directory.Opened[0].WaitClosed());
             Assert.Equal(0, capture.Value("beryllium.ldap.pool.connections", "state", "idle"));
             Assert.Equal(0, capture.Value("beryllium.ldap.pool.connections", "state", "busy"));
         }
@@ -530,7 +610,7 @@ namespace Beryllium.Tests
 
             pool.Dispose();
 
-            Assert.True(this._directory.Opened[0].Disposed);
+            Assert.True(this._directory.Opened[0].WaitClosed());
             await Assert.ThrowsAsync<ObjectDisposedException>(() => pool.ExecuteAsync(Noop, CancellationToken.None));
         }
     }

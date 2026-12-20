@@ -8,194 +8,195 @@ using Beryllium.Options;
 
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace Beryllium.Tests;
-
-/// <summary>A filter with several workers: events go to a lane by entry DN, so each entry keeps its order.</summary>
-public sealed class FilterGroupTests : IDisposable
+namespace Beryllium.Tests
 {
-    private static readonly MonitoredSearch Users = new() { Name = "users", BaseDn = "ou=users,o=x", Workers = 4 };
-
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beryllium-lanes-" + Guid.NewGuid().ToString("N"));
-
-    public void Dispose()
+    /// <summary>A filter with several workers: events go to a lane by entry DN, so each entry keeps its order.</summary>
+    public sealed class FilterGroupTests : IDisposable
     {
-        if (Directory.Exists(_dir))
+        private static readonly MonitoredSearch Users = new() { Name = "users", BaseDn = "ou=users,o=x", Workers = 4 };
+
+        private readonly string _dir = Path.Combine(Path.GetTempPath(), "beryllium-lanes-" + Guid.NewGuid().ToString("N"));
+
+        public void Dispose()
         {
-            Directory.Delete(_dir, recursive: true);
-        }
-    }
-
-    private static EdirEvent ValueEvent(string dn, string value) =>
-        new((int)EdirEventType.AddValue, 1, EdirEventDataType.ValueEventData, Perpetrator: "cn=admin,o=x",
-            Entry: dn, ClassId: "inetOrgPerson", Timestamp: new EdirTimestamp(1_700_000_000, 1, 7),
-            Attribute: "mail", Syntax: "1.3.6.1.4.1.1466.115.121.1.26", Value: System.Text.Encoding.UTF8.GetBytes(value));
-
-    private static ClassifiedEvent Mail(string dn, string value) =>
-        new(DirectoryChangeType.Modify, dn, null, new AttributeChange("mail", AttributeChangeKind.Added, [value], []));
-
-    private static FilterGroup Group(IFilterHandler handler, CancellationTokenSource session, EventSpool? spool = null) =>
-        new(Users,
-            [.. Enumerable.Range(0, Users.Workers).Select(lane =>
-                new FilterWorker(Users, handler, NullLogger.Instance, session, spool: spool, lane: lane, lanes: Users.Workers))],
-            spool);
-
-    /// <summary>Entries that land on different lanes, so the test does not depend on what the hash happens to pick.</summary>
-    private static (string A, string B) DnsOnDifferentLanes()
-    {
-        string a = "cn=user0,ou=users,o=x";
-        for (int i = 1; ; i++)
-        {
-            string b = $"cn=user{i},ou=users,o=x";
-            if (FilterGroup.LaneOf(b, Users.Workers) != FilterGroup.LaneOf(a, Users.Workers))
+            if (Directory.Exists(this._dir))
             {
-                return (a, b);
+                Directory.Delete(this._dir, recursive: true);
             }
         }
-    }
 
-    private static void StartAll(FilterGroup group)
-    {
-        foreach (var lane in group.Lanes)
+        private static EdirEvent ValueEvent(string dn, string value) =>
+            new((int)EdirEventType.AddValue, 1, EdirEventDataType.ValueEventData, Perpetrator: "cn=admin,o=x",
+                Entry: dn, ClassId: "inetOrgPerson", Timestamp: new EdirTimestamp(1_700_000_000, 1, 7),
+                Attribute: "mail", Syntax: "1.3.6.1.4.1.1466.115.121.1.26", Value: System.Text.Encoding.UTF8.GetBytes(value));
+
+        private static ClassifiedEvent Mail(string dn, string value) =>
+            new(DirectoryChangeType.Modify, dn, null, new AttributeChange("mail", AttributeChangeKind.Added, [value], []));
+
+        private static FilterGroup Group(IFilterHandler handler, CancellationTokenSource session, EventSpool? spool = null) =>
+            new(Users,
+                [.. Enumerable.Range(0, Users.Workers).Select(lane =>
+                    new FilterWorker(Users, handler, NullLogger.Instance, session, spool: spool, lane: lane, lanes: Users.Workers))],
+                spool);
+
+        /// <summary>Entries that land on different lanes, so the test does not depend on what the hash happens to pick.</summary>
+        private static (string A, string B) DnsOnDifferentLanes()
         {
-            lane.Start();
-        }
-    }
-
-    private static void CompleteAndJoin(FilterGroup group)
-    {
-        foreach (var lane in group.Lanes)
-        {
-            lane.Complete();
-        }
-
-        foreach (var lane in group.Lanes)
-        {
-            Assert.True(lane.Completion.Within(TimeSpan.FromSeconds(10)));
-        }
-    }
-
-    [Fact]
-    public void The_lane_depends_only_on_the_normalized_DN()
-    {
-        int lane = FilterGroup.LaneOf("cn=Nicole,ou=Users,o=x", 4);
-        Assert.InRange(lane, 0, 3);
-        Assert.Equal(lane, FilterGroup.LaneOf("CN=nicole, OU=users, O=X", 4));
-        Assert.Equal(0, FilterGroup.LaneOf("cn=nicole,ou=users,o=x", 1));
-        // Many entries spread over all lanes.
-        Assert.Equal(4, Enumerable.Range(0, 100).Select(i => FilterGroup.LaneOf($"cn=u{i},ou=users,o=x", 4)).Distinct().Count());
-    }
-
-    [Fact]
-    public void Changes_to_one_entry_stay_in_order_while_other_entries_run_in_parallel()
-    {
-        var (a, b) = DnsOnDifferentLanes();
-        var bothInside = new CountdownEvent(2);
-        var handled = new ConcurrentQueue<(string Dn, string Value)>();
-        int inside = 0, maxInside = 0;
-        var handler = new DelegateHandler((change, _) =>
-        {
-            int now = Interlocked.Increment(ref inside);
-            InterlockedMax(ref maxInside, now);
-            if (change.AttributeChanges[0].AddedValues[0] == "1")
+            string a = "cn=user0,ou=users,o=x";
+            for (int i = 1; ; i++)
             {
-                bothInside.Signal();
-                bothInside.Wait(TimeSpan.FromSeconds(5)); // the first change of each entry waits for the other entry's
+                string b = $"cn=user{i},ou=users,o=x";
+                if (FilterGroup.LaneOf(b, Users.Workers) != FilterGroup.LaneOf(a, Users.Workers))
+                {
+                    return (a, b);
+                }
             }
-            Thread.Sleep(5);
-            handled.Enqueue((change.Dn, change.AttributeChanges[0].AddedValues[0]));
-            Interlocked.Decrement(ref inside);
-            return Task.CompletedTask;
-        });
-
-        using var session = new CancellationTokenSource();
-        var group = Group(handler, session);
-        StartAll(group);
-        foreach (var value in new[] { "1", "2", "3", "4", "5" })
-        {
-            group.Post(ValueEvent(a, value), Mail(a, value));
-            group.Post(ValueEvent(b, value), Mail(b, value));
         }
-        CompleteAndJoin(group);
 
-        Assert.Equal(2, maxInside);
-        Assert.Equal(["1", "2", "3", "4", "5"], handled.Where(h => h.Dn == a).Select(h => h.Value));
-        Assert.Equal(["1", "2", "3", "4", "5"], handled.Where(h => h.Dn == b).Select(h => h.Value));
-        foreach (var lane in group.Lanes)
+        private static void StartAll(FilterGroup group)
         {
-            lane.Dispose();
+            foreach (FilterWorker lane in group.Lanes)
+            {
+                lane.Start();
+            }
         }
-    }
 
-    [Fact]
-    public void Pending_events_are_replayed_on_their_entry_lane_in_saved_order()
-    {
-        var (a, b) = DnsOnDifferentLanes();
-        using (var spool = new EventSpool(_dir, NullLogger.Instance))
+        private static void CompleteAndJoin(FilterGroup group)
         {
-            // Saved by a session whose workers never ran.
-            using var first = new CancellationTokenSource();
-            var group = Group(new DelegateHandler((_, _) => Task.CompletedTask), first, spool);
-            group.Post(ValueEvent(a, "1"), Mail(a, "1"));
-            group.Post(ValueEvent(b, "1"), Mail(b, "1"));
-            group.Post(ValueEvent(a, "2"), Mail(a, "2"));
-            foreach (var lane in group.Lanes)
+            foreach (FilterWorker lane in group.Lanes)
+            {
+                lane.Complete();
+            }
+
+            foreach (FilterWorker lane in group.Lanes)
+            {
+                Assert.True(lane.Completion.Within(TimeSpan.FromSeconds(10)));
+            }
+        }
+
+        [Fact]
+        public void The_lane_depends_only_on_the_normalized_DN()
+        {
+            int lane = FilterGroup.LaneOf("cn=Nicole,ou=Users,o=x", 4);
+            Assert.InRange(lane, 0, 3);
+            Assert.Equal(lane, FilterGroup.LaneOf("CN=nicole, OU=users, O=X", 4));
+            Assert.Equal(0, FilterGroup.LaneOf("cn=nicole,ou=users,o=x", 1));
+            // Many entries spread over all lanes.
+            Assert.Equal(4, Enumerable.Range(0, 100).Select(i => FilterGroup.LaneOf($"cn=u{i},ou=users,o=x", 4)).Distinct().Count());
+        }
+
+        [Fact]
+        public void Changes_to_one_entry_stay_in_order_while_other_entries_run_in_parallel()
+        {
+            (string? a, string? b) = DnsOnDifferentLanes();
+            CountdownEvent bothInside = new(2);
+            ConcurrentQueue<(string Dn, string Value)> handled = new();
+            int inside = 0, maxInside = 0;
+            DelegateHandler handler = new((change, _) =>
+            {
+                int now = Interlocked.Increment(ref inside);
+                InterlockedMax(ref maxInside, now);
+                if (change.AttributeChanges[0].AddedValues[0] == "1")
+                {
+                    bothInside.Signal();
+                    bothInside.Wait(TimeSpan.FromSeconds(5), CancellationToken.None); // the first change of each entry waits for the other entry's
+                }
+                Thread.Sleep(5);
+                handled.Enqueue((change.Dn, change.AttributeChanges[0].AddedValues[0]));
+                Interlocked.Decrement(ref inside);
+                return Task.CompletedTask;
+            });
+
+            using CancellationTokenSource session = new();
+            FilterGroup group = Group(handler, session);
+            StartAll(group);
+            foreach (string value in new[] { "1", "2", "3", "4", "5" })
+            {
+                group.Post(ValueEvent(a, value), Mail(a, value));
+                group.Post(ValueEvent(b, value), Mail(b, value));
+            }
+            CompleteAndJoin(group);
+
+            Assert.Equal(2, maxInside);
+            Assert.Equal(["1", "2", "3", "4", "5"], handled.Where(h => h.Dn == a).Select(h => h.Value));
+            Assert.Equal(["1", "2", "3", "4", "5"], handled.Where(h => h.Dn == b).Select(h => h.Value));
+            foreach (FilterWorker lane in group.Lanes)
             {
                 lane.Dispose();
             }
         }
 
-        using var reopened = new EventSpool(_dir, NullLogger.Instance);
-        var handled = new ConcurrentQueue<(string Dn, string Value, bool Replayed)>();
-        var handler = new DelegateHandler((change, _) =>
+        [Fact]
+        public void Pending_events_are_replayed_on_their_entry_lane_in_saved_order()
         {
-            handled.Enqueue((change.Dn, change.AttributeChanges[0].AddedValues[0], change.Replayed));
-            return Task.CompletedTask;
-        });
-        using var next = new CancellationTokenSource();
-        var nextGroup = Group(handler, next, reopened);
-        Assert.Equal(3, nextGroup.RestorePending());
-        // Each entry's events wait on its own lane.
-        Assert.Equal(2, nextGroup.Lanes[FilterGroup.LaneOf(a, Users.Workers)].Pending);
-        Assert.Equal(1, nextGroup.Lanes[FilterGroup.LaneOf(b, Users.Workers)].Pending);
-        StartAll(nextGroup);
-        nextGroup.Post(ValueEvent(a, "3"), Mail(a, "3"));
-        CompleteAndJoin(nextGroup);
+            (string? a, string? b) = DnsOnDifferentLanes();
+            using (EventSpool spool = new(this._dir, NullLogger.Instance))
+            {
+                // Saved by a session whose workers never ran.
+                using CancellationTokenSource first = new();
+                FilterGroup group = Group(new DelegateHandler((_, _) => Task.CompletedTask), first, spool);
+                group.Post(ValueEvent(a, "1"), Mail(a, "1"));
+                group.Post(ValueEvent(b, "1"), Mail(b, "1"));
+                group.Post(ValueEvent(a, "2"), Mail(a, "2"));
+                foreach (FilterWorker lane in group.Lanes)
+                {
+                    lane.Dispose();
+                }
+            }
 
-        Assert.Equal(["1", "2", "3"], handled.Where(h => h.Dn == a).Select(h => h.Value));
-        Assert.Equal([true, true, false], handled.Where(h => h.Dn == a).Select(h => h.Replayed));
-        Assert.Equal(0, reopened.Count);
-        foreach (var lane in nextGroup.Lanes)
-        {
-            lane.Dispose();
+            using EventSpool reopened = new(this._dir, NullLogger.Instance);
+            ConcurrentQueue<(string Dn, string Value, bool Replayed)> handled = new();
+            DelegateHandler handler = new((change, _) =>
+            {
+                handled.Enqueue((change.Dn, change.AttributeChanges[0].AddedValues[0], change.Replayed));
+                return Task.CompletedTask;
+            });
+            using CancellationTokenSource next = new();
+            FilterGroup nextGroup = Group(handler, next, reopened);
+            Assert.Equal(3, nextGroup.RestorePending());
+            // Each entry's events wait on its own lane.
+            Assert.Equal(2, nextGroup.Lanes[FilterGroup.LaneOf(a, Users.Workers)].Pending);
+            Assert.Equal(1, nextGroup.Lanes[FilterGroup.LaneOf(b, Users.Workers)].Pending);
+            StartAll(nextGroup);
+            nextGroup.Post(ValueEvent(a, "3"), Mail(a, "3"));
+            CompleteAndJoin(nextGroup);
+
+            Assert.Equal(["1", "2", "3"], handled.Where(h => h.Dn == a).Select(h => h.Value));
+            Assert.Equal([true, true, false], handled.Where(h => h.Dn == a).Select(h => h.Replayed));
+            Assert.Equal(0, reopened.Count);
+            foreach (FilterWorker lane in nextGroup.Lanes)
+            {
+                lane.Dispose();
+            }
         }
-    }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(33)]
-    public void Workers_outside_1_to_32_are_refused(int workers)
-    {
-        var filter = new MonitoredSearch { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, Workers = workers };
-        var problem = Assert.Single(filter.Problems(0, new HandlerAssemblyLoader(), "Handlers"));
-        Assert.Equal($"Beryllium:Filters:0:Workers (filter \"users\"): {workers} is not between 1 and 32.", problem);
-    }
-
-    [Theory]
-    [InlineData(1)]
-    [InlineData(32)]
-    public void Workers_from_1_to_32_are_accepted(int workers) =>
-        Assert.Empty(new MonitoredSearch { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, Workers = workers }.Problems(0, new HandlerAssemblyLoader(), "Handlers"));
-
-    private static void InterlockedMax(ref int target, int value)
-    {
-        int seen;
-        while ((seen = Volatile.Read(ref target)) < value && Interlocked.CompareExchange(ref target, value, seen) != seen)
+        [Theory]
+        [InlineData(0)]
+        [InlineData(33)]
+        public void Workers_outside_1_to_32_are_refused(int workers)
         {
+            MonitoredSearch filter = new() { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, Workers = workers };
+            string problem = Assert.Single(filter.Problems(0, new HandlerAssemblyLoader(), "Handlers"));
+            Assert.Equal($"Beryllium:Filters:0:Workers (filter \"users\"): {workers} is not between 1 and 32.", problem);
         }
-    }
 
-    private sealed class DelegateHandler(Func<DirectoryChangeEvent, CancellationToken, Task> handle) : IFilterHandler
-    {
-        public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct) => handle(change, ct);
+        [Theory]
+        [InlineData(1)]
+        [InlineData(32)]
+        public void Workers_from_1_to_32_are_accepted(int workers) =>
+            Assert.Empty(new MonitoredSearch { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, Workers = workers }.Problems(0, new HandlerAssemblyLoader(), "Handlers"));
+
+        private static void InterlockedMax(ref int target, int value)
+        {
+            int seen;
+            while ((seen = Volatile.Read(ref target)) < value && Interlocked.CompareExchange(ref target, value, seen) != seen)
+            {
+            }
+        }
+
+        private sealed class DelegateHandler(Func<DirectoryChangeEvent, CancellationToken, Task> handle) : IFilterHandler
+        {
+            public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct) => handle(change, ct);
+        }
     }
 }

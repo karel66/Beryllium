@@ -105,6 +105,9 @@ namespace Beryllium.Tests
 
         public bool Disposed { get; private set; }
 
+        /// <summary>Waits for the connection to be closed: the pool closes a failed one on the thread pool.</summary>
+        public bool WaitClosed() => SpinWait.SpinUntil(() => this.Disposed, TimeSpan.FromSeconds(5));
+
         public int Pings { get; private set; }
 
         public Exception? PingError { get; set; }

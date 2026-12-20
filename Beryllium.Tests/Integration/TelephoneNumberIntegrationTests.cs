@@ -9,178 +9,177 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 using Novell.Directory.Ldap;
 
-namespace Beryllium.Tests.Integration;
-
-/// <summary>
-/// End-to-end tests against a live eDirectory: they change an attribute on a test entry and check that the
-/// monitor reports it live. They WRITE to the directory, so they are skipped unless IntegrationTest:Enabled
-/// is true, for example:
-///   $env:IntegrationTest__Enabled = "true"; dotnet test
-/// Connection settings come from the service's appsettings.json, then user secrets, then environment variables.
-/// Optional: IntegrationTest:EntryDn, IntegrationTest:Attribute, IntegrationTest:Value, IntegrationTest:OtherValue.
-/// The attribute must be empty on the entry before each test; each test leaves it empty again.
-/// The tests in this class run one after another (same xUnit collection), so they never touch the entry at once.
-/// </summary>
-[Collection(LiveDirectory.Collection)]
-public sealed class TelephoneNumberIntegrationTests
+namespace Beryllium.Tests.Integration
 {
-    private static readonly TimeSpan ReadyTimeout = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan EventTimeout = TimeSpan.FromSeconds(15);
-
-    [Fact]
-    public Task Setting_and_clearing_an_attribute_is_reported_live() => RunLiveAsync(async live =>
+    /// <summary>
+    /// End-to-end tests against a live eDirectory: they change an attribute on a test entry and check that the
+    /// monitor reports it live. They WRITE to the directory, so they are skipped unless IntegrationTest:Enabled
+    /// is true, for example:
+    ///   $env:IntegrationTest__Enabled = "true"; dotnet test
+    /// Connection settings come from the service's appsettings.json, then user secrets, then environment variables.
+    /// Optional: IntegrationTest:EntryDn, IntegrationTest:Attribute, IntegrationTest:Value, IntegrationTest:OtherValue.
+    /// The attribute must be empty on the entry before each test; each test leaves it empty again.
+    /// The tests in this class run one after another (same xUnit collection), so they never touch the entry at once.
+    /// </summary>
+    [Collection(LiveDirectory.Collection)]
+    public sealed class TelephoneNumberIntegrationTests
     {
-        // Set: an LDAP replace on an empty attribute sends DeleteAttribute + AddValue.
-        await live.ReplaceAsync(live.Value);
-        var added = await live.Handler.WaitForAsync(e => IsChange(e, live, "AddValue", live.Value), EventTimeout, live.Ct);
+        private static readonly TimeSpan ReadyTimeout = TimeSpan.FromSeconds(60);
+        private static readonly TimeSpan EventTimeout = TimeSpan.FromSeconds(15);
 
-        Assert.Equal(DirectoryChangeType.Modify, added.ChangeType);
-        Assert.Equal(AttributeChangeKind.Added, Assert.Single(added.AttributeChanges).Kind);
-        Assert.Equal(live.Options.Credentials?.Dn, added.Perpetrator, ignoreCase: true);
-        Assert.NotNull(added.EventTime);
-        Assert.InRange(added.EventTime!.Value, DateTimeOffset.UtcNow.AddMinutes(-2), DateTimeOffset.UtcNow.AddMinutes(1));
-
-        await Task.Delay(TimeSpan.FromSeconds(1.5), live.Ct);
-
-        // Clear: DeleteValue (with the value) + DeleteAttribute (no value).
-        await live.ClearAsync();
-        var removed = await live.Handler.WaitForAsync(e => IsChange(e, live, "DeleteValue", live.Value), EventTimeout, live.Ct);
-        Assert.Equal(AttributeChangeKind.Removed, Assert.Single(removed.AttributeChanges).Kind);
-        // eDirectory dates a DeleteValue with the time the value was added.
-        Assert.Equal(added.EventTime, removed.EventTime);
-
-        var cleared = await live.Handler.WaitForAsync(e => IsChange(e, live, "DeleteAttribute", null), EventTimeout, live.Ct);
-        var all = Assert.Single(cleared.AttributeChanges);
-        Assert.Equal(AttributeChangeKind.Removed, all.Kind);
-        Assert.Empty(all.RemovedValues);
-        Assert.True(cleared.EventTime > added.EventTime);
-    });
-
-    [Fact]
-    public Task Replacing_an_existing_value_is_reported_as_separate_events() => RunLiveAsync(async live =>
-    {
-        await live.ReplaceAsync(live.Value);
-        await live.Handler.WaitForAsync(e => IsChange(e, live, "AddValue", live.Value), EventTimeout, live.Ct);
-        await Task.Delay(TimeSpan.FromSeconds(1.5), live.Ct);
-        int before = live.Handler.Received.Count;
-
-        // LDAP replace over an existing value: DeleteValue(old), DeleteAttribute, AddValue(new), in that order.
-        await live.ReplaceAsync(live.OtherValue);
-        await live.Handler.WaitForAsync(e => IsChange(e, live, "AddValue", live.OtherValue), EventTimeout, live.Ct);
-
-        var replace = live.Handler.Received.Skip(before)
-            .Where(e => DN.Comparer.Equals(e.Dn, live.EntryDn) && e.AttributeChanges.Any(a => IsAttribute(a, live)))
-            .ToList();
-        var output = TestContext.Current.TestOutputHelper;
-        foreach (var e in replace)
+        [Fact]
+        public Task Setting_and_clearing_an_attribute_is_reported_live() => RunLiveAsync(async live =>
         {
-            output?.WriteLine(CapturingHandler.Describe(e) + $" ts={e.EventId}");
-        }
+            // Set: an LDAP replace on an empty attribute sends DeleteAttribute + AddValue.
+            await live.ReplaceAsync(live.Value);
+            DirectoryChangeEvent added = await live.Handler.WaitForAsync(e => IsChange(e, live, "AddValue", live.Value), EventTimeout, live.Ct);
 
-        Assert.Equal(["DeleteValue", "DeleteAttribute", "AddValue"], replace.Select(e => e.EventType));
-        Assert.Equal([live.Value], replace[0].AttributeChanges[0].RemovedValues);
-        Assert.Empty(replace[1].AttributeChanges[0].RemovedValues);
-        Assert.Equal([live.OtherValue], replace[2].AttributeChanges[0].AddedValues);
-    });
+            Assert.Equal(DirectoryChangeType.Modify, added.ChangeType);
+            Assert.Equal(AttributeChangeKind.Added, Assert.Single(added.AttributeChanges).Kind);
+            Assert.Equal(live.Options.Credentials?.Dn, added.Perpetrator, ignoreCase: true);
+            Assert.NotNull(added.EventTime);
+            Assert.InRange(added.EventTime!.Value, DateTimeOffset.UtcNow.AddMinutes(-2), DateTimeOffset.UtcNow.AddMinutes(1));
 
-    // ------------------------------------------------------------------ harness
+            await Task.Delay(TimeSpan.FromSeconds(1.5), live.Ct);
 
-    private static bool IsAttribute(AttributeChange a, LiveContext live) =>
-        string.Equals(a.Attribute, live.Attribute, StringComparison.OrdinalIgnoreCase);
+            // Clear: DeleteValue (with the value) + DeleteAttribute (no value).
+            await live.ClearAsync();
+            DirectoryChangeEvent removed = await live.Handler.WaitForAsync(e => IsChange(e, live, "DeleteValue", live.Value), EventTimeout, live.Ct);
+            Assert.Equal(AttributeChangeKind.Removed, Assert.Single(removed.AttributeChanges).Kind);
+            // eDirectory dates a DeleteValue with the time the value was added.
+            Assert.Equal(added.EventTime, removed.EventTime);
 
-    private static bool IsChange(DirectoryChangeEvent e, LiveContext live, string eventType, string? value) =>
-        e.EventType == eventType
-        && DN.Comparer.Equals(e.Dn, live.EntryDn)
-        && e.AttributeChanges.Any(a => IsAttribute(a, live)
-                                       && (value is null || a.AddedValues.Contains(value) || a.RemovedValues.Contains(value)));
+            DirectoryChangeEvent cleared = await live.Handler.WaitForAsync(e => IsChange(e, live, "DeleteAttribute", null), EventTimeout, live.Ct);
+            AttributeChange all = Assert.Single(cleared.AttributeChanges);
+            Assert.Equal(AttributeChangeKind.Removed, all.Kind);
+            Assert.Empty(all.RemovedValues);
+            Assert.True(cleared.EventTime > added.EventTime);
+        });
 
-    /// <summary>Checks preconditions, runs the monitor around <paramref name="body"/> and always clears the attribute again.</summary>
-    private static async Task RunLiveAsync(Func<LiveContext, Task> body)
-    {
-        var config = new ConfigurationBuilder()
-            .SetBasePath(AppContext.BaseDirectory)
-            .AddJsonFile("appsettings.json", optional: true)
-            .AddJsonFile("appsettings.Development.json", optional: true)
-            .AddUserSecrets<TelephoneNumberIntegrationTests>(optional: true)
-            .AddEnvironmentVariables()
-            .Build();
-
-        var test = config.GetSection("IntegrationTest");
-        Assert.SkipUnless(test.GetValue<bool>("Enabled"),
-            "Writes to a live eDirectory. Set IntegrationTest__Enabled=true to run it.");
-
-        string entryDn = test["EntryDn"] ?? "cn=hruser,ou=Users,o=org";
-        string attribute = test["Attribute"] ?? "telephoneNumber";
-        string value = test["Value"] ?? "+372 0000 0000";
-        string otherValue = test["OtherValue"] ?? "+372 0000 0001";
-        var ct = TestContext.Current.CancellationToken;
-
-        var options = new BerylliumOptions();
-        config.GetSection(BerylliumOptions.SectionName).Bind(options);
-        options.PersistPendingEvents = false; // a test run must not leave or replay events in the service's folder
-
-        Assert.True(
-            options.Filters.Any(f => DN.IsInScope(entryDn, f.BaseDn, f.Scope)
-                                     && (f.Attributes.Count == 0 || f.Attributes.Contains(attribute, StringComparer.OrdinalIgnoreCase))),
-            $"No entry in Beryllium:Filters covers {entryDn} and monitors {attribute}.");
-
-        var factory = new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance);
-        var handler = new CapturingHandler();
-        var monitor = new EventMonitor(options, factory,
-            new SingleHandlerFactory(handler),
-            NullLogger<EventMonitor>.Instance);
-
-        using var writer = await factory.CreateBoundConnectionAsync(ct);
-        var before = await writer.ReadAsync(entryDn, [attribute], ct);
-        Assert.False(before.Contains(attribute),
-            $"{attribute} on {entryDn} already has a value; the test only runs on an empty attribute so it cannot overwrite data.");
-
-        var live = new LiveContext(writer, handler, options, entryDn, attribute, value, otherValue, ct);
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var run = monitor.RunAsync(stop.Token);
-        try
+        [Fact]
+        public Task Replacing_an_existing_value_is_reported_as_separate_events() => RunLiveAsync(async live =>
         {
-            await monitor.Ready.WaitAsync(ReadyTimeout, ct);
-            await body(live);
-        }
-        finally
-        {
-            if (live.Modified)
+            await live.ReplaceAsync(live.Value);
+            await live.Handler.WaitForAsync(e => IsChange(e, live, "AddValue", live.Value), EventTimeout, live.Ct);
+            await Task.Delay(TimeSpan.FromSeconds(1.5), live.Ct);
+            int before = live.Handler.Received.Count;
+
+            // LDAP replace over an existing value: DeleteValue(old), DeleteAttribute, AddValue(new), in that order.
+            await live.ReplaceAsync(live.OtherValue);
+            await live.Handler.WaitForAsync(e => IsChange(e, live, "AddValue", live.OtherValue), EventTimeout, live.Ct);
+
+            List<DirectoryChangeEvent> replace = [.. live.Handler.Received.Skip(before).Where(e => DN.Comparer.Equals(e.Dn, live.EntryDn) && e.AttributeChanges.Any(a => IsAttribute(a, live)))];
+            ITestOutputHelper? output = TestContext.Current.TestOutputHelper;
+            foreach (DirectoryChangeEvent e in replace)
             {
-                try { await writer.ModifyAsync(entryDn, new LdapModification(LdapModification.Delete, new LdapAttribute(attribute)), CancellationToken.None); }
-                catch (LdapException) { /* already gone */ }
+                output?.WriteLine(CapturingHandler.Describe(e) + $" ts={e.EventId}");
             }
 
-            await stop.CancelAsync();
-            try { await run; } catch (OperationCanceledException) { }
-        }
-    }
+            Assert.Equal(["DeleteValue", "DeleteAttribute", "AddValue"], replace.Select(e => e.EventType));
+            Assert.Equal([live.Value], replace[0].AttributeChanges[0].RemovedValues);
+            Assert.Empty(replace[1].AttributeChanges[0].RemovedValues);
+            Assert.Equal([live.OtherValue], replace[2].AttributeChanges[0].AddedValues);
+        });
 
-    private sealed class LiveContext(
-        LdapConnection writer, CapturingHandler handler, BerylliumOptions options,
-        string entryDn, string attribute, string value, string otherValue, CancellationToken ct)
-    {
-        public CapturingHandler Handler { get; } = handler;
-        public BerylliumOptions Options { get; } = options;
-        public string EntryDn { get; } = entryDn;
-        public string Attribute { get; } = attribute;
-        public string Value { get; } = value;
-        public string OtherValue { get; } = otherValue;
-        public CancellationToken Ct { get; } = ct;
+        // ------------------------------------------------------------------ harness
 
-        /// <summary>True while the attribute may hold a test value, so the harness clears it afterwards.</summary>
-        public bool Modified { get; private set; }
+        private static bool IsAttribute(AttributeChange a, LiveContext live) =>
+            string.Equals(a.Attribute, live.Attribute, StringComparison.OrdinalIgnoreCase);
 
-        public async Task ReplaceAsync(string newValue)
+        private static bool IsChange(DirectoryChangeEvent e, LiveContext live, string eventType, string? value) =>
+            e.EventType == eventType
+            && DN.Comparer.Equals(e.Dn, live.EntryDn)
+            && e.AttributeChanges.Any(a => IsAttribute(a, live)
+                                           && (value is null || a.AddedValues.Contains(value) || a.RemovedValues.Contains(value)));
+
+        /// <summary>Checks preconditions, runs the monitor around <paramref name="body"/> and always clears the attribute again.</summary>
+        private static async Task RunLiveAsync(Func<LiveContext, Task> body)
         {
-            Modified = true;
-            await writer.ModifyAsync(EntryDn, new LdapModification(LdapModification.Replace, new LdapAttribute(Attribute, newValue)), Ct);
+            IConfigurationRoot config = new ConfigurationBuilder()
+                .SetBasePath(AppContext.BaseDirectory)
+                .AddJsonFile("appsettings.json", optional: true)
+                .AddJsonFile("appsettings.Development.json", optional: true)
+                .AddUserSecrets<TelephoneNumberIntegrationTests>(optional: true)
+                .AddEnvironmentVariables()
+                .Build();
+
+            IConfigurationSection test = config.GetSection("IntegrationTest");
+            Assert.SkipUnless(test.GetValue<bool>("Enabled"),
+                "Writes to a live eDirectory. Set IntegrationTest__Enabled=true to run it.");
+
+            string entryDn = test["EntryDn"] ?? "cn=hruser,ou=Users,o=org";
+            string attribute = test["Attribute"] ?? "telephoneNumber";
+            string value = test["Value"] ?? "+372 0000 0000";
+            string otherValue = test["OtherValue"] ?? "+372 0000 0001";
+            CancellationToken ct = TestContext.Current.CancellationToken;
+
+            BerylliumOptions options = new();
+            config.GetSection(BerylliumOptions.SectionName).Bind(options);
+            options.PersistPendingEvents = false; // a test run must not leave or replay events in the service's folder
+
+            Assert.True(
+                options.Filters.Any(f => DN.IsInScope(entryDn, f.BaseDn, f.Scope)
+                                         && (f.Attributes.Count == 0 || f.Attributes.Contains(attribute, StringComparer.OrdinalIgnoreCase))),
+                $"No entry in Beryllium:Filters covers {entryDn} and monitors {attribute}.");
+
+            LdapConnectionFactory factory = new(options, NullLogger<LdapConnectionFactory>.Instance);
+            CapturingHandler handler = new();
+            EventMonitor monitor = new(options, factory,
+                new SingleHandlerFactory(handler),
+                NullLogger<EventMonitor>.Instance);
+
+            using LdapConnection writer = await factory.CreateBoundConnectionAsync(ct);
+            LdapEntry before = await writer.ReadAsync(entryDn, [attribute], ct);
+            Assert.False(before.Contains(attribute),
+                $"{attribute} on {entryDn} already has a value; the test only runs on an empty attribute so it cannot overwrite data.");
+
+            LiveContext live = new(writer, handler, options, entryDn, attribute, value, otherValue, ct);
+            using CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            Task run = monitor.RunAsync(stop.Token);
+            try
+            {
+                await monitor.Ready.WaitAsync(ReadyTimeout, ct);
+                await body(live);
+            }
+            finally
+            {
+                if (live.Modified)
+                {
+                    try { await writer.ModifyAsync(entryDn, new LdapModification(LdapModification.Delete, new LdapAttribute(attribute)), CancellationToken.None); }
+                    catch (LdapException) { /* already gone */ }
+                }
+
+                await stop.CancelAsync();
+                try { await run; } catch (OperationCanceledException) { }
+            }
         }
 
-        public async Task ClearAsync()
+        private sealed class LiveContext(
+            LdapConnection writer, CapturingHandler handler, BerylliumOptions options,
+            string entryDn, string attribute, string value, string otherValue, CancellationToken ct)
         {
-            await writer.ModifyAsync(EntryDn, new LdapModification(LdapModification.Delete, new LdapAttribute(Attribute)), Ct);
-            Modified = false;
+            public CapturingHandler Handler { get; } = handler;
+            public BerylliumOptions Options { get; } = options;
+            public string EntryDn { get; } = entryDn;
+            public string Attribute { get; } = attribute;
+            public string Value { get; } = value;
+            public string OtherValue { get; } = otherValue;
+            public CancellationToken Ct { get; } = ct;
+
+            /// <summary>True while the attribute may hold a test value, so the harness clears it afterwards.</summary>
+            public bool Modified { get; private set; }
+
+            public async Task ReplaceAsync(string newValue)
+            {
+                this.Modified = true;
+                await writer.ModifyAsync(this.EntryDn, new LdapModification(LdapModification.Replace, new LdapAttribute(this.Attribute, newValue)), this.Ct);
+            }
+
+            public async Task ClearAsync()
+            {
+                await writer.ModifyAsync(this.EntryDn, new LdapModification(LdapModification.Delete, new LdapAttribute(this.Attribute)), this.Ct);
+                this.Modified = false;
+            }
         }
     }
 }

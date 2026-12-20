@@ -84,7 +84,8 @@ namespace Beryllium.Ldap
 
         public LdapConnectionPool(BerylliumOptions options, LdapConnectionFactory factory, TimeProvider time,
             ILogger<LdapConnectionPool> logger, BerylliumMetrics? metrics = null)
-            : this(options, async (credentials, ct) => new NovellConnection(await factory.CreateBoundConnectionAsync(credentials, ct)),
+            : this(options, async (credentials, ct) => new NovellConnection(await factory.CreateBoundConnectionAsync(credentials, ct),
+                    TimeSpan.FromSeconds(options.Pool.OperationTimeoutSeconds)),
                 time, logger, metrics)
         {
         }
@@ -165,8 +166,9 @@ namespace Beryllium.Ldap
                     }
                     catch (Exception ex)
                     {
-                        // Broken, or stopped while a request was out: its state is unknown, so it is not used again.
-                        this.Close(account, connection);
+                        // Broken, or stopped while a request was out: its state is unknown, so it is not used again. A
+                        // request may still be under way on it, so the caller does not wait for it to close.
+                        this.Close(account, connection, wait: false);
                         if (attempt > 1 || !IsConnectionError(ex) || cancellationToken.IsCancellationRequested)
                         {
                             throw;
@@ -242,14 +244,14 @@ namespace Beryllium.Ldap
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
-                    this.Close(account, candidate.Connection);
+                    this.Close(account, candidate.Connection, wait: false);
                     this._metrics?.PoolReconnected(account.Dn, "stale");
                     this._logger.LogInformation("Idle LDAP connection of {Account} no longer works ({Error}); opening a new one",
                         account.Dn, Describe(ex));
                 }
                 catch
                 {
-                    this.Close(account, candidate.Connection);
+                    this.Close(account, candidate.Connection, wait: false);
                     throw;
                 }
             }
@@ -269,7 +271,13 @@ namespace Beryllium.Ldap
                     this.ThrowIfBindPaused(account);
                 }
                 connection = await this.OpenAsync(account, cancellationToken);
-                Volatile.Write(ref account.BindWorked, true);
+                // Together, so a connection closing meanwhile (Close resets BindWorked when Open reaches 0) cannot see
+                // this one bound but not yet counted.
+                lock (account.Gate)
+                {
+                    account.Open++;
+                    Volatile.Write(ref account.BindWorked, true);
+                }
             }
             catch (LdapException ex) when (ex.ResultCode == LdapException.InvalidCredentials)
             {
@@ -291,10 +299,6 @@ namespace Beryllium.Ldap
                 {
                     account.FirstBind.Release();
                 }
-            }
-            lock (account.Gate)
-            {
-                account.Open++;
             }
             this._logger.LogDebug("Opened an LDAP connection for {Account}", account.Dn);
             return connection;
@@ -377,7 +381,12 @@ namespace Beryllium.Ldap
             }
         }
 
-        private void Close(Account account, IPooledLdapConnection connection)
+        /// <summary>
+        /// Closes a connection of the pool. With <paramref name="wait"/> false it is closed on the thread pool: after a
+        /// timeout or a stop the request may still hold the connection, and Novell's close can wait for it, which must not
+        /// hold up the caller (a worker, or the service stopping).
+        /// </summary>
+        private void Close(Account account, IPooledLdapConnection connection, bool wait = true)
         {
             lock (account.Gate)
             {
@@ -389,6 +398,18 @@ namespace Beryllium.Ldap
                     Volatile.Write(ref account.BindWorked, false);
                 }
             }
+            if (wait)
+            {
+                this.Dispose(account, connection);
+            }
+            else
+            {
+                _ = Task.Run(() => this.Dispose(account, connection), CancellationToken.None);
+            }
+        }
+
+        private void Dispose(Account account, IPooledLdapConnection connection)
+        {
             try
             {
                 connection.Dispose();
@@ -523,7 +544,9 @@ namespace Beryllium.Ldap
             private async Task LimitAsync(Func<CancellationToken, Task> operation, string name, CancellationToken cancellationToken)
             {
                 using CancellationTokenSource limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                Task pending = operation(limit.Token);
+                // Novell's request methods wait for the answer synchronously before they return a task, so the request
+                // runs on the thread pool: only then can the timeout or a stop end the wait.
+                Task pending = Task.Run(() => operation(limit.Token), CancellationToken.None);
                 try
                 {
                     // WaitAsync gives up even when the library does not honour the token on a pending request.
@@ -544,28 +567,35 @@ namespace Beryllium.Ldap
             }
         }
 
-        /// <summary>A Novell connection as the pool uses it.</summary>
-        private sealed class NovellConnection(LdapConnection connection) : IPooledLdapConnection
+        /// <summary>
+        /// A Novell connection as the pool uses it. Every request carries a client time limit (the operation timeout), so
+        /// a thread waiting in Novell for an answer that never comes is released even when nobody closes the connection;
+        /// <see cref="TimedConnection"/> has already given up on it by then.
+        /// </summary>
+        private sealed class NovellConnection(LdapConnection connection, TimeSpan timeLimit) : IPooledLdapConnection
         {
+            private readonly LdapConstraints _constraints = new() { TimeLimit = Milliseconds(timeLimit), ReferralFollowing = false };
+            private readonly LdapSearchConstraints _search = new() { TimeLimit = Milliseconds(timeLimit), ReferralFollowing = false };
+
             public bool Connected => connection.Connected;
 
-            public Task AddAsync(LdapEntry entry, CancellationToken cancellationToken) => connection.AddAsync(entry, cancellationToken);
+            public Task AddAsync(LdapEntry entry, CancellationToken cancellationToken) => connection.AddAsync(entry, this._constraints, cancellationToken);
 
-            public Task DeleteAsync(string dn, CancellationToken cancellationToken) => connection.DeleteAsync(dn, cancellationToken);
+            public Task DeleteAsync(string dn, CancellationToken cancellationToken) => connection.DeleteAsync(dn, this._constraints, cancellationToken);
 
             public Task ModifyAsync(string dn, LdapModification[] modifications, CancellationToken cancellationToken) =>
-                connection.ModifyAsync(dn, modifications, cancellationToken);
+                connection.ModifyAsync(dn, modifications, this._constraints, cancellationToken);
 
             public Task RenameAsync(string dn, string newRdn, string? newParent, bool deleteOldRdn, CancellationToken cancellationToken) =>
                 newParent is null
-                    ? connection.RenameAsync(dn, newRdn, deleteOldRdn, cancellationToken)
-                    : connection.RenameAsync(dn, newRdn, newParent, deleteOldRdn, cancellationToken);
+                    ? connection.RenameAsync(dn, newRdn, deleteOldRdn, this._constraints, cancellationToken)
+                    : connection.RenameAsync(dn, newRdn, newParent, deleteOldRdn, this._constraints, cancellationToken);
 
             public async Task<bool> ExistsAsync(string dn, CancellationToken cancellationToken)
             {
                 try
                 {
-                    await connection.ReadAsync(dn, ["1.1"], cancellationToken);
+                    await connection.ReadAsync(dn, ["1.1"], this._search, cancellationToken);
                     return true;
                 }
                 catch (LdapException ex) when (ex.ResultCode == LdapException.NoSuchObject)
@@ -578,7 +608,7 @@ namespace Beryllium.Ldap
             {
                 try
                 {
-                    return await connection.CompareAsync(dn, new LdapAttribute(attribute, value), cancellationToken);
+                    return await connection.CompareAsync(dn, new LdapAttribute(attribute, value), this._constraints, cancellationToken);
                 }
                 catch (LdapException ex) when (ex.ResultCode == LdapException.NoSuchAttribute)
                 {
@@ -588,13 +618,15 @@ namespace Beryllium.Ldap
 
             public async Task<int> CountValuesAsync(string dn, string attribute, CancellationToken cancellationToken)
             {
-                LdapEntry entry = await connection.ReadAsync(dn, [attribute], cancellationToken);
+                LdapEntry entry = await connection.ReadAsync(dn, [attribute], this._search, cancellationToken);
                 return entry.GetAttributeSet().TryGetValue(attribute, out LdapAttribute? values) ? values.Size() : 0;
             }
 
-            public Task PingAsync(CancellationToken cancellationToken) => connection.ReadAsync("", ["vendorVersion"], cancellationToken);
+            public Task PingAsync(CancellationToken cancellationToken) => connection.ReadAsync("", ["vendorVersion"], this._search, cancellationToken);
 
             public void Dispose() => connection.Dispose();
+
+            private static int Milliseconds(TimeSpan limit) => (int)Math.Min(int.MaxValue, limit.TotalMilliseconds);
         }
     }
 }

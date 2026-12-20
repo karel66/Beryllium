@@ -239,6 +239,52 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public async Task Modifications_of_one_attribute_are_checked_as_they_build_on_each_other()
+        {
+            this._directory.SetValues(Jane, "member", "x");
+            this._directory.SetValues(Jane, "title", "Engineer");
+            bool lost = false;
+            // Applied, but the answer is lost; tried again, deleting "Engineer" fails because it is gone.
+            this._directory.Script = op => op.StartsWith("modify ", StringComparison.Ordinal) && !lost
+                ? (lost = true, (FakeLdap.Error(LdapException.ServerDown), true)).Item2
+                : (null, false);
+            PluginFilterHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane,
+            [
+                AttributeModification.Replace("member", "a"),
+                AttributeModification.Add("member", "b"),
+                AttributeModification.Delete("member", "a"),
+                AttributeModification.Add("member", "c"),
+                AttributeModification.Delete("title", "Engineer"),
+            ])));
+
+            await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+            Assert.Equal(["b", "c"], this._directory.ValuesOf(Jane, "member"));
+            Assert.Equal(1, this.Records("applied"));
+            Assert.Equal(0, this.Records("failed"));
+        }
+
+        [Fact]
+        public async Task A_modify_whose_end_state_does_not_hold_counts_as_failed()
+        {
+            this._directory.SetValues(Jane, "member", "x");
+            this._directory.SetValues(Jane, "title", "Engineer");
+            bool lost = false;
+            // The first try never reaches the server, and something else removed the title meanwhile.
+            this._directory.Script = op => op.StartsWith("modify ", StringComparison.Ordinal) && !lost
+                ? (lost = true, (FakeLdap.Error(LdapException.ServerDown), false)).Item2
+                : (null, false);
+            PluginFilterHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane,
+                [AttributeModification.Delete("member"), AttributeModification.Add("member", "b"), AttributeModification.Delete("title", "Engineer")])));
+            this._directory.SetValues(Jane, "title");
+
+            await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+            Assert.Equal(["x"], this._directory.ValuesOf(Jane, "member"));
+            Assert.Equal(1, this.Records("failed"));
+        }
+
+        [Fact]
         public async Task A_replayed_event_counts_records_applied_before_the_stop_as_done()
         {
             this._directory.Add("cn=staff,ou=groups,o=org"); // added before the service stopped
