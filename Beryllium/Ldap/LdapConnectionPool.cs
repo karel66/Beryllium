@@ -382,6 +382,12 @@ namespace Beryllium.Ldap
             lock (account.Gate)
             {
                 account.Open--;
+                if (account.Open == 0)
+                {
+                    // Nothing shows the password still works (it may have expired or changed while the pool was idle),
+                    // so the next bind goes alone again.
+                    Volatile.Write(ref account.BindWorked, false);
+                }
             }
             try
             {
@@ -453,7 +459,10 @@ namespace Beryllium.Ldap
             /// <summary><see cref="TimeProvider.GetTimestamp"/> of the last refused bind, or null.</summary>
             public long? BindRefusedAt { get; set; }
 
-            /// <summary>Whether the last bind worked; until then, binds go one at a time (<see cref="FirstBind"/>).</summary>
+            /// <summary>
+            /// Whether the last bind worked and a connection it opened is still open; until then, binds go one at a time
+            /// (<see cref="FirstBind"/>).
+            /// </summary>
             public bool BindWorked;
 
             /// <summary>Lets one caller bind at a time while <see cref="BindWorked"/> is false.</summary>

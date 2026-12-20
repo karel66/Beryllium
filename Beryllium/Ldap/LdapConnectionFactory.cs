@@ -75,17 +75,18 @@ public sealed class LdapConnectionFactory(BerylliumOptions options, ILogger<Ldap
         }
 
         var connection = new LdapConnection(connectionOptions) { ConnectionTimeout = o.ConnectTimeoutSeconds * 1000 };
+        TimeSpan limit = TimeSpan.FromSeconds(Math.Max(1, o.ConnectTimeoutSeconds));
         try
         {
-            await connection.ConnectAsync(o.Host, o.Port, ct);
+            await Limited(() => connection.ConnectAsync(o.Host, o.Port, ct), connection, limit, "connect", ct);
             if (!o.UseSsl && o.UseStartTls)
             {
-                await connection.StartTlsAsync(ct);
+                await Limited(() => connection.StartTlsAsync(ct), connection, limit, "StartTLS", ct);
             }
 
             if (!anonymous)
             {
-                await connection.BindAsync(LdapConnection.LdapV3, bindDn, bindPassword ?? "", ct);
+                await Limited(() => connection.BindAsync(LdapConnection.LdapV3, bindDn, bindPassword ?? "", ct), connection, limit, "bind", ct);
             }
 
             logger.LogDebug("Bound to {Host}:{Port} as {User}", o.Host, o.Port, anonymous ? "(anonymous)" : bindDn);
@@ -93,9 +94,54 @@ public sealed class LdapConnectionFactory(BerylliumOptions options, ILogger<Ldap
         }
         catch
         {
-            connection.Dispose();
+            // Not waited for: after a timeout, the step still under way may hold the lock that closing needs.
+            _ = Task.Run(() =>
+            {
+                try { connection.Dispose(); } catch { /* already broken */ }
+            }, CancellationToken.None);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Waits for one step of opening <paramref name="connection"/> (or another request on it) for at most
+    /// <paramref name="limit"/>. Novell's TCP connect has a timeout, but the TLS handshake, the bind and other requests
+    /// wait for the server's answer for ever, so a server that accepts the connection and then stalls would hang the
+    /// session start or a check thread. Novell's async methods wait for the answer synchronously (Monitor.Wait) before
+    /// they return a task, so the step runs on the thread pool: only then can the caller stop waiting. On timeout or
+    /// cancellation the connection is dropped, without waiting (a StartTLS under way holds the lock Disconnect needs, so
+    /// that thread may stay blocked until the server closes the connection), and the step's late failure is observed.
+    /// </summary>
+    internal static async Task Limited(Func<Task> start, LdapConnection connection, TimeSpan limit, string what, CancellationToken ct)
+    {
+        Task step = Task.Run(start, CancellationToken.None);
+        try
+        {
+            await step.WaitAsync(limit, ct);
+        }
+        catch (Exception ex) when (ex is TimeoutException or OperationCanceledException && !step.IsCompleted)
+        {
+            _ = step.ContinueWith(static t => t.Exception, TaskScheduler.Default);
+            _ = Task.Run(() =>
+            {
+                try { connection.Disconnect(); } catch { /* already broken */ }
+            }, CancellationToken.None);
+            if (ex is TimeoutException)
+            {
+                string why = $"No answer to the {what} within {limit.TotalSeconds:0} s.";
+                throw new LdapException(why, LdapException.LdapTimeout, why);
+            }
+            throw;
+        }
+    }
+
+    /// <inheritdoc cref="Limited(Func{Task}, LdapConnection, TimeSpan, string, CancellationToken)"/>
+    internal static async Task<T> Limited<T>(Func<Task<T>> start, LdapConnection connection, TimeSpan limit, string what, CancellationToken ct)
+    {
+        T result = default!;
+        // A block body, so the lambda is a Func<Task> and this calls the overload above, not itself.
+        await Limited(async () => { result = await start(); }, connection, limit, what, ct);
+        return result;
     }
 
     private bool ValidateCertificate(object sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors)

@@ -131,6 +131,39 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public async Task Once_every_connection_has_closed_idle_callers_bind_one_at_a_time_again()
+        {
+            int binds = 0;
+            bool refuse = false;
+            TaskCompletionSource answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            using LdapConnectionPool pool = this.Create(workers: 4, connect: async (credentials, ct) =>
+            {
+                if (!Volatile.Read(ref refuse))
+                {
+                    return await this._directory.ConnectAsync(credentials, ct);
+                }
+                Interlocked.Increment(ref binds);
+                await answer.Task;
+                throw FakeLdap.Error(LdapException.InvalidCredentials);
+            });
+            await pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken); // the bind works
+            this._time.Advance(TimeSpan.FromSeconds(300));
+            pool.CloseIdle(); // nothing open any more
+            Volatile.Write(ref refuse, true); // the password expired meanwhile
+
+            Task[] calls = [.. Enumerable.Range(0, 4).Select(_ => pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken))];
+            await Task.Delay(100, TestContext.Current.CancellationToken);
+            answer.SetResult();
+
+            foreach (Task call in calls)
+            {
+                LdapException ex = await Assert.ThrowsAsync<LdapException>(() => call.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+                Assert.Equal(LdapException.InvalidCredentials, ex.ResultCode);
+            }
+            Assert.Equal(1, binds);
+        }
+
+        [Fact]
         public async Task Once_a_bind_has_worked_connections_open_side_by_side()
         {
             int opening = 0, most = 0;

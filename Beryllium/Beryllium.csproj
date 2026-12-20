@@ -15,6 +15,23 @@
     <ProjectReference Include="..\Beryllium.API\Beryllium.API.csproj" />
   </ItemGroup>
 
+  <!-- Debug builds only: the test handler assembly, so that `dotnet run` (Development settings) has a handler to load. -->
+  <ItemGroup Condition="'$(Configuration)' == 'Debug'">
+    <ProjectReference Include="..\Beryllium.Tests.Plugin\Beryllium.Tests.Plugin.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <Target Name="CopyTestPlugin" AfterTargets="Build" Condition="'$(Configuration)' == 'Debug'">
+    <MSBuild Projects="..\Beryllium.Tests.Plugin\Beryllium.Tests.Plugin.csproj" Targets="GetTargetPath">
+      <Output TaskParameter="TargetOutputs" ItemName="TestPluginAssembly" />
+    </MSBuild>
+    <ItemGroup>
+      <TestPluginFile Include="@(TestPluginAssembly)" />
+      <TestPluginFile Include="@(TestPluginAssembly->'%(RootDir)%(Directory)Beryllium.Tests.Plugin.deps.json')" />
+      <TestPluginFile Include="@(TestPluginAssembly->'%(RootDir)%(Directory)Beryllium.API.dll')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(TestPluginFile)" DestinationFolder="$(OutDir)Handlers\Beryllium.Tests.Plugin" SkipUnchangedFiles="true" />
+  </Target>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.1" />

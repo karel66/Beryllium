@@ -12,7 +12,7 @@ Beryllium is a .NET 10 Windows service. It watches NetIQ/OpenText eDirectory thr
   - `Options/`, `Diagnostics/` (metrics, telemetry error log; the pipeline and the pool report to the metrics through `IQueueGauge`/`IPoolGauge`, so `Diagnostics/` depends on no other folder), `Logging/` (Serilog rolling files)
 - `Beryllium.API/`: class library (`net10.0`, no Windows dependency) that handler assemblies reference: `IDirectoryChangeHandler` (the plugin contract), `TransientHandlerException` (ask for a retry), and the types a change is reported as, `DirectoryChangeEvent` (with `DirectoryChangeType`, `AttributeChange`, `AttributeChangeKind`), and what a handler returns, `HandlerResponse` and the change records `AddEntry`, `DeleteEntry`, `ModifyEntry` and `RenameEntry` (with `EntryAttribute`, `AttributeModification`). Namespace `Beryllium.API`. Changing these types breaks handler assemblies built against the old ones. Keep the project free of service dependencies so that handlers can reference it.
 - `Beryllium.Tests/`: xUnit v3 on Microsoft.Testing.Platform (set in `global.json`). `Integration/` holds the live-directory tests.
-- `Beryllium.Tests.Plugin/`: a handler assembly (`EchoHandler`) the tests load; the test build copies it to `Handlers\Beryllium.Tests.Plugin` next to the test exe.
+- `Beryllium.Tests.Plugin/`: a handler assembly (`EchoHandler`) the tests load; the test build copies it to `Handlers\Beryllium.Tests.Plugin` next to the test exe, and Debug builds of the service next to `Beryllium.exe`, so `dotnet run` with the Development settings (filters using it) has a handler to load. Release builds and publishing leave it out.
 - `config/appsettings.json`: template for the server settings file. `dotnet run` picks it up too.
 
 ## Build and test

@@ -39,7 +39,9 @@ public sealed class EdirEventStream : IAsyncDisposable
             EdirEvents.MonitorEventsRequestOid,
             EdirEvents.EncodeMonitorRequest(eventTypes, EdirEventResultType.Success));
 
-        LdapResponseQueue queue = await _connection.ExtendedOperationAsync(request, (LdapConstraints?)null, (LdapResponseQueue?)null, ct);
+        LdapResponseQueue queue = await LdapConnectionFactory.Limited(
+            () => _connection.ExtendedOperationAsync(request, (LdapConstraints?)null, (LdapResponseQueue?)null, ct),
+            _connection, TimeSpan.FromSeconds(Math.Max(1, o.ConnectTimeoutSeconds)), "Monitor Events request", ct);
 
         _logger.LogInformation("Monitoring eDirectory events on {Host}:{Port}: {Types}",
             o.Host, o.Port, string.Join(", ", eventTypes.Select(t => new EdirEvent(t, 0, 0).TypeName)));

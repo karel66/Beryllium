@@ -74,6 +74,15 @@ namespace Beryllium.Tests
         [InlineData("cn=jane,ou=users")]
         [InlineData("jane")]
         [InlineData("cn=a;cn=b")]
+        [InlineData("cn=jane\\")]
+        [InlineData("cn=jane\\\\\\")]
+        [InlineData("=jane")]
+        [InlineData("cn=")]
+        [InlineData("cn=jane+")]
+        [InlineData("cn=jane+=x")]
+        [InlineData("cn=jane+uid=")]
+        [InlineData("-cn=jane")]
+        [InlineData("c n=jane")]
         public void A_new_rdn_that_is_not_one_rdn_is_refused(string rdn) =>
             Assert.Throws<ArgumentException>(() => new RenameEntry("cn=x,o=org", rdn));
 
@@ -81,6 +90,9 @@ namespace Beryllium.Tests
         [InlineData(@"cn=Doe\, Jane")]
         [InlineData("cn=jane+uid=7")]
         [InlineData("2.5.4.3=jane")]
+        [InlineData(@"cn=jane\\")]
+        [InlineData(@"cn=a\=b")]
+        [InlineData(@"cn=a\2Cb")]
         public void A_new_rdn_may_have_escaped_commas_and_several_values(string rdn) =>
             Assert.Equal(rdn, new RenameEntry("cn=x,o=org", rdn).NewRdn);
 

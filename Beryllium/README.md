@@ -18,7 +18,7 @@ A .NET 10 Windows service that watches NetIQ/OpenText eDirectory and reports obj
 - **Worker threads and one handler per filter**: events that pass the check go to the filter's delivery worker. Each filter has one worker by default; a worker is an asynchronous loop on the thread pool (named `Filter <name>` in logs) with its own queue and no LDAP connection, so filters run in parallel and a slow handler only delays its own filter. With one worker, a filter's changes are handled one at a time in event order; across filters there is no ordering.
 - **More workers per filter**: set a filter's `"Workers": 4` (1 to 32) to handle different entries in parallel. Each event goes to a worker (`Filter <name> #2`, ...) chosen by its entry's DN, so changes to one entry are still handled one at a time and in event order; changes to different entries are not ordered against each other. A rename or move goes to the worker of the new DN, where the entry's later changes go too; changes still queued under the old DN may be sent alongside it. Events replayed after a restart go to the same worker as before. The filter's handler is shared, so with `Workers` above 1 it gets up to that many calls at once (never two for the same entry). When the handler reports a transient failure, the workers of a filter wait together: after a failure none of them calls the handler until the wait is over, then one hands over a probe, and the others go on once it gets through (see **Retries**). The service refuses to start if `Workers` is outside 1 to 32. When a session ends on its own, the check threads finish what is queued and then the workers do, within 30 seconds in all; a thread still busy then is cancelled (a check thread's LDAP connection is dropped; queued events stay on disk for the next session). Stopping the service, also during that wait, cancels check threads and workers at once, without waiting on retries, and leaves in-flight and queued events on disk (with `PersistPendingEvents` off they are dropped, with a warning naming how many); if a handler ignores cancellation, shutdown waits up to 10 seconds (the host allows 25 seconds in all) and the next session waits for it to return (logging a warning once a minute), so an entry's changes are never handled by two threads at once.
 - **Loopback prevention**: `Beryllium:WriterAccount` (`{ "User": "<dn>", "Password": "…" }`) is the one account Beryllium writes back as (see *Write-back*). Changes whose perpetrator is that DN are reported to no filter (compared case-insensitively, ignoring spaces around `,` and `=`), so no handler reacts to writes made on any handler's behalf. They are dropped on the reader side, before they are checked, queued or saved, and logged at `Debug`. Without a `Password` the account only marks changes to skip; without a `WriterAccount` nothing is skipped and nothing is written back. Changes made by other tools under that account are not reported either, so give Beryllium an account of its own. The service refuses to start if its user is not an LDAP DN. Verified live by the loopback integration test: two filters watch a temporary container; a change by the monitor's account (`Beryllium:Credentials`) reaches both, a change by the `WriterAccount` reaches neither.
-- **Handlers**: every filter names the .NET assembly that handles its changes in `"Assembly": "Acme.Handlers"` (see *Handler assemblies*); the service refuses to start if a filter has none, or if the assembly is missing or has no handler class. Each filter gets its own handler object, which lives as long as the monitoring session. Every change is written to the log file (and to the console in a console run) before the handler gets it, as a `DirectoryChangeEvent`.
+- **Handlers**: every filter names the .NET assembly that handles its changes in `"Assembly": "Acme.Handlers"` (see *Handler assemblies*); the service refuses to start if a filter has none, or if the assembly is missing or has no handler class. Each filter gets its own handler object, created when the service starts and kept until it stops, across reconnects. Every change is written to the log file (and to the console in a console run) before the handler gets it, as a `DirectoryChangeEvent`.
 - **Retries**: a handler that throws `Beryllium.API.TransientHandlerException` (the system it talks to is down or busy) gets the same event again after 1 s, doubling up to `Handlers:MaxRetryDelaySeconds` (300), each wait randomized by ±25 % so filters sharing a system do not retry in step, or after the exception's `RetryAfter` (plus up to 25 %, never earlier), until it succeeds. Calls already under way when the wait starts do not double it, but a longer `RetryAfter` from one of them makes it longer. The wait is per filter, not per worker: while it runs none of the filter's workers calls the handler, so a system that is coming back is not hit by every worker at once. When the wait is over, one worker hands its event over as a probe: another transient failure starts a wait twice as long, while any other outcome (success, or any other exception) lets all workers go on and resets the wait to 1 s; the filter's later events wait (with more than one worker, only those on the same worker), keeping the order, and stay in `pending.db`. Any other exception is logged as an error and the event is dropped: it is not handed over again. Since delivery is at least once (a stop or reconnect during a retry hands the event over again later), a handler should ignore a `DeliveryId` it has seen.
 
 ## eDirectory prerequisites
@@ -154,7 +154,7 @@ public sealed class UserHandler(IConfigurationSection settings, ILogger<UserHand
   it must be thread-safe. Calls are cancelled when the service stops; a handler that ignores the token delays shutdown.
 - **Result**: a `HandlerResponse` of change records, applied as described in *Write-back*; `null` means nothing to write
   back. `TransientHandlerException` asks for the event again (see *Retries*); any other exception drops it.
-- **Disposal**: a handler that implements `IDisposable` or `IAsyncDisposable` is disposed when the session ends.
+- **Disposal**: a handler that implements `IDisposable` or `IAsyncDisposable` is disposed when the service stops (not when the event stream reconnects). One whose worker is still inside it at shutdown is not disposed.
 - **Loading**: each assembly is loaded once, in a load context of its own, so handlers can use their own versions of
   libraries: a library in the handler's folder is the handler's even when the service has its own copy, and only what
   the handler does not bring (the .NET framework) is the service's. `Beryllium.API` and the `Microsoft.Extensions.*`
@@ -193,7 +193,8 @@ return new HandlerResponse(
   `Replace` or `Delete` with no values removes the attribute. An attribute named twice in an `AddEntry` (in any case)
   gets the values of both. A record is a plain value: its constructor checks it
   (a blank DN, an `AddEntry` without attributes, an `Add` without values, an attribute name that does not start with a
-  letter or digit, and a new RDN that is not one RDN, such as a whole DN, throw `ArgumentException`), and `HandlerResponse`
+  letter or digit, and a new RDN that is not one RDN, such as a whole DN, a part without an attribute type or value, or one ending in an
+  unescaped `\`, throw `ArgumentException`), and `HandlerResponse`
   and each record copy their lists, so changing a list afterwards changes nothing. Beryllium does not otherwise parse
   DNs; eDirectory refuses a bad one. A `,` in an RDN value is escaped (`cn=Doe\, Jane`); to move an entry, set `NewSuperior`.
 - **Nothing to apply**: `null`, `HandlerResponse.None`, or a response with no records. No connection is opened.
@@ -219,7 +220,8 @@ return new HandlerResponse(
   locked), it is not tried again: the records not yet applied count as failed, an error names the account, and the
   event is done. For `Pool:BindPauseSeconds` after that, write-back does not bind at all (responses of every filter
   fail at once with the same error), so retries from every worker cannot trip intruder detection and lock the account.
-  Until a bind has worked (at startup, and again after a refusal), write-backs bind one at a time, so when the first
+  Until a bind has worked (at startup, again after a refusal, and once every connection has been closed as idle, since
+  the password may have expired meanwhile), write-backs bind one at a time, so when the first
   responses of many workers arrive together with a wrong password, eDirectory sees one failed bind, not one per worker.
 - **Refused by eDirectory**: any other LDAP error (no rights, schema violation, no such object, ...) is logged as an error
   with the record's number, DN, change type and the server's message, e.g. "record 3 (cn=jane,ou=users,o=org, modify)", and counted as failed. The records after it
@@ -233,9 +235,12 @@ drop idle connections without telling the client, so a connection idle for `Vali
 DSE read before it is used, and one idle for `IdleTimeoutSeconds` is closed. A connection that breaks during a write is
 closed, and the write goes on over a new one. The library sets no time limit on writes, so Beryllium does: an operation
 with no answer within `OperationTimeoutSeconds` closes its connection and goes on over a new one, as for a broken one.
-The library limits only the TCP connect (`ConnectTimeoutSeconds`), so opening a connection, TLS handshake and bind
-included, is limited to `ConnectTimeoutSeconds` plus `OperationTimeoutSeconds`; past that it fails as an LDAP timeout,
-and the write is tried again as for a server that is down.
+The library limits only the TCP connect, so Beryllium limits the TLS handshake and the bind of every connection (the
+event stream's, the filter checks' and the pool's) to `ConnectTimeoutSeconds` each, and the Monitor Events request too;
+past that the connection is dropped and it fails as an LDAP timeout, so a server that accepts connections and then
+stalls makes the session reconnect instead of hanging it. Opening a pool connection is also limited to
+`ConnectTimeoutSeconds` plus `OperationTimeoutSeconds` in all; a write that fails this way is tried again as for a
+server that is down.
 
 | Setting | Default | Meaning |
 |---|---|---|
