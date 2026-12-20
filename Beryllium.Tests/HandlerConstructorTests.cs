@@ -69,6 +69,7 @@ namespace Beryllium.Tests
         {
             BerylliumOptions options = new()
             {
+                Host = "ldap.test",
                 Filters = [new MonitoredSearch { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name }],
             };
 

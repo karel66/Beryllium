@@ -320,6 +320,7 @@ namespace Beryllium.Tests
         {
             BerylliumOptions options = new()
             {
+                Host = "ldap.test",
                 Filters = [new MonitoredSearch { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, Filter = filter }],
             };
 
@@ -337,6 +338,7 @@ namespace Beryllium.Tests
         {
             BerylliumOptions options = new()
             {
+                Host = "ldap.test",
                 Filters = [new MonitoredSearch { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, Filter = filter }],
             };
 
@@ -406,7 +408,12 @@ namespace Beryllium.Tests
         [InlineData(33)]
         public void FilterCheckWorkers_outside_1_to_32_are_refused(int checkers)
         {
-            BerylliumOptions options = new() { FilterCheckWorkers = checkers };
+            BerylliumOptions options = new()
+            {
+                Host = "ldap.test",
+                FilterCheckWorkers = checkers,
+                Filters = [new MonitoredSearch { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name }],
+            };
             ValidateOptionsResult result = new SettingsValidator().Validate(null, options);
             Assert.True(result.Failed);
             Assert.Contains($"Beryllium:FilterCheckWorkers: {checkers} is not between 1 and 32.", result.FailureMessage);

@@ -72,7 +72,7 @@ The connection settings are checked at startup, and a value out of range stops t
 | `Port` | `636` | LDAP port, 1 to 65535 |
 | `ConnectTimeoutSeconds` | `30` | longest wait for each step of opening a connection (TCP connect, TLS, bind), 1 to 3600 |
 | `KeepAliveSeconds` | `60` | interval of the root DSE read that checks the event connection is alive, 0 (off) to 86400 |
-| `ReconnectDelaySeconds` | `5` | first wait before reconnecting after the event stream is lost, 1 to 86400; it doubles from there |
+| `ReconnectDelaySeconds` | `5` | first wait before reconnecting after the event stream is lost, 1 to 86400; it doubles from there, each wait randomized by ±25 % (never above `MaxReconnectDelaySeconds`) so services that lost the same server do not all reconnect at once, and starts again from here after a session that ran over 5 minutes |
 | `MaxReconnectDelaySeconds` | `300` | longest wait between reconnects, from `ReconnectDelaySeconds` to 86400 |
 
 A filter's `BaseDn` must be an LDAP DN (`ou=users,o=org`).

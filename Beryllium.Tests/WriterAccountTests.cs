@@ -17,6 +17,7 @@ namespace Beryllium.Tests
 
         private static BerylliumOptions Options(string? user, string? password = null) => new()
         {
+            Host = "ldap.test",
             WriterAccount = user is null && password is null ? null : new Credentials { User = user, Password = password },
             Filters = [Filter("users")],
         };

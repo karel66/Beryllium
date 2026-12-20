@@ -1,8 +1,9 @@
-namespace Beryllium.Handlers
+namespace Beryllium
 {
     /// <summary>
-    /// The waits between retries of a handler call (<see cref="RetryGate"/>) and of a write-back (<see cref="WriteBack"/>):
-    /// 1 second, doubling up to a maximum, each randomized by ±25 % so filters and services sharing a system do not
+    /// The waits between retries of a handler call (<see cref="Handlers.RetryGate"/>), of a write-back
+    /// (<see cref="Handlers.WriteBack"/>) and between event monitoring sessions (<see cref="Monitoring.EventMonitor"/>):
+    /// doubling up to a maximum, each randomized by ±25 % so filters and services sharing a system do not
     /// retry in step.
     /// </summary>
     internal static class Backoff

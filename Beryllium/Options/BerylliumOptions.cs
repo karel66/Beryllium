@@ -313,7 +313,8 @@ namespace Beryllium.Options
     }
 
     /// <summary>
-    /// Fails startup when the monitor's credentials are half configured, its user is not an LDAP DN or its password does
+    /// Checks every Beryllium setting at startup. It fails when Host is missing, when there is no filter or a filter has
+    /// no name or base DN, when filter names repeat or hold characters a file name cannot, when the monitor's credentials are half configured, its user is not an LDAP DN or its password does
     /// not decrypt on this computer, when the WriterAccount is not an LDAP DN or has a password that does not decrypt, when
     /// a filter's handler assembly is missing, does not load, has no single handler class or (with <paramref name="services"/>)
     /// no constructor the service can call, when a filter's base DN is not a DN, or when the connection, Handlers, Pool or
@@ -333,6 +334,7 @@ namespace Beryllium.Options
         {
             List<string> problems =
             [
+                .. FilterListProblems(options),
                 .. options.ConnectionProblems(),
                 .. this.UnknownAccountKeys(nameof(BerylliumOptions.Credentials)),
                 .. this.UnknownAccountKeys(nameof(BerylliumOptions.WriterAccount)),
@@ -359,6 +361,31 @@ namespace Beryllium.Options
             return problems.Count == 0
                 ? Microsoft.Extensions.Options.ValidateOptionsResult.Success
                 : Microsoft.Extensions.Options.ValidateOptionsResult.Fail(problems);
+        }
+
+        /// <summary>The host and the filter list as a whole: at least one filter, each named and with a base DN, names unique and usable in file names.</summary>
+        private static IEnumerable<string> FilterListProblems(BerylliumOptions options)
+        {
+            if (string.IsNullOrWhiteSpace(options.Host))
+            {
+                yield return $"{BerylliumOptions.SectionName}:Host is required.";
+            }
+            if (options.Filters.Count == 0)
+            {
+                yield return $"At least one entry in {BerylliumOptions.SectionName}:Filters is required.";
+            }
+            if (!options.Filters.All(static s => !string.IsNullOrWhiteSpace(s.Name) && !string.IsNullOrWhiteSpace(s.BaseDn)))
+            {
+                yield return $"Every entry in {BerylliumOptions.SectionName}:Filters needs a Name and BaseDn.";
+            }
+            if (options.Filters.Select(static s => s.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != options.Filters.Count)
+            {
+                yield return $"Names in {BerylliumOptions.SectionName}:Filters must be unique.";
+            }
+            if (!options.Filters.All(static s => s.Name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0))
+            {
+                yield return $"Names in {BerylliumOptions.SectionName}:Filters must not contain characters a file name cannot hold (\\ / : * ? \" < > |); they appear in logs, metrics and the --pending listing.";
+            }
         }
 
         /// <summary>

@@ -1,6 +1,7 @@
 using Beryllium.Options;
 
 using Serilog;
+using Serilog.Configuration;
 using Serilog.Core;
 using Serilog.Events;
 
@@ -49,27 +50,13 @@ namespace Beryllium.Logging
                 .MinimumLevel.Is(options.MinimumLevel)
                 // Overrides only quiet framework sources; they never go below the configured minimum level.
                 .MinimumLevel.Override("Microsoft", AtLeast(options.MinimumLevel, LogEventLevel.Warning))
-                .MinimumLevel.Override("Microsoft.Hosting.Lifetime", AtLeast(options.MinimumLevel, LogEventLevel.Information))
-                .WriteTo.File(
-                    Path.Combine(directory, FileName(options.RollingInterval)),
-                    rollingInterval: options.RollingInterval,
-                    retainedFileCountLimit: options.RetainedFileCount,
-                    fileSizeLimitBytes: options.FileSizeLimitMB * 1024L * 1024L,
-                    rollOnFileSizeLimit: true,
-                    outputTemplate: OutputTemplate);
+                .MinimumLevel.Override("Microsoft.Hosting.Lifetime", AtLeast(options.MinimumLevel, LogEventLevel.Information));
+            RollingFile(config.WriteTo, mainLog, options);
 
             foreach ((FilterTraceFile trace, string path) in traceFiles)
             {
                 string filter = trace.Filter;
-                config.WriteTo.Logger(sub => sub
-                    .Filter.ByIncludingOnly(e => IsAbout(e, filter))
-                    .WriteTo.File(
-                        path,
-                        rollingInterval: options.RollingInterval,
-                        retainedFileCountLimit: options.RetainedFileCount,
-                        fileSizeLimitBytes: options.FileSizeLimitMB * 1024L * 1024L,
-                        rollOnFileSizeLimit: true,
-                        outputTemplate: OutputTemplate));
+                config.WriteTo.Logger(sub => RollingFile(sub.Filter.ByIncludingOnly(e => IsAbout(e, filter)).WriteTo, path, options));
             }
 
             if (writeToConsole)
@@ -79,6 +66,16 @@ namespace Beryllium.Logging
 
             return config.CreateLogger();
         }
+
+        /// <summary>The main log and the trace files roll, are kept and are limited in size the same way.</summary>
+        private static LoggerConfiguration RollingFile(LoggerSinkConfiguration writeTo, string path, FileLoggingOptions options) =>
+            writeTo.File(
+                path,
+                rollingInterval: options.RollingInterval,
+                retainedFileCountLimit: options.RetainedFileCount,
+                fileSizeLimitBytes: options.FileSizeLimitMB * 1024L * 1024L,
+                rollOnFileSizeLimit: true,
+                outputTemplate: OutputTemplate);
 
         /// <summary>Filter names are unique ignoring case (the settings validation checks it), so they match that way here too.</summary>
         private static bool IsAbout(LogEvent e, string filter) =>

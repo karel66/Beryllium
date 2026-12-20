@@ -28,8 +28,9 @@ namespace Beryllium.Monitoring
     /// are saved unchecked, so events that were queued when the service stopped or the session ended are handled by the
     /// next session, before new ones. eDirectory cannot replay events, though: changes
     /// made while no stream is open (service stopped, connection lost) are not reported. Each reconnect logs the gap.
+    /// The host runs it as a hosted service for as long as the service runs.
     /// </summary>
-    public sealed class EventMonitor
+    public sealed class EventMonitor : BackgroundService
     {
         private static readonly TimeSpan WorkerStopTimeout = TimeSpan.FromSeconds(30);
         private static readonly TimeSpan WorkerCancelTimeout = TimeSpan.FromSeconds(10);
@@ -38,6 +39,7 @@ namespace Beryllium.Monitoring
         private readonly LdapConnectionFactory _connectionFactory;
         private readonly IFilterHandlerFactory _handlerFactory;
         private readonly ILogger _logger;
+        private readonly TimeProvider _time;
         private readonly BerylliumMetrics? _metrics;
         private readonly HashSet<string> _ignored;
         private readonly HashSet<string> _passwordAttributes;
@@ -66,8 +68,10 @@ namespace Beryllium.Monitoring
             LdapConnectionFactory connectionFactory,
             IFilterHandlerFactory handlerFactory,
             ILogger<EventMonitor> logger,
-            BerylliumMetrics? metrics = null)
+            BerylliumMetrics? metrics = null,
+            TimeProvider? time = null)
         {
+            this._time = time ?? TimeProvider.System;
             this._options = options;
             this._connectionFactory = connectionFactory;
             this._handlerFactory = handlerFactory;
@@ -91,6 +95,13 @@ namespace Beryllium.Monitoring
                 }
             };
             this.ConnectReader = async ct => await this._connectionFactory.CreateBoundConnectionAsync(ct);
+        }
+
+        protected override Task ExecuteAsync(CancellationToken stoppingToken)
+        {
+            this._logger.LogInformation("eDirectory monitor starting: {Host}:{Port}, {Count} filter(s)",
+                this._options.Host, this._options.Port, this._options.Filters.Count);
+            return this.RunAsync(stoppingToken);
         }
 
         public async Task RunAsync(CancellationToken stoppingToken)
@@ -125,7 +136,8 @@ namespace Beryllium.Monitoring
 
                 while (!stoppingToken.IsCancellationRequested)
                 {
-                    DateTimeOffset started = DateTimeOffset.UtcNow;
+                    long started = this._time.GetTimestamp();
+                    Exception? failure = null;
                     try
                     {
                         await RunSessionAsync(handlers, stoppingToken);
@@ -136,18 +148,25 @@ namespace Beryllium.Monitoring
                     }
                     catch (Exception ex)
                     {
-                        this._metrics?.SessionFailed();
-                        this._logger.LogError(ex, "eDirectory event monitoring failed; reconnecting in {DelaySeconds} s", delay.TotalSeconds);
+                        failure = ex;
                     }
 
                     // A session that ran for a while counts as healthy: reset the back-off.
-                    if (DateTimeOffset.UtcNow - started > TimeSpan.FromMinutes(5))
+                    if (this._time.GetElapsedTime(started) > TimeSpan.FromMinutes(5))
                     {
                         delay = initialDelay;
                     }
 
-                    await Task.Delay(delay, stoppingToken);
-                    delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, maxDelay.Ticks));
+                    // Randomized, so services that lost the same server do not all reconnect at the same moment.
+                    TimeSpan wait = Backoff.Jitter(delay, maxDelay, Random.Shared.NextDouble());
+                    if (failure is not null)
+                    {
+                        this._metrics?.SessionFailed();
+                        this._logger.LogError(failure, "eDirectory event monitoring failed; reconnecting in {DelaySeconds:0.#} s", wait.TotalSeconds);
+                    }
+
+                    await Task.Delay(wait, this._time, stoppingToken);
+                    delay = Backoff.Double(delay, maxDelay);
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

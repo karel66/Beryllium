@@ -105,53 +105,26 @@ namespace Beryllium.Ldap
 
         /// <summary>
         /// Waits for one step of opening <paramref name="connection"/> (or another request on it) for at most
-        /// <paramref name="limit"/>. Novell's TCP connect has a timeout, but the TLS handshake, the bind and other requests
-        /// wait for the server's answer for ever, so a server that accepts the connection and then stalls would hang the
-        /// session start or a check thread. Novell's async methods wait for the answer synchronously (Monitor.Wait) before
-        /// they return a task, so the step runs on the thread pool: only then can the caller stop waiting. On timeout or
-        /// cancellation the connection is dropped, without waiting (a StartTLS under way holds the lock Disconnect needs, so
-        /// that thread may stay blocked until the server closes the connection), and the step's late failure is observed.
-        /// A step that finishes just as the wait times out counts with its own result or error, so the caller sees either
-        /// that or an LDAP timeout (a connection error), never a bare <see cref="TimeoutException"/>.
+        /// <paramref name="limit"/> (see <see cref="LdapWait"/>). Novell's TCP connect has a timeout, but the TLS handshake,
+        /// the bind and other requests wait for the server's answer for ever, so a server that accepts the connection and
+        /// then stalls would hang the session start or a check thread. On timeout or cancellation the connection is
+        /// dropped, without waiting (a StartTLS under way holds the lock Disconnect needs, so that thread may stay blocked
+        /// until the server closes the connection).
         /// </summary>
-        internal static async Task Limited(Func<Task> start, LdapConnection connection, TimeSpan limit, string what, CancellationToken ct)
-        {
-            Task step = Task.Run(start, CancellationToken.None);
-            try
-            {
-                await step.WaitAsync(limit, ct);
-            }
-            catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
-            {
-                if (step.IsCompleted && !ct.IsCancellationRequested)
-                {
-                    // The step finished just as the wait timed out: its own result or error counts.
-                    await step;
-                    return;
-                }
-
-                _ = step.ContinueWith(static t => t.Exception, TaskScheduler.Default);
-                _ = Task.Run(() =>
-                {
-                    try { connection.Disconnect(); } catch { /* already broken */ }
-                }, CancellationToken.None);
-                if (ex is TimeoutException)
-                {
-                    string why = $"No answer to the {what} within {limit.TotalSeconds:0} s.";
-                    throw new LdapException(why, LdapException.LdapTimeout, why);
-                }
-                throw;
-            }
-        }
+        internal static Task Limited(Func<Task> start, LdapConnection connection, TimeSpan limit, string what, CancellationToken ct) =>
+            LdapWait.LimitAsync(_ => start(), limit, TimeProvider.System, $"No answer to the {what} within {limit.TotalSeconds:0} s.",
+                _ => Drop(connection), ct);
 
         /// <inheritdoc cref="Limited(Func{Task}, LdapConnection, TimeSpan, string, CancellationToken)"/>
-        internal static async Task<T> Limited<T>(Func<Task<T>> start, LdapConnection connection, TimeSpan limit, string what, CancellationToken ct)
-        {
-            T result = default!;
-            // A block body, so the lambda is a Func<Task> and this calls the overload above, not itself.
-            await Limited(async () => { result = await start(); }, connection, limit, what, ct);
-            return result;
-        }
+        internal static Task<T> Limited<T>(Func<Task<T>> start, LdapConnection connection, TimeSpan limit, string what, CancellationToken ct) =>
+            LdapWait.LimitAsync(_ => start(), limit, TimeProvider.System, $"No answer to the {what} within {limit.TotalSeconds:0} s.",
+                _ => Drop(connection), ct);
+
+        private static void Drop(LdapConnection connection) =>
+            _ = Task.Run(() =>
+            {
+                try { connection.Disconnect(); } catch { /* already broken */ }
+            }, CancellationToken.None);
 
         private bool ValidateCertificate(object sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors)
         {

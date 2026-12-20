@@ -73,18 +73,10 @@ namespace Beryllium
         {
             services.AddOptions<BerylliumOptions>()
                 .Bind(this.Configuration.GetSection(BerylliumOptions.SectionName))
-                .Validate(o => !string.IsNullOrWhiteSpace(o.Host), "Beryllium:Host is required.")
-                .Validate(o => o.Filters.Count > 0, "At least one entry in Beryllium:Filters is required.")
-                .Validate(o => o.Filters.All(s => !string.IsNullOrWhiteSpace(s.Name) && !string.IsNullOrWhiteSpace(s.BaseDn)),
-                    "Every entry in Beryllium:Filters needs a Name and BaseDn.")
-                .Validate(o => o.Filters.Select(s => s.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() == o.Filters.Count,
-                    "Names in Beryllium:Filters must be unique.")
-                .Validate(o => o.Filters.All(s => s.Name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0),
-                    "Names in Beryllium:Filters must not contain characters a file name cannot hold (\\ / : * ? \" < > |); they appear in logs, metrics and the --pending listing.")
                 .ValidateOnStart();
             // One loader for the validation and the filters, so the handler classes checked at startup are the ones used.
             services.AddSingleton(_ => new HandlerAssemblyLoader(baseDirectory)); // Handlers:Path is relative to the service's folder
-            services.AddSingleton<IValidateOptions<BerylliumOptions>, SettingsValidator>(); // passwords, writer account, handler assemblies
+            services.AddSingleton<IValidateOptions<BerylliumOptions>, SettingsValidator>(); // every Beryllium setting
 
             services.TryAddSingleton(TimeProvider.System);
 
@@ -94,12 +86,12 @@ namespace Beryllium
             services.AddSingleton<LdapConnectionPool>(); // the WriterAccount's write-back connections, closed at exit
             services.AddSingleton(sp => sp.GetRequiredService<IOptions<BerylliumOptions>>().Value);
             services.AddSingleton<EventMonitor>();
+            services.AddHostedService(static sp => sp.GetRequiredService<EventMonitor>()); // runs until the service stops
             services.AddSingleton<IFilterHandlerFactory, FilterHandlerFactory>(); // every filter -> its assembly's handler
 
             // A stop waits up to 5 s for the event stream to close and 10 s for cancelled workers; keep a margin over that.
             services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(25));
 
-            services.AddHostedService<Worker>();
         }
 
         /// <summary>

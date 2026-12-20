@@ -172,6 +172,7 @@ namespace Beryllium.Tests
         {
             BerylliumOptions options = new()
             {
+                Host = "ldap.test",
                 Filters =
                 [
                     new MonitoredSearch { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name },
@@ -189,7 +190,12 @@ namespace Beryllium.Tests
         [InlineData("Handlers", 0, "MaxRetryDelaySeconds 0 is not between 1 and 86400.")]
         public void Bad_handler_settings_are_refused(string path, int maxRetryDelaySeconds, string problem)
         {
-            BerylliumOptions options = new() { Handlers = { Path = path, MaxRetryDelaySeconds = maxRetryDelaySeconds } };
+            BerylliumOptions options = new()
+            {
+                Host = "ldap.test",
+                Handlers = { Path = path, MaxRetryDelaySeconds = maxRetryDelaySeconds },
+                Filters = [new MonitoredSearch { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name }],
+            };
 
             Assert.Contains(problem, Assert.Single(new SettingsValidator().Validate(null, options).Failures!));
         }

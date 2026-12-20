@@ -308,18 +308,10 @@ namespace Beryllium.Ldap
         /// Connects, secures and binds, within the open timeout. A connection that arrives after the caller gave up is
         /// closed, and a late failure is observed.
         /// </summary>
-        private async Task<IPooledLdapConnection> OpenAsync(Account account, CancellationToken cancellationToken)
-        {
-            using CancellationTokenSource limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            Task<IPooledLdapConnection> pending = this._connect(account.Credentials, limit.Token);
-            try
-            {
-                return await pending.WaitAsync(this._openTimeout, this._time, cancellationToken);
-            }
-            catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
-            {
-                await limit.CancelAsync();
-                _ = pending.ContinueWith(static t =>
+        private Task<IPooledLdapConnection> OpenAsync(Account account, CancellationToken cancellationToken) =>
+            LdapWait.LimitAsync(ct => this._connect(account.Credentials, ct), this._openTimeout, this._time,
+                $"No connection bound as {account.Dn} within {this._openTimeout.TotalSeconds:0} s.",
+                static late => late.ContinueWith(static t =>
                 {
                     if (t.IsCompletedSuccessfully)
                     {
@@ -332,16 +324,8 @@ namespace Beryllium.Ldap
                         {
                         }
                     }
-                    return t.Exception;
-                }, TaskScheduler.Default);
-                if (ex is TimeoutException)
-                {
-                    string why = $"No connection bound as {account.Dn} within {this._openTimeout.TotalSeconds:0} s.";
-                    throw new LdapException(why, LdapException.LdapTimeout, why);
-                }
-                throw;
-            }
-        }
+                }, TaskScheduler.Default),
+                cancellationToken);
 
         /// <summary>Starts the server message of the error <see cref="ThrowIfBindPaused"/> throws.</summary>
         private const string PausedPrefix = "The bind as ";
@@ -541,30 +525,10 @@ namespace Beryllium.Ldap
             {
             }
 
-            private async Task LimitAsync(Func<CancellationToken, Task> operation, string name, CancellationToken cancellationToken)
-            {
-                using CancellationTokenSource limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                // Novell's request methods wait for the answer synchronously before they return a task, so the request
-                // runs on the thread pool: only then can the timeout or a stop end the wait.
-                Task pending = Task.Run(() => operation(limit.Token), CancellationToken.None);
-                try
-                {
-                    // WaitAsync gives up even when the library does not honour the token on a pending request.
-                    await pending.WaitAsync(timeout, time, cancellationToken);
-                }
-                catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
-                {
-                    await limit.CancelAsync();
-                    // Timed out or stopped, the request may still fail once the pool closes its connection: observe that.
-                    _ = pending.ContinueWith(static t => t.Exception, TaskScheduler.Default);
-                    if (ex is TimeoutException)
-                    {
-                        string why = $"No answer to the LDAP {name} within {timeout.TotalSeconds:0} s.";
-                        throw new LdapException(why, LdapException.LdapTimeout, why);
-                    }
-                    throw;
-                }
-            }
+            /// <summary>The pool closes the connection of a request given up on (see <see cref="LdapWait"/>).</summary>
+            private Task LimitAsync(Func<CancellationToken, Task> operation, string name, CancellationToken cancellationToken) =>
+                LdapWait.LimitAsync(operation, timeout, time, $"No answer to the LDAP {name} within {timeout.TotalSeconds:0} s.",
+                    null, cancellationToken);
         }
 
         /// <summary>

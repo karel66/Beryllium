@@ -12,7 +12,7 @@ namespace Beryllium.Tests
     {
         private const string Account = "cn=sync-users,ou=services,o=xiam";
 
-        private static MonitoredSearch Users(string? assembly = TestPlugin.Name) => new() { Name = "users", BaseDn = "ou=users,o=xiam", Assembly = assembly };
+        private static MonitoredSearch Users(string? assembly = TestPlugin.Name, string name = "users") => new() { Name = name, BaseDn = "ou=users,o=xiam", Assembly = assembly };
 
         [Theory]
         [InlineData(Account, true)]
@@ -54,7 +54,7 @@ namespace Beryllium.Tests
         [Fact]
         public void The_validator_reports_every_filter()
         {
-            BerylliumOptions options = new() { Filters = [Users(assembly: "Missing.One"), Users(assembly: "Missing.Two")] };
+            BerylliumOptions options = new() { Host = "ldap.test", Filters = [Users(assembly: "Missing.One"), Users(name: "staff", assembly: "Missing.Two")] };
             ValidateOptionsResult result = new SettingsValidator().Validate(null, options);
             Assert.True(result.Failed);
             Assert.Equal(2, result.Failures!.Count());
@@ -65,6 +65,7 @@ namespace Beryllium.Tests
         {
             BerylliumOptions options = new()
             {
+                Host = "ldap.test",
                 Credentials = new Credentials { User = "cn=admin,ou=users,o=sys", Password = "plain" },
                 Filters = [Users()],
             };
