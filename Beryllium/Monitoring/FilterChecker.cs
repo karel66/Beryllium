@@ -134,7 +134,8 @@ namespace Beryllium.Monitoring
         private readonly Thread _thread;
         private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
         // Used by the checker thread only.
-        private readonly Dictionary<string, FilterCheck> _lastChecks = new(StringComparer.Ordinal); // LDAP filter → outcome
+        private readonly Dictionary<string, (FilterCheck Check, string? Unreadable)> _lastChecks = new(StringComparer.Ordinal); // LDAP filter → outcome, and why the entry could not be read
+        private string? _unreadable; // why the last search could not read the entry
         private ClassifiedEvent? _lastChange;
         private volatile LdapConnection? _reader;
         private volatile bool _started;
@@ -426,7 +427,8 @@ namespace Beryllium.Monitoring
         /// The check of a change against a filter, searched once per event: the event reader queues an event for each
         /// filter it concerns, one after the other on the entry's checker, so filters with the same LDAP filter share the
         /// answer. Only for the same event: an answer is not kept for the entry's next change, which may be the one that
-        /// makes it match or not.
+        /// makes it match or not. An entry that cannot be read is logged for each filter, shared answer or not, so each
+        /// filter's trace file says why its change was reported on scope alone.
         /// </summary>
         private async Task<FilterCheck> CheckOnceAsync(FilterGroup group, ClassifiedEvent change, CancellationToken ct)
         {
@@ -435,15 +437,27 @@ namespace Beryllium.Monitoring
                 this._lastChange = change;
                 this._lastChecks.Clear();
             }
-            else if (this._lastChecks.TryGetValue(group.LdapFilter, out FilterCheck known))
+            else if (this._lastChecks.TryGetValue(group.LdapFilter, out (FilterCheck Check, string? Unreadable) known))
             {
-                return known;
+                WarnIfUnreadable(group, change.Dn, known.Check, known.Unreadable);
+                return known.Check;
             }
 
+            this._unreadable = null;
             FilterCheck check = this.CheckOverride is { } checkOverride ? await checkOverride(group, change, ct)
                 : await CheckFilterAsync(group, change, ct);
-            this._lastChecks[group.LdapFilter] = check;
+            this._lastChecks[group.LdapFilter] = (check, this._unreadable);
+            WarnIfUnreadable(group, change.Dn, check, this._unreadable);
             return check;
+        }
+
+        private void WarnIfUnreadable(FilterGroup group, string dn, FilterCheck check, string? reason)
+        {
+            if (check == FilterCheck.Unreadable)
+            {
+                this._logger.LogWarning("[{Filter}] Cannot read {Dn} to check the filter ({Reason}); reporting on scope alone",
+                    group.Name, dn, reason ?? "no reason given");
+            }
         }
 
         /// <summary>False for errors that would fail on any event: see <see cref="ServerErrors"/>, and I/O errors.</summary>
@@ -589,8 +603,8 @@ namespace Beryllium.Monitoring
             }
             catch (LdapException ex) when (EntryLevelErrors.Contains(ex.ResultCode))
             {
-                this._logger.LogWarning("[{Filter}] Cannot read {Dn} to check the filter (LDAP result {Code}: {Message}); reporting on scope alone",
-                    group.Name, dn, ex.ResultCode, ex.LdapErrorMessage ?? ex.Message);
+                // Logged by CheckOnceAsync, for each filter that shares this search.
+                this._unreadable = $"LDAP result {ex.ResultCode}: {ex.LdapErrorMessage ?? ex.Message}";
                 return FilterCheck.Unreadable;
             }
         }

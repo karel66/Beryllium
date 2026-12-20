@@ -191,6 +191,37 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public void An_entry_that_cannot_be_read_is_reported_to_each_filter_sharing_the_search()
+        {
+            // The search is shared, the warning is not: each filter's trace file says why its change came on scope alone.
+            using CancellationTokenSource session = new();
+            FilterGroup users = Unstarted(Users, session);
+            FilterGroup sameFilter = Unstarted(new MonitoredSearch { Name = "same", BaseDn = "o=x", Filter = Users.Filter }, session);
+            int searches = 0;
+            FilterTagLogger logger = new();
+            using FilterChecker checker = new(null, null, logger, session)
+            {
+                CheckOverride = (_, _, _) =>
+                {
+                    _ = Interlocked.Increment(ref searches);
+                    return Task.FromResult(FilterCheck.Unreadable);
+                },
+            };
+            PendingEvent e = Mail("cn=nicole,ou=users,o=x", "1");
+
+            CheckAll(checker, [(users, e with { DeliveryId = Guid.NewGuid() }), (sameFilter, e with { DeliveryId = Guid.NewGuid() })]);
+
+            Assert.Equal(1, searches);
+            Assert.Equal(["users", "same"], logger.Lines
+                .Where(static l => l.Level == Microsoft.Extensions.Logging.LogLevel.Warning && l.Message.Contains("Cannot read", StringComparison.Ordinal))
+                .Select(static l => l.Filter));
+            Assert.Equal(1, users.Lanes[0].Pending);
+            Assert.Equal(1, sameFilter.Lanes[0].Pending);
+            users.Lanes[0].Dispose();
+            sameFilter.Lanes[0].Dispose();
+        }
+
+        [Fact]
         public void A_change_is_delivered_even_if_the_entry_is_deleted_while_the_receiver_is_down()
         {
             FakeDirectory directory = new();

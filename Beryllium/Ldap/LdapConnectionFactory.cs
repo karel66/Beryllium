@@ -16,7 +16,7 @@ namespace Beryllium.Ldap
         /// <summary>
         /// Search constraints for general searches (the integration tests use them): no client-side result limit
         /// (the library default is 1000), no time limit and no referral following. The per-event filter check
-        /// uses its own constraints with a time limit (see FilterWorker).
+        /// uses its own constraints with a time limit (see FilterChecker).
         /// </summary>
         public static LdapSearchConstraints SearchConstraints => new()
         {

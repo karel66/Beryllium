@@ -61,6 +61,9 @@ namespace Beryllium.Monitoring
 
         internal Func<CancellationToken, Task<LdapConnection?>> ConnectReader { get; init; }
 
+        /// <summary>Replaces the filter checks' search (tests).</summary>
+        internal Func<FilterGroup, ClassifiedEvent, CancellationToken, Task<FilterCheck>>? CheckOverride { get; init; }
+
         internal TimeSpan StopTimeout { get; init; } = WorkerStopTimeout;
 
         internal TimeSpan CancelTimeout { get; init; } = WorkerCancelTimeout;
@@ -296,7 +299,7 @@ namespace Beryllium.Monitoring
                 {
                     LdapConnection? reader = await this.ConnectReader(ct);
                     checkers.Add(new FilterChecker(reader, reader is null ? null : async token => (await this.ConnectReader(token))!,
-                        this._logger, checkStop, checkTimeout, endSession, lane, checkerCount));
+                        this._logger, checkStop, checkTimeout, endSession, lane, checkerCount) { CheckOverride = this.CheckOverride });
                 }
                 checks = new CheckStage(checkers);
 
@@ -362,7 +365,7 @@ namespace Beryllium.Monitoring
                 }
                 try
                 {
-                    await StopChecksAsync(checkers, checkStop);
+                    await StopChecksAsync(checkers, checkStop, ct);
                 }
                 finally
                 {
@@ -383,7 +386,7 @@ namespace Beryllium.Monitoring
         /// <see cref="StopTimeout"/> (what passes goes to the delivery workers, which keep running); when the service stops
         /// (also during that wait), they are cancelled at once. Events not checked by then are kept for the next session.
         /// </summary>
-        private async Task StopChecksAsync(List<FilterChecker> checkers, CancellationTokenSource checkStop)
+        private async Task StopChecksAsync(List<FilterChecker> checkers, CancellationTokenSource checkStop, CancellationToken stopping)
         {
             using CancellationTokenRegistration abortOnStop = checkStop.Token.Register(() =>
             {
@@ -403,7 +406,7 @@ namespace Beryllium.Monitoring
                 "{Name} still running {TimeoutSeconds} s after cancellation; the events it had queued are lost");
             // Kept in the order the events arrived, whichever checker had them, so they are checked again in that order.
             List<FilterChecker> stopped = [.. checkers.Where(c => c.Completion.IsCompleted)];
-            KeepUnchecked(CheckStage.InOrder(stopped.Select(c => c.TakeLeftovers())));
+            KeepUnchecked(CheckStage.InOrder(stopped.Select(c => c.TakeLeftovers())), stopping.IsCancellationRequested);
             foreach (FilterChecker checker in stopped)
             {
                 checker.Dispose();
@@ -518,9 +521,10 @@ namespace Beryllium.Monitoring
         /// Events a filter check did not get to (in the order they arrived): kept in memory for the next session, which
         /// checks them before any new event, so pending.db is not read again. They are also saved unchecked, so a stop or
         /// crash before the next session does not lose them; without <see cref="BerylliumOptions.PersistPendingEvents"/>
-        /// they are kept in memory only.
+        /// they are kept in memory only, so when the service is stopping they are lost: StopWorkersAsync says so, and this
+        /// does not say they are kept.
         /// </summary>
-        private void KeepUnchecked(List<CheckItem> left)
+        private void KeepUnchecked(List<CheckItem> left, bool stopping)
         {
             PendingEvent[] kept = [.. left.Select(static i => i.Event)];
             foreach (IGrouping<FilterGroup, int> group in Enumerable.Range(0, left.Count).GroupBy(i => left[i].Group))
@@ -532,8 +536,11 @@ namespace Beryllium.Monitoring
                     kept[at[n]] = saved[n];
                 }
 
-                this._logger.LogInformation("[{Filter}] {Count} events not checked yet are kept for the next session ({Saved} on disk)",
-                    group.Key.Name, at.Length, saved.Count(static e => e.Sequence > 0));
+                if (this._options.PersistPendingEvents || !stopping)
+                {
+                    this._logger.LogInformation("[{Filter}] {Count} events not checked yet are kept for the next session ({Saved} on disk)",
+                        group.Key.Name, at.Length, saved.Count(static e => e.Sequence > 0));
+                }
             }
 
             this._carried.AddRange(left.Select((item, i) => (item.Group, kept[i])));
@@ -574,7 +581,7 @@ namespace Beryllium.Monitoring
 
             // Every event counts here, also those no filter takes (or made by the writer): any of them may show that a
             // deleted entry exists again.
-            DateTimeOffset receivedAt = DateTimeOffset.UtcNow;
+            DateTimeOffset receivedAt = this._time.GetUtcNow();
             bool afterDelete = deletes.IsRemovalAfterDelete(e.EventType, change, receivedAt);
             if (change.Attribute is not null && this._ignored.Contains(change.Attribute.Attribute))
             {

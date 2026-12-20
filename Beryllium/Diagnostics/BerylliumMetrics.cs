@@ -262,7 +262,7 @@ namespace Beryllium.Diagnostics
 
         /// <summary>An event was delivered; <paramref name="detectedAt"/> is when the service read it.</summary>
         internal void Delivered(string filter, DateTimeOffset detectedAt) =>
-            this._lag.Record(Math.Max(0, (DateTimeOffset.UtcNow - detectedAt).TotalSeconds), Filter(filter));
+            this._lag.Record(Math.Max(0, (this._time.GetUtcNow() - detectedAt).TotalSeconds), Filter(filter));
 
         // ---- Write-back ----
 

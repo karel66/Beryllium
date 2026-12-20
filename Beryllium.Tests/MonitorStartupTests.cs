@@ -8,6 +8,7 @@ using Beryllium.Monitoring;
 using Beryllium.Options;
 
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 using Novell.Directory.Ldap;
 
@@ -656,6 +657,86 @@ namespace Beryllium.Tests
 
             await stop.CancelAsync();
             await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        }
+
+        [Fact]
+        public async Task An_event_is_stamped_with_the_monitors_clock()
+        {
+            BerylliumOptions options = new()
+            {
+                Host = "localhost",
+                PersistPendingEvents = false,
+                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x" }],
+            };
+            FakeTimeProvider time = new(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
+            TaskCompletionSource<DateTimeOffset> detected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            DelegateHandler handler = new((change, _) =>
+            {
+                detected.TrySetResult(change.DetectedAt);
+                return Task.CompletedTask;
+            });
+
+            using CancellationTokenSource stop = new();
+            EventMonitor monitor = new(options,
+                new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
+                new Factory(_ => handler), NullLogger<EventMonitor>.Instance, time: time)
+            {
+                ConnectReader = _ => Task.FromResult<LdapConnection?>(null),
+                StartStream = (writer, _) =>
+                {
+                    // No event timestamp: DetectedAt is when the service received it.
+                    writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: "cn=jane,ou=users,o=x"));
+                    return Task.FromResult<IAsyncDisposable>(new NoopStream());
+                },
+            };
+
+            Task run = monitor.RunAsync(stop.Token);
+            Assert.Equal(time.GetUtcNow(), await detected.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+
+            await stop.CancelAsync();
+            await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        }
+
+        [Fact]
+        public async Task Unchecked_events_dropped_at_a_stop_without_PersistPendingEvents_are_not_said_to_be_kept()
+        {
+            BerylliumOptions options = new()
+            {
+                Host = "localhost",
+                PersistPendingEvents = false,
+                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", Filter = "(title=x)" }],
+            };
+            TaskCompletionSource checking = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            FilterTagLogger logger = new();
+
+            using CancellationTokenSource stop = new();
+            EventMonitor monitor = new(options,
+                new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
+                new Factory(_ => new DelegateHandler(static (_, _) => Task.CompletedTask)), logger)
+            {
+                ConnectReader = _ => Task.FromResult<LdapConnection?>(null),
+                CheckOverride = async (_, _, ct) =>
+                {
+                    checking.TrySetResult();
+                    await Task.Delay(Timeout.Infinite, ct); // the search never answers; the stop aborts it
+                    return FilterCheck.Match;
+                },
+                StartStream = (writer, _) =>
+                {
+                    writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: "cn=jane,ou=users,o=x"));
+                    writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: "cn=jane,ou=users,o=x"));
+                    return Task.FromResult<IAsyncDisposable>(new NoopStream());
+                },
+            };
+
+            Task run = monitor.RunAsync(stop.Token);
+            await checking.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            await stop.CancelAsync();
+            await run.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+            List<(Microsoft.Extensions.Logging.LogLevel Level, string Message, object? Filter)> lines = logger.Lines;
+            Assert.Contains(lines, static l => l.Message.Contains("not checked yet are dropped", StringComparison.Ordinal));
+            Assert.DoesNotContain(lines, static l => l.Message.Contains("kept for the next session", StringComparison.Ordinal));
         }
 
         private sealed class NoopStream : IAsyncDisposable

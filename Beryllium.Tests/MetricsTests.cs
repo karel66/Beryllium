@@ -49,6 +49,16 @@ namespace Beryllium.Tests
             DateTimeOffset.UtcNow);
 
         [Fact]
+        public void Delivery_lag_is_measured_on_the_metrics_clock()
+        {
+            this._time.SetUtcNow(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
+
+            this._metrics.Delivered("users", this._time.GetUtcNow() - TimeSpan.FromSeconds(5));
+
+            Assert.Equal(5, Assert.Single(this._capture.Recorded("beryllium.delivery.lag")).Value);
+        }
+
+        [Fact]
         public void Spool_counts_are_reported_per_filter_including_empty_ones()
         {
             using (SpoolStore store = new(this._dir, NullLogger.Instance))
