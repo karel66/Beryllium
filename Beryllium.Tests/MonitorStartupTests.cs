@@ -142,7 +142,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task When_the_stream_closes_workers_finish_queued_events_without_cancellation()
+        public async Task When_the_stream_closes_workers_go_on_with_queued_events_without_cancellation()
         {
             BerylliumOptions options = new()
             {
@@ -187,6 +187,140 @@ namespace Beryllium.Tests
 
             await stop.CancelAsync();
             await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        }
+
+        [Fact]
+        public async Task A_reconnect_neither_cancels_a_handler_in_flight_nor_hands_its_events_over_again()
+        {
+            BerylliumOptions options = new()
+            {
+                Host = "localhost",
+                PendingEventsDirectory = this._dir,
+                ReconnectDelaySeconds = 1,
+                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x" }],
+            };
+            TaskCompletionSource enteredFirst = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource reconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource bothDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            List<(string Dn, bool Replayed, bool Cancelled)> handled = [];
+            DelegateHandler handler = new(async (change, ct) =>
+            {
+                if (change.Dn.StartsWith("cn=first", StringComparison.Ordinal))
+                {
+                    enteredFirst.TrySetResult();
+                    // A slow downstream call, still running when the stream drops and comes back.
+                    await reconnected.Task.WaitAsync(ct).ContinueWith(static _ => { }, TaskScheduler.Default);
+                }
+                lock (handled)
+                {
+                    handled.Add((change.Dn, change.Replayed, ct.IsCancellationRequested));
+                    if (handled.Count == 2)
+                    {
+                        bothDone.TrySetResult();
+                    }
+                }
+            });
+
+            int session = 0;
+            System.Threading.Channels.ChannelWriter<EdirEvent>? first = null;
+            using CancellationTokenSource stop = new();
+            EventMonitor monitor = new(options,
+                new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
+                new Factory(_ => handler), NullLogger<EventMonitor>.Instance)
+            {
+                StopTimeout = TimeSpan.FromMilliseconds(200),
+                CancelTimeout = TimeSpan.FromMilliseconds(200),
+                ConnectReader = _ => Task.FromResult<LdapConnection?>(null),
+                StartStream = (writer, _) =>
+                {
+                    if (Interlocked.Increment(ref session) == 1)
+                    {
+                        first = writer;
+                        writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: "cn=first,ou=users,o=x"));
+                        writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: "cn=second,ou=users,o=x"));
+                    }
+                    else
+                    {
+                        reconnected.TrySetResult();
+                    }
+                    return Task.FromResult<IAsyncDisposable>(new NoopStream());
+                },
+            };
+
+            Task run = monitor.RunAsync(stop.Token);
+            await enteredFirst.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            first!.TryComplete(); // the stream drops while the handler is busy
+            await bothDone.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            await Task.Delay(200, TestContext.Current.CancellationToken); // a replay would show up here
+            await stop.CancelAsync();
+            await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            Assert.Equal([("cn=first,ou=users,o=x", false, false), ("cn=second,ou=users,o=x", false, false)], handled);
+        }
+
+        [Fact]
+        public async Task A_handler_that_ignores_cancellation_does_not_hold_up_the_reconnect_for_other_filters()
+        {
+            BerylliumOptions options = new()
+            {
+                Host = "localhost",
+                PersistPendingEvents = false,
+                ReconnectDelaySeconds = 1,
+                Filters = [new() { Name = "stuck", BaseDn = "ou=a,o=x" }, new() { Name = "other", BaseDn = "ou=b,o=x" }],
+            };
+            TaskCompletionSource enteredStuck = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource otherHandled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Factory factory = new(f => f.Name == "stuck"
+                ? new DelegateHandler(async (_, _) =>
+                {
+                    enteredStuck.TrySetResult();
+                    await release.Task; // ignores its cancellation token
+                })
+                : new DelegateHandler((_, _) =>
+                {
+                    otherHandled.TrySetResult();
+                    return Task.CompletedTask;
+                }));
+
+            int session = 0;
+            System.Threading.Channels.ChannelWriter<EdirEvent>? first = null;
+            using CancellationTokenSource stop = new();
+            EventMonitor monitor = new(options,
+                new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
+                factory, NullLogger<EventMonitor>.Instance)
+            {
+                StopTimeout = TimeSpan.FromMilliseconds(100),
+                CancelTimeout = TimeSpan.FromMilliseconds(100),
+                ConnectReader = _ => Task.FromResult<LdapConnection?>(null),
+                StartStream = (writer, _) =>
+                {
+                    if (Interlocked.Increment(ref session) == 1)
+                    {
+                        first = writer;
+                        writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: "cn=a1,ou=a,o=x"));
+                    }
+                    else
+                    {
+                        writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: "cn=b1,ou=b,o=x"));
+                    }
+                    return Task.FromResult<IAsyncDisposable>(new NoopStream());
+                },
+            };
+
+            Task run = monitor.RunAsync(stop.Token);
+            try
+            {
+                await enteredStuck.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+                first!.TryComplete(); // the stream drops while the handler is stuck
+                await otherHandled.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            }
+            finally
+            {
+                release.TrySetResult();
+                await stop.CancelAsync();
+                await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            }
         }
 
         [Fact]
@@ -243,7 +377,7 @@ namespace Beryllium.Tests
         [Theory]
         [InlineData(1)]
         [InlineData(3)]
-        public async Task Stopping_the_service_during_a_drain_waits_only_the_cancel_timeout(int workers)
+        public async Task Stopping_the_service_waits_only_the_cancel_timeout_for_a_handler_that_ignores_its_token(int workers)
         {
             BerylliumOptions options = new()
             {
@@ -272,16 +406,16 @@ namespace Beryllium.Tests
                 StartStream = (writer, _) =>
                 {
                     writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: "cn=first,ou=users,o=x"));
-                    writer.TryComplete(); // the session ends on its own and starts draining
+                    writer.TryComplete(); // the session ends on its own; the worker keeps its handler call
                     return Task.FromResult<IAsyncDisposable>(new NoopStream());
                 },
             };
 
             try
             {
-                Task run = Task.Run(() => monitor.RunAsync(stop.Token), TestContext.Current.CancellationToken); // the drain blocks the calling thread
+                Task run = Task.Run(() => monitor.RunAsync(stop.Token), TestContext.Current.CancellationToken);
                 await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-                await Task.Delay(300, TestContext.Current.CancellationToken); // the drain is now waiting on the handler
+                await Task.Delay(300, TestContext.Current.CancellationToken); // the session has ended; the handler is still blocked
 
                 Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
                 await stop.CancelAsync();

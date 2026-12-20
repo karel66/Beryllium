@@ -138,7 +138,8 @@ namespace Beryllium.Tests
             Assert.Null(this._capture.Value("beryllium.stream.idle"));
             Assert.Empty(this._capture.Observe("beryllium.check.queue.depth"));
 
-            this._metrics.SessionStarted([checker], [group]);
+            this._metrics.TrackFilters([group]);
+            this._metrics.SessionStarted([checker]);
             this._metrics.EventRead();
             this._metrics.EventRead();
 
@@ -158,6 +159,8 @@ namespace Beryllium.Tests
             Assert.Empty(this._capture.Observe("beryllium.check.queue.depth"));
 
             this._metrics.SessionEnded();
+            Assert.Equal(1, this._capture.Value("beryllium.delivery.queue.depth", "filter", "users")); // the workers outlive the session
+            this._metrics.UntrackFilters();
             Assert.Empty(this._capture.Observe("beryllium.delivery.queue.depth"));
             this._metrics.SessionFailed();
             Assert.Equal(1, this._capture.Sum("beryllium.stream.failures"));

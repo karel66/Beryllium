@@ -41,7 +41,7 @@ namespace Beryllium.Monitoring
         [JsonIgnore]
         public long Sequence { get; init; }
 
-        /// <summary>Read back from disk: queued in an earlier session or run of the service.</summary>
+        /// <summary>Read back from disk: queued in an earlier run of the service.</summary>
         [JsonIgnore]
         public bool Replayed { get; init; }
 

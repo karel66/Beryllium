@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 
 using Beryllium.API;
 using Beryllium.Diagnostics;
+using Beryllium.Ldap;
 
 using Novell.Directory.Ldap;
 
@@ -107,8 +108,8 @@ namespace Beryllium.Monitoring
     /// renamed. Events that do not pass are never written to disk.
     ///
     /// Events are kept in memory while they wait here (the queue is bounded, and the event reader waits when it is full).
-    /// When a session ends or the service stops, those not checked yet are saved to disk unchecked and checked when read
-    /// back. A crash loses them.
+    /// When a session ends, those not checked yet are checked first by the next session; they are also saved to disk
+    /// unchecked, as they are when the service stops, and checked when read back. A crash loses those not saved yet.
     /// </summary>
     internal sealed class FilterChecker : IQueueGauge, IDisposable
     {
@@ -122,6 +123,13 @@ namespace Beryllium.Monitoring
         /// </summary>
         internal const int MaxAttempts = 3;
 
+        /// <summary>
+        /// How long after a delete the entry's value removals are taken as gone without a search. eDirectory follows
+        /// DeleteEntry with a DeleteValue for every value, all at once; the limit only keeps the list of deleted entries
+        /// short (a re-created entry clears it at once, see <see cref="Track"/>).
+        /// </summary>
+        internal static readonly TimeSpan GoneFor = TimeSpan.FromSeconds(2);
+
         private readonly Func<CancellationToken, Task<LdapConnection>>? _connect;
         private readonly ILogger _logger;
         private readonly CancellationTokenSource _session;
@@ -132,6 +140,11 @@ namespace Beryllium.Monitoring
         private readonly List<CheckItem> _overflow = [];
         private readonly Thread _thread;
         private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TimeProvider _time;
+        // Used by the checker thread only. An entry's events are all checked on one thread, in event order.
+        private readonly Dictionary<string, DateTimeOffset> _deleted = new(DN.Comparer); // entry → until when
+        private readonly Dictionary<string, FilterCheck> _lastChecks = new(StringComparer.Ordinal); // LDAP filter → outcome
+        private ClassifiedEvent? _lastChange;
         private volatile LdapConnection? _reader;
         private volatile bool _started;
         private volatile bool _halted;
@@ -146,7 +159,7 @@ namespace Beryllium.Monitoring
         /// <param name="onFault">Called when the checker fails, so the monitor can end the stream.</param>
         public FilterChecker(LdapConnection? reader, Func<CancellationToken, Task<LdapConnection>>? connect, ILogger logger,
             CancellationTokenSource session, TimeSpan? checkTimeout = null, Action? onFault = null, int lane = 0, int lanes = 1,
-            int capacity = Capacity)
+            int capacity = Capacity, TimeProvider? time = null)
         {
             this.Name = lanes > 1 ? $"#{lane + 1}" : "#1";
             this._reader = reader;
@@ -154,6 +167,7 @@ namespace Beryllium.Monitoring
             this._logger = logger;
             this._session = session;
             this._onFault = onFault;
+            this._time = time ?? TimeProvider.System;
             TimeSpan timeout = checkTimeout ?? TimeSpan.FromSeconds(30);
             this._constraints = new LdapSearchConstraints
             {
@@ -349,6 +363,8 @@ namespace Beryllium.Monitoring
                     this._halted = true;
                     return;
                 }
+
+                Track(item.Event.Change); // the new DN's events are checked here
             }
             else
             {
@@ -360,12 +376,16 @@ namespace Beryllium.Monitoring
 
         /// <summary>
         /// Counts a session the event ended (saving it first, so it is retried next session); drops it after
-        /// <see cref="MaxAttempts"/> failures. Only possible with a spool.
+        /// <see cref="MaxAttempts"/> failures. Counting needs the spool: without one the event is dropped at once, since
+        /// the next session would check it first and fail again, ending every session.
         /// </summary>
         private void CountFailure(CheckItem item)
         {
             if (item.Group.Spool is not { } spool)
             {
+                this._logger.LogError("[{Filter}] Dropping {EventType} on {Dn} ({EventId}): its filter check failed, and without " +
+                                      "PersistPendingEvents it cannot be retried", item.Group.Name, item.Event.TypeName, item.Event.Change.Dn, item.Event.Timestamp);
+                this._current = null;
                 return;
             }
 
@@ -394,6 +414,7 @@ namespace Beryllium.Monitoring
         private async Task CheckAsync(CheckItem item, CancellationToken ct)
         {
             (FilterGroup? group, PendingEvent? e) = item;
+            Track(e.Change);
             if (e.Checked && e.Sequence > 0)
             {
                 group.Deliver(e); // passed its check before it was saved: not checked again
@@ -402,8 +423,8 @@ namespace Beryllium.Monitoring
 
             ClassifiedEvent change = e.Change;
             FilterCheck check = change.ChangeType == DirectoryChangeType.Delete ? FilterCheck.Unreadable
-                : this.CheckOverride is { } checkOverride ? await checkOverride(group, change, ct)
-                : await CheckFilterAsync(group, change, ct);
+                : IsRemovalAfterDelete(change) ? FilterCheck.Gone
+                : await CheckOnceAsync(group, change, ct);
             if (!ShouldReport(change, check))
             {
                 this._logger.LogDebug("[{Filter}] {ChangeType} on {Dn} skipped: {Check} ({LdapFilter})",
@@ -412,6 +433,76 @@ namespace Beryllium.Monitoring
                 return;
             }
             group.Deliver(e);
+        }
+
+        /// <summary>
+        /// The check of a change against a filter, searched once per event: the event reader queues an event for each
+        /// filter it concerns, one after the other on the entry's checker, so filters with the same LDAP filter share the
+        /// answer. Only for the same event: an answer is not kept for the entry's next change, which may be the one that
+        /// makes it match or not.
+        /// </summary>
+        private async Task<FilterCheck> CheckOnceAsync(FilterGroup group, ClassifiedEvent change, CancellationToken ct)
+        {
+            if (!ReferenceEquals(change, this._lastChange))
+            {
+                this._lastChange = change;
+                this._lastChecks.Clear();
+            }
+            else if (this._lastChecks.TryGetValue(group.LdapFilter, out FilterCheck known))
+            {
+                return known;
+            }
+
+            FilterCheck check = this.CheckOverride is { } checkOverride ? await checkOverride(group, change, ct)
+                : await CheckFilterAsync(group, change, ct);
+            this._lastChecks[group.LdapFilter] = check;
+            return check;
+        }
+
+        /// <summary>
+        /// Notes deletes, so the value removals eDirectory sends after a DeleteEntry are skipped without a search that
+        /// would only answer "no such object" (<see cref="IsRemovalAfterDelete"/>). Anything showing that the entry
+        /// exists again (a create, a rename or move onto the DN, a value added) clears the note at once.
+        /// </summary>
+        private void Track(ClassifiedEvent change)
+        {
+            if (change.ChangeType == DirectoryChangeType.Delete)
+            {
+                DateTimeOffset now = this._time.GetUtcNow();
+                if (this._deleted.Count >= 1024)
+                {
+                    foreach (KeyValuePair<string, DateTimeOffset> old in this._deleted.Where(d => d.Value <= now).ToList())
+                    {
+                        this._deleted.Remove(old.Key);
+                    }
+                }
+
+                this._deleted[change.Dn] = now + GoneFor;
+            }
+            else if (this._deleted.Count > 0
+                     && (change.ChangeType is DirectoryChangeType.Add or DirectoryChangeType.ModDn
+                         || change.Attribute is { Kind: AttributeChangeKind.Added }))
+            {
+                this._deleted.Remove(change.Dn);
+            }
+        }
+
+        /// <summary>A value removal on an entry deleted moments before: gone, as a search would say.</summary>
+        private bool IsRemovalAfterDelete(ClassifiedEvent change)
+        {
+            if (change.ChangeType != DirectoryChangeType.Modify || change.Attribute is not { Kind: AttributeChangeKind.Removed }
+                || !this._deleted.TryGetValue(change.Dn, out DateTimeOffset until))
+            {
+                return false;
+            }
+
+            if (this._time.GetUtcNow() < until)
+            {
+                return true;
+            }
+
+            this._deleted.Remove(change.Dn);
+            return false;
         }
 
         /// <summary>False for errors that would fail on any event: see <see cref="ServerErrors"/>, and I/O errors.</summary>

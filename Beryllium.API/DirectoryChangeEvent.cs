@@ -46,7 +46,7 @@ namespace Beryllium.API
         public string EventType { get; init; } = "";
 
         /// <summary>
-        /// Unique id of this change for its filter, the same when the change is handled again after a restart or reconnect
+        /// Unique id of this change for its filter, the same when the change is handled again after a restart
         /// (see <see cref="Replayed"/>). Use it, not <see cref="EventId"/>, to recognise repeats.
         /// </summary>
         public required Guid DeliveryId { get; init; }
@@ -79,7 +79,7 @@ namespace Beryllium.API
         public string? Syntax { get; init; }
 
         /// <summary>
-        /// The event was queued before a restart or reconnect and read back from the service's pending events (pending.db). If the
+        /// The event was queued before a restart (or a crash) and read back from the service's pending events (pending.db). If the
         /// service stopped while the handler was running for it, the handler has seen it before.
         /// </summary>
         public bool Replayed { get; init; }

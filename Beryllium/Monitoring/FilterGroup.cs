@@ -116,28 +116,33 @@ namespace Beryllium.Monitoring
         /// Saves events not checked yet, like <see cref="SaveUnchecked(PendingEvent)"/>, but without waiting for each one:
         /// they go to the spool's writer together and are committed in batches, so thousands cost a few flushes rather than
         /// one each. A session's leftovers are saved this way when it ends, which must finish within the host's shutdown
-        /// timeout. Returns how many are on disk (those saved before count too).
+        /// timeout. Returns the events in the same order, each with its place on disk (those saved before keep theirs), or
+        /// unchanged when there is no spool or it could not be written (logged).
         /// </summary>
-        public int SaveUnchecked(IReadOnlyCollection<PendingEvent> events)
+        public IReadOnlyList<PendingEvent> SaveUnchecked(IReadOnlyList<PendingEvent> events)
         {
             if (this.Spool is null)
             {
-                return 0;
+                return events;
             }
 
+            PendingEvent[] result = [.. events];
             int saved = 0;
             Exception? error = null;
-            foreach (PendingEvent e in events)
+            for (int i = 0; i < result.Length; i++)
             {
-                if (e.Sequence > 0)
+                if (result[i].Sequence > 0)
                 {
-                    saved++;
                     continue;
                 }
 
                 // The callbacks run on the writer thread; Flush below waits for them.
-                this.Spool.Add(e with { Checked = false }, _ => Interlocked.Increment(ref saved),
-                    ex => Interlocked.CompareExchange(ref error, ex, null));
+                int at = i;
+                this.Spool.Add(result[i] with { Checked = false }, s =>
+                {
+                    result[at] = s;
+                    Interlocked.Increment(ref saved);
+                }, ex => Interlocked.CompareExchange(ref error, ex, null));
             }
 
             this.Spool.Flush();
@@ -155,7 +160,7 @@ namespace Beryllium.Monitoring
                 this._spoolFailing = false;
             }
 
-            return saved;
+            return result;
         }
 
         /// <summary>

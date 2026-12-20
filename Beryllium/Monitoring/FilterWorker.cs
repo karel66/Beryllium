@@ -8,28 +8,32 @@ using Beryllium.Options;
 namespace Beryllium.Monitoring
 {
     /// <summary>
-    /// One of a filter's delivery workers: an async loop with its own queue, sharing the filter's handler. It gets
+    /// One of a filter's delivery workers: an async loop with its own queue, sharing the filter's handler. It runs for as
+    /// long as the service, across reconnects of the event stream. It gets
     /// events that have passed the filter check (<see cref="FilterChecker"/>), builds the change and calls the handler, one
     /// event at a time and in event order. It holds no LDAP connection, so a handler retrying for hours costs nothing on
     /// the directory side. A slow handler only delays its own filter (with more workers, its own lane). With a
     /// <see cref="EventSpool"/>, each event is saved before it is queued and deleted once the handler has returned, so
-    /// events not handled yet survive a restart or reconnect.
+    /// events not handled yet survive a restart.
     ///
     /// Unlike <see cref="FilterChecker"/> it needs no thread of its own: handlers are async, so a worker waiting on a slow
     /// handler holds no thread.
     /// </summary>
-    /// <param name="session">Cancelled to stop the worker; also cancelled on fault when <paramref name="onFault"/> is null.</param>
+    /// <param name="stop">Cancelled to stop the worker (the service stops).</param>
     /// <param name="spool">Keeps the filter's events on disk until handled (null: in memory only).</param>
-    /// <param name="onFault">Called when the worker fails, so the monitor can end the stream without cancelling sibling workers.</param>
     /// <param name="lane">This worker's lane (0-based) when the filter has <paramref name="lanes"/> workers (see <see cref="FilterGroup"/>).</param>
-    internal sealed class FilterWorker(MonitoredSearch filter, IFilterHandler handler, ILogger logger, CancellationTokenSource session,
-        EventSpool? spool = null, Action? onFault = null, int lane = 0, int lanes = 1) : IDisposable
+    /// <param name="time">For the pause after a fault of the worker itself.</param>
+    internal sealed class FilterWorker(MonitoredSearch filter, IFilterHandler handler, ILogger logger, CancellationTokenSource stop,
+        EventSpool? spool = null, int lane = 0, int lanes = 1, TimeProvider? time = null) : IDisposable
     {
+        /// <summary>The longest pause after faults of the worker itself, one after another.</summary>
+        internal static readonly TimeSpan MaxFaultPause = TimeSpan.FromMinutes(1);
+
         private readonly MonitoredSearch _filter = filter;
         private readonly IFilterHandler _handler = handler;
         private readonly ILogger _logger = logger;
-        private readonly CancellationTokenSource _session = session;
-        private readonly Action? _onFault = onFault;
+        private readonly CancellationTokenSource _stop = stop;
+        private readonly TimeProvider _time = time ?? TimeProvider.System;
         private readonly EventSpool? _spool = spool;
         private readonly Channel<PendingEvent> _queue = Channel.CreateUnbounded<PendingEvent>(new UnboundedChannelOptions { SingleReader = true });
         private int _pending; // the single-reader channel cannot count its items
@@ -44,7 +48,7 @@ namespace Beryllium.Monitoring
 
         public IFilterHandler Handler => this._handler;
 
-        /// <summary>The error that stopped the worker, if any (handler errors are logged and do not stop it).</summary>
+        /// <summary>The last fault of the worker itself, if any; the worker goes on after one (handler errors are logged and are not faults).</summary>
         public Exception? Fault { get; private set; }
 
         /// <summary>Completes when the worker has stopped; completed at once for a worker that was never started. Never faults.</summary>
@@ -113,10 +117,10 @@ namespace Beryllium.Monitoring
             {
                 return;
             }
-            // The worker is stopping (a check finished after the session's workers were told to finish).
+            // The worker is stopping (the service stops while a check finishes).
             if (e.Sequence > 0)
             {
-                this._logger.LogDebug("[{Filter}] {Type} on {Dn} is kept on disk for the next session", this.Name, e.TypeName, e.Change.Dn);
+                this._logger.LogDebug("[{Filter}] {Type} on {Dn} is kept on disk for the next run", this.Name, e.TypeName, e.Change.Dn);
             }
             else
             {
@@ -177,32 +181,35 @@ namespace Beryllium.Monitoring
 
         private async Task RunAsync()
         {
-            CancellationToken ct = this._session.Token;
+            CancellationToken ct = this._stop.Token;
+            TimeSpan pause = Backoff.First;
             try
             {
                 await foreach (PendingEvent e in this._queue.Reader.ReadAllAsync(ct))
                 {
                     Interlocked.Decrement(ref this._pending);
-                    await ProcessAsync(e, ct);
-                    // Not reached when the session is cancelled: the event stays for the next worker.
-                    this._spool?.Remove(e);
+                    try
+                    {
+                        await ProcessAsync(e, ct);
+                        // Not reached when the worker is cancelled: the event stays on disk for the next run.
+                        this._spool?.Remove(e);
+                        pause = Backoff.First;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                    {
+                        // A fault of the worker itself (a handler's errors are caught in ProcessAsync). Nothing would
+                        // replace a stopped worker, so the lane goes on with its next event, after a pause that grows while
+                        // faults repeat. The event stays on disk and is handed over again at the next start.
+                        this.Fault = ex;
+                        this._logger.LogError(ex, "[{Filter}] {Worker} failed on {Type} {Dn}; going on with the next event in {PauseSeconds} s",
+                            this._filter.Name, this.Name, e.TypeName, e.Change.Dn, pause.TotalSeconds);
+                        await Task.Delay(pause, this._time, ct);
+                        pause = Backoff.Double(pause, MaxFaultPause);
+                    }
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-            }
-            catch (Exception ex)
-            {
-                this.Fault = ex;
-                this._logger.LogError(ex, "[{Filter}] Worker failed; ending the session", this.Name);
-                if (this._onFault is not null)
-                {
-                    this._onFault();
-                }
-                else
-                {
-                    try { this._session.Cancel(); } catch (ObjectDisposedException) { }
-                }
             }
         }
 
@@ -231,7 +238,7 @@ namespace Beryllium.Monitoring
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
-                // Includes a handler's own timeouts (TaskCanceledException): only the session's cancellation stops the worker.
+                // Includes a handler's own timeouts (TaskCanceledException): only the service stopping stops the worker.
                 this._logger.LogError(ex, "[{Filter}] {Handler} failed for {ChangeType} {Dn}",
                     this._filter.Name, this._handler.Name, directoryChange.ChangeType, directoryChange.Dn);
             }

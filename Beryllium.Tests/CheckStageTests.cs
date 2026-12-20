@@ -8,6 +8,7 @@ using Beryllium.Options;
 
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Beryllium.Tests
 {
@@ -97,6 +98,161 @@ namespace Beryllium.Tests
                 this.Open.Wait(ct);
                 this.Handled.Enqueue(change);
                 return Task.CompletedTask;
+            }
+        }
+
+        private static PendingEvent Deleted(string dn) =>
+            PendingEvent.From(ValueEvent(dn, "-") with { EventType = (int)EdirEventType.DeleteEntry },
+                new ClassifiedEvent(DirectoryChangeType.Delete, dn, null, null), DateTimeOffset.UtcNow);
+
+        private static PendingEvent Created(string dn) =>
+            PendingEvent.From(ValueEvent(dn, "-") with { EventType = (int)EdirEventType.CreateEntry },
+                new ClassifiedEvent(DirectoryChangeType.Add, dn, null, null), DateTimeOffset.UtcNow);
+
+        private static PendingEvent MailRemoved(string dn, string value) =>
+            PendingEvent.From(ValueEvent(dn, value) with { EventType = (int)EdirEventType.DeleteValue },
+                new ClassifiedEvent(DirectoryChangeType.Modify, dn, null, new AttributeChange("mail", AttributeChangeKind.Removed, [], [value])),
+                DateTimeOffset.UtcNow);
+
+        /// <summary>A filter group whose worker is not started, so what passes the check stays queued and can be counted.</summary>
+        private static FilterGroup Unstarted(MonitoredSearch filter, CancellationTokenSource session) =>
+            new(filter, [new FilterWorker(filter, new GatedHandler(), NullLogger.Instance, session, null)], null);
+
+        /// <summary>Runs the checks of <paramref name="items"/> to the end on <paramref name="checker"/>.</summary>
+        private static void CheckAll(FilterChecker checker, IEnumerable<(FilterGroup Group, PendingEvent Event)> items)
+        {
+            CheckStage checks = new([checker]);
+            foreach ((FilterGroup group, PendingEvent e) in items)
+            {
+                checks.Post(group, e);
+            }
+
+            checker.Start();
+            checker.Complete();
+            Assert.True(checker.Completion.Within(TimeSpan.FromSeconds(10)));
+            Assert.Null(checker.Fault);
+        }
+
+        [Fact]
+        public void Value_removals_that_follow_a_delete_are_skipped_without_a_search()
+        {
+            using CancellationTokenSource session = new();
+            FilterGroup group = Unstarted(Users, session);
+            int searches = 0;
+            using FilterChecker checker = new(null, null, NullLogger.Instance, session)
+            {
+                CheckOverride = (_, _, _) =>
+                {
+                    Interlocked.Increment(ref searches);
+                    return Task.FromResult(FilterCheck.Gone);
+                },
+            };
+            const string dn = "cn=nicole,ou=users,o=x";
+
+            CheckAll(checker, [(group, Deleted(dn)), (group, MailRemoved(dn, "1")), (group, MailRemoved(dn, "2")), (group, MailRemoved("CN=Nicole,OU=Users,O=X", "3"))]);
+
+            Assert.Equal(0, searches);
+            Assert.Equal(1, group.Lanes[0].Pending); // the delete itself
+            group.Lanes[0].Dispose();
+        }
+
+        [Fact]
+        public void An_entry_created_again_after_a_delete_is_searched_again()
+        {
+            using CancellationTokenSource session = new();
+            FilterGroup group = Unstarted(Users, session);
+            ConcurrentQueue<string> searched = new();
+            using FilterChecker checker = new(null, null, NullLogger.Instance, session)
+            {
+                CheckOverride = (_, change, _) =>
+                {
+                    searched.Enqueue(change.Dn);
+                    return Task.FromResult(FilterCheck.Match);
+                },
+            };
+            const string created = "cn=created,ou=users,o=x"; // CreateEntry seen by the checker
+            const string readded = "cn=readded,ou=users,o=x"; // CreateEntry not seen (the filter takes no adds), a value added
+
+            CheckAll(checker, [(group, Deleted(created)), (group, Created(created)), (group, MailRemoved(created, "1")),
+                (group, Deleted(readded)), (group, Mail(readded, "1")), (group, MailRemoved(readded, "2"))]);
+
+            Assert.Equal([created, created, readded, readded], searched);
+            Assert.Equal(6, group.Lanes[0].Pending);
+            group.Lanes[0].Dispose();
+        }
+
+        [Fact]
+        public void A_delete_stops_saving_searches_after_a_few_seconds()
+        {
+            using CancellationTokenSource session = new();
+            FilterGroup group = Unstarted(Users, session);
+            FakeTimeProvider time = new();
+            using ManualResetEventSlim entered = new(false);
+            using ManualResetEventSlim go = new(false);
+            ConcurrentQueue<string> searched = new();
+            const string dn = "cn=nicole,ou=users,o=x";
+            const string other = "cn=other,ou=users,o=x";
+            using FilterChecker checker = new(null, null, NullLogger.Instance, session, time: time)
+            {
+                CheckOverride = (_, change, ct) =>
+                {
+                    searched.Enqueue(change.Dn);
+                    if (change.Dn == other)
+                    {
+                        entered.Set();
+                        go.Wait(ct);
+                    }
+
+                    return Task.FromResult(FilterCheck.Gone);
+                },
+            };
+            CheckStage checks = new([checker]);
+            checks.Post(group, Deleted(dn));
+            checks.Post(group, Mail(other, "1"));
+            checks.Post(group, MailRemoved(dn, "1"));
+            checker.Start();
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+
+            time.Advance(FilterChecker.GoneFor + TimeSpan.FromMilliseconds(1));
+            go.Set();
+            checker.Complete();
+            Assert.True(checker.Completion.Within(TimeSpan.FromSeconds(10)));
+
+            Assert.Equal([other, dn], searched);
+            group.Lanes[0].Dispose();
+        }
+
+        [Fact]
+        public void Filters_with_the_same_ldap_filter_share_one_search_per_event()
+        {
+            using CancellationTokenSource session = new();
+            FilterGroup users = Unstarted(Users, session);
+            FilterGroup sameFilter = Unstarted(new MonitoredSearch { Name = "same", BaseDn = "o=x", Filter = Users.Filter }, session);
+            FilterGroup otherFilter = Unstarted(new MonitoredSearch { Name = "other", BaseDn = "o=x", Filter = "(title=y)" }, session);
+            ConcurrentQueue<string> searched = new();
+            using FilterChecker checker = new(null, null, NullLogger.Instance, session)
+            {
+                CheckOverride = (group, _, _) =>
+                {
+                    searched.Enqueue(group.LdapFilter);
+                    return Task.FromResult(group.LdapFilter == Users.Filter ? FilterCheck.Match : FilterCheck.NoMatch);
+                },
+            };
+            const string dn = "cn=nicole,ou=users,o=x";
+            PendingEvent first = Mail(dn, "1");
+            PendingEvent second = Mail(dn, "2");
+            IEnumerable<(FilterGroup, PendingEvent)> Each(PendingEvent e) =>
+                [(users, e with { DeliveryId = Guid.NewGuid() }), (otherFilter, e with { DeliveryId = Guid.NewGuid() }), (sameFilter, e with { DeliveryId = Guid.NewGuid() })];
+
+            CheckAll(checker, [.. Each(first), .. Each(second)]);
+
+            Assert.Equal([Users.Filter, "(title=y)", Users.Filter, "(title=y)"], searched); // once per event and filter
+            Assert.Equal(2, users.Lanes[0].Pending);
+            Assert.Equal(2, sameFilter.Lanes[0].Pending);
+            Assert.Equal(0, otherFilter.Lanes[0].Pending);
+            foreach (FilterGroup group in new[] { users, sameFilter, otherFilter })
+            {
+                group.Lanes[0].Dispose();
             }
         }
 
@@ -274,7 +430,7 @@ namespace Beryllium.Tests
             FilterGroup group = new(Users, [new FilterWorker(Users, receiver, NullLogger.Instance, session, null)], null);
             static Task<FilterCheck> Check(FilterGroup g, ClassifiedEvent c, CancellationToken ct) =>
                 c.ChangeType == DirectoryChangeType.Modify && c.Dn.StartsWith("cn=old", StringComparison.Ordinal)
-                    ? throw new InvalidOperationException("check failed")
+                    ? throw new IOException("connection lost") // a server error: it does not count against the event
                     : Task.FromResult(FilterCheck.Match);
             FilterChecker[] checkers = [.. Enumerable.Range(0, 2).Select(i =>
                 new FilterChecker(null, null, NullLogger.Instance, session, onFault: () => { }, lane: i, lanes: 2) { CheckOverride = Check })];
@@ -380,6 +536,26 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public void Without_a_spool_an_event_whose_check_fails_is_dropped_rather_than_checked_again_next_session()
+        {
+            using Pipeline pipeline = new(new GatedHandler(), new FakeDirectory(), spool: null);
+            FilterChecker checker = new(null, null, NullLogger.Instance, pipeline.Session, onFault: () => { })
+            {
+                CheckOverride = (_, change, _) => change.Attribute!.AddedValues[0] == "bad"
+                    ? throw new InvalidOperationException("cannot check this one")
+                    : Task.FromResult(FilterCheck.Match),
+            };
+            checker.Post(new CheckItem(pipeline.Group, Mail("cn=nicole,ou=users,o=x", "bad")));
+            checker.Post(new CheckItem(pipeline.Group, Mail("cn=nicole,ou=users,o=x", "next")));
+            checker.Start();
+
+            Assert.True(checker.Completion.Within(TimeSpan.FromSeconds(5)));
+            Assert.NotNull(checker.Fault);
+            Assert.Equal(["next"], checker.TakeLeftovers().Select(i => i.Event.Change.Attribute!.AddedValues[0]));
+            checker.Dispose();
+        }
+
+        [Fact]
         public void Events_left_unchecked_are_saved_together_in_order()
         {
             using EventSpool spool = new(this._dir, NullLogger.Instance);
@@ -388,7 +564,7 @@ namespace Beryllium.Tests
             PendingEvent stored = group.SaveUnchecked(Mail("cn=nicole,ou=users,o=x", "stored"));
             List<PendingEvent> left = [.. Enumerable.Range(1, 3000).Select(i => Mail($"cn=u{i},ou=users,o=x", i.ToString())).Prepend(stored)];
 
-            Assert.Equal(3001, group.SaveUnchecked(left));
+            Assert.Equal(3001, group.SaveUnchecked(left).Count(e => e.Sequence > 0));
 
             List<PendingEvent> saved = spool.Load();
             Assert.Equal(left.Select(e => e.Change.Attribute!.AddedValues[0]), saved.Select(e => e.Change.Attribute!.AddedValues[0]));
@@ -400,7 +576,7 @@ namespace Beryllium.Tests
         {
             using Pipeline pipeline = new(new GatedHandler(), new FakeDirectory(), null);
 
-            Assert.Equal(0, pipeline.Group.SaveUnchecked([Mail("cn=nicole,ou=users,o=x", "1")]));
+            Assert.Equal(0, pipeline.Group.SaveUnchecked([Mail("cn=nicole,ou=users,o=x", "1")]).Count(e => e.Sequence > 0));
         }
 
         [Theory]

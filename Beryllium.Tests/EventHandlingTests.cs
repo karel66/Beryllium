@@ -194,6 +194,48 @@ namespace Beryllium.Tests
             Assert.Equal(2, handler.Calls);
         }
 
+        [Fact]
+        public async Task A_worker_that_fails_goes_on_with_its_next_event_after_a_pause()
+        {
+            using CancellationTokenSource stop = new();
+            Microsoft.Extensions.Time.Testing.FakeTimeProvider time = new();
+            BrokenHandler handler = new();
+            using FilterWorker worker = new(AllUsers, handler, NullLogger.Instance, stop, time: time);
+            worker.Start();
+            worker.Post(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: "cn=bad,ou=users,o=x"), new ClassifiedEvent(DirectoryChangeType.Add, "cn=bad,ou=users,o=x", null, null));
+            worker.Post(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: "cn=good,ou=users,o=x"), new ClassifiedEvent(DirectoryChangeType.Add, "cn=good,ou=users,o=x", null, null));
+
+            Assert.True(SpinWait.SpinUntil(() => worker.Fault is not null, TimeSpan.FromSeconds(5)));
+            Assert.Equal(["cn=bad,ou=users,o=x"], handler.Calls); // pausing, not spinning
+            time.Advance(FilterWorker.MaxFaultPause);
+            Assert.True(SpinWait.SpinUntil(() => handler.Calls.Count == 2, TimeSpan.FromSeconds(5)));
+
+            Assert.Equal(["cn=bad,ou=users,o=x", "cn=good,ou=users,o=x"], handler.Calls);
+            Assert.True(worker.IsAlive);
+            Assert.False(stop.IsCancellationRequested);
+            await stop.CancelAsync();
+            Assert.True(worker.Completion.Within(TimeSpan.FromSeconds(5)));
+        }
+
+        /// <summary>Fails on cn=bad in a way the worker itself trips over: its error log line cannot name the handler.</summary>
+        private sealed class BrokenHandler : Beryllium.Handlers.IFilterHandler
+        {
+            public List<string> Calls { get; } = [];
+
+            public string Name => this.Calls.Count > 0 && this.Calls[^1].StartsWith("cn=bad", StringComparison.Ordinal)
+                ? throw new InvalidOperationException("broken")
+                : nameof(BrokenHandler);
+
+            public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct)
+            {
+                lock (this.Calls)
+                {
+                    this.Calls.Add(change.Dn);
+                }
+                return change.Dn.StartsWith("cn=bad", StringComparison.Ordinal) ? throw new IOException("down") : Task.CompletedTask;
+            }
+        }
+
         private sealed class ThrowingHandler : Beryllium.Handlers.IFilterHandler
         {
             public int Calls;

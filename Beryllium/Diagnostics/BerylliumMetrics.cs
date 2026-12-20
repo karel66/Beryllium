@@ -67,6 +67,7 @@ namespace Beryllium.Diagnostics
         private volatile IPoolGauge? _pool;
 
         private volatile Session? _session;
+        private volatile IReadOnlyList<IQueueGauge>? _filters;
         private volatile SpoolSource? _spool;
         private long _lastActivity; // Stopwatch timestamp of the last event read, or of the stream opening
 
@@ -125,11 +126,10 @@ namespace Beryllium.Diagnostics
         /// <summary>The meter the instruments belong to (tests listen to this one only).</summary>
         internal Meter Meter => this._meter;
 
-        /// <summary>A session's stages: its checkers and filters, while they run.</summary>
-        private sealed class Session(IReadOnlyList<IQueueGauge> checkers, IReadOnlyList<IQueueGauge> filters)
+        /// <summary>A session's filter checkers, while they run.</summary>
+        private sealed class Session(IReadOnlyList<IQueueGauge> checkers)
         {
             public IReadOnlyList<IQueueGauge> Checkers { get; } = checkers;
-            public IReadOnlyList<IQueueGauge> Filters { get; } = filters;
             public volatile bool Connected = true;
         }
 
@@ -146,11 +146,11 @@ namespace Beryllium.Diagnostics
 
         // ---- Event stream ----
 
-        /// <summary>A stream is open and its checkers and filters' workers run.</summary>
-        internal void SessionStarted(IReadOnlyList<IQueueGauge> checkers, IReadOnlyList<IQueueGauge> filters)
+        /// <summary>A stream is open and its filter checkers run.</summary>
+        internal void SessionStarted(IReadOnlyList<IQueueGauge> checkers)
         {
             Volatile.Write(ref this._lastActivity, Stopwatch.GetTimestamp());
-            this._session = new Session(checkers, filters);
+            this._session = new Session(checkers);
             this._sessions.Add(1);
         }
 
@@ -163,7 +163,7 @@ namespace Beryllium.Diagnostics
             }
         }
 
-        /// <summary>The session's checkers and workers have stopped.</summary>
+        /// <summary>The session's checkers have stopped.</summary>
         internal void SessionEnded() => this._session = null;
 
         internal void SessionFailed() => this._failures.Add(1);
@@ -200,15 +200,13 @@ namespace Beryllium.Diagnostics
             return measurements;
         }
 
-        private IEnumerable<Measurement<int>> ObserveDeliveryQueues()
-        {
-            if (this._session is not { } session)
-            {
-                return [];
-            }
+        /// <summary>The filters' delivery queues, reported from startup to shutdown: the workers keep running across reconnects.</summary>
+        internal void TrackFilters(IReadOnlyList<IQueueGauge> filters) => this._filters = filters;
 
-            return [.. session.Filters.Select(f => new Measurement<int>(f.Pending, Filter(f.Name)))];
-        }
+        internal void UntrackFilters() => this._filters = null;
+
+        private IEnumerable<Measurement<int>> ObserveDeliveryQueues() =>
+            this._filters is { } filters ? [.. filters.Select(f => new Measurement<int>(f.Pending, Filter(f.Name)))] : [];
 
         // ---- Pending-events database ----
 
