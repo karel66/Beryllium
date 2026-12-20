@@ -10,13 +10,11 @@ namespace Beryllium.Handlers
     /// The <see cref="IDirectoryReader"/> handlers get: a base read over the write-back pool, as the WriterAccount, so
     /// it has the pool's TLS, timeouts, reconnect and bind pause. The WriterAccount rather than the monitor account,
     /// which is usually an administrator: handler code acts as the one account it already writes as. Values of
-    /// password attributes are taken out of every answer, also when named or under an option (<c>userPassword;binary</c>),
-    /// so a handler can never pass one on.
+    /// password attributes are taken out of every answer, also when named, under an option (<c>userPassword;binary</c>)
+    /// or by OID (<see cref="BerylliumOptions.IsPasswordAttribute"/>), so a handler can never pass one on.
     /// </summary>
     public sealed class DirectoryReader(LdapConnectionPool pool, BerylliumOptions options) : IDirectoryReader
     {
-        private readonly HashSet<string> _passwordAttributes = new(options.EffectivePasswordAttributes, StringComparer.OrdinalIgnoreCase);
-
         public async Task<DirectoryEntry?> ReadEntryAsync(string dn, IEnumerable<string>? attributes = null, CancellationToken cancellationToken = default)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(dn);
@@ -62,7 +60,7 @@ namespace Beryllium.Handlers
             LdapConnectionPool.IsConnectionError(ex)
             || ex is LdapException { ResultCode: LdapException.Busy or LdapException.Unavailable or LdapException.InvalidCredentials };
 
-        private bool IsPassword(string attribute) => this._passwordAttributes.Contains(attribute.Split(';')[0].Trim());
+        private bool IsPassword(string attribute) => options.IsPasswordAttribute(attribute);
 
         private static string Describe(Exception ex) => ex is LdapException ldap
             ? $"{ldap.ResultCode} {ldap.Message}{(string.IsNullOrEmpty(ldap.LdapErrorMessage) ? "" : $" ({ldap.LdapErrorMessage})")}"

@@ -40,7 +40,7 @@ namespace Beryllium.Handlers
         private readonly BerylliumMetrics? _metrics;
         private readonly RetryGate _gate;
         private readonly WriteBack? _writeBack;
-        private readonly HashSet<string> _passwordAttributes;
+        private readonly BerylliumOptions _options;
 
         /// <summary>The plugin's class, which the log names (this class only wraps it).</summary>
         public string Name => this._handler.GetType().FullName ?? this._handler.GetType().Name;
@@ -54,7 +54,7 @@ namespace Beryllium.Handlers
             this._metrics = metrics;
             TimeSpan maxDelay = TimeSpan.FromSeconds(Math.Max(1, options.Handlers.MaxRetryDelaySeconds));
             this._gate = new RetryGate(maxDelay);
-            this._passwordAttributes = new HashSet<string>(options.EffectivePasswordAttributes, StringComparer.OrdinalIgnoreCase);
+            this._options = options;
             if (pool is { CanWrite: true })
             {
                 this._writeBack = new WriteBack(pool, logger, metrics, maxDelay);
@@ -200,7 +200,7 @@ namespace Beryllium.Handlers
             await ApplyAsync(change, response.Records, 0, checkpoint, cancellationToken);
         }
 
-        /// <summary>Whether a record writes a password attribute (<see cref="BerylliumOptions.PasswordAttributes"/>), with or without options (userPassword;binary).</summary>
+        /// <summary>Whether a record writes a password attribute, by any name (<see cref="BerylliumOptions.IsPasswordAttribute"/>).</summary>
         private bool SetsPassword(IReadOnlyList<ChangeRecord> records)
         {
             foreach (ChangeRecord record in records)
@@ -211,7 +211,7 @@ namespace Beryllium.Handlers
                     ModifyEntry modify => modify.Modifications.Select(static m => m.Attribute),
                     _ => [],
                 };
-                if (names.Any(n => this._passwordAttributes.Contains(n.Split(';')[0])))
+                if (names.Any(this._options.IsPasswordAttribute))
                 {
                     return true;
                 }

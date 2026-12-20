@@ -109,6 +109,32 @@ namespace Beryllium.Tests
             Assert.Contains(new SettingsValidator().Validate(null, options).Failures ?? [], f => f.Contains("spaces", StringComparison.Ordinal));
         }
 
+        [Theory]
+        [InlineData("userPassword ")]
+        [InlineData(" userPassword")]
+        [InlineData("")]
+        public void A_password_attribute_that_is_blank_or_has_spaces_around_it_is_refused_at_startup(string attribute)
+        {
+            // It would match no attribute, so the values of the one meant would be reported, logged and spooled.
+            BerylliumOptions options = Bind(Minimal(("Beryllium:PasswordAttributes:0", attribute)));
+
+            Assert.Contains(new SettingsValidator().Validate(null, options).Failures ?? [], f => f.Contains("PasswordAttributes", StringComparison.Ordinal));
+        }
+
+        [Theory]
+        [InlineData("userPassword", true)]
+        [InlineData("USERPASSWORD;binary", true)]
+        [InlineData("userPassword ;binary", true)]
+        [InlineData("2.5.4.35", true)]
+        [InlineData("2.5.4.35;binary", true)]
+        [InlineData("mail", false)]
+        [InlineData("userPasswordHint", false)]
+        public void Password_attributes_match_with_options_spaces_and_the_userPassword_OID(string attribute, bool password)
+        {
+            Assert.Equal(password, new BerylliumOptions().IsPasswordAttribute(attribute));
+            Assert.Equal(password, new BerylliumOptions { PasswordAttributes = ["userPassword"] }.IsPasswordAttribute(attribute));
+        }
+
         [Fact]
         public void A_base_dn_that_is_not_a_dn_is_refused_at_startup()
         {

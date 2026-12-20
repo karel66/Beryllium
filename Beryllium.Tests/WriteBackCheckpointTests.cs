@@ -176,10 +176,13 @@ namespace Beryllium.Tests
                 ], this._directory.Applied);
         }
 
-        [Fact]
-        public async Task Records_that_set_a_password_are_not_saved_and_the_handler_gets_the_event_again_after_a_restart()
+        [Theory]
+        [InlineData("userPassword;binary")]
+        [InlineData("userPassword ;binary")] // a space before the options: still userPassword
+        [InlineData("2.5.4.35")] // userPassword by its OID
+        public async Task Records_that_set_a_password_are_not_saved_and_the_handler_gets_the_event_again_after_a_restart(string attribute)
         {
-            HandlerResponse response = new(new ModifyEntry(Jane, [AttributeModification.Replace("userPassword;binary", Password)]));
+            HandlerResponse response = new(new ModifyEntry(Jane, [AttributeModification.Replace(attribute, Password)]));
             this._directory.ConnectError = FakeLdap.Error(LdapException.ConnectError);
 
             await this.StopDuringWriteBackAsync(response);

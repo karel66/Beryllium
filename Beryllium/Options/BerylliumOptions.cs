@@ -134,6 +134,26 @@ namespace Beryllium.Options
 
         public string[] EffectivePasswordAttributes => this.PasswordAttributes.Length > 0 ? this.PasswordAttributes : DefaultPasswordAttributes;
 
+        /// <summary>userPassword's OID (RFC 4519), which a record or a read may name in its place.</summary>
+        private const string UserPasswordOid = "2.5.4.35";
+
+        /// <summary>
+        /// Whether <paramref name="attribute"/>, as a handler names it in a record or a read, is one of
+        /// <see cref="EffectivePasswordAttributes"/>: case-insensitive, without its options (<c>userPassword;binary</c>)
+        /// and spaces before them, which an attribute name may have, and with userPassword also matched by its OID.
+        /// A name missed here would have its values spooled or returned.
+        /// </summary>
+        public bool IsPasswordAttribute(string attribute)
+        {
+            string name = attribute.Split(';')[0].Trim();
+            if (name == UserPasswordOid)
+            {
+                name = "userPassword";
+            }
+
+            return this.EffectivePasswordAttributes.Contains(name, StringComparer.OrdinalIgnoreCase);
+        }
+
         /// <summary>
         /// An LDAP password change on eDirectory shows up as new values of privateKey and publicKey (the NDS key
         /// pair is regenerated), not of userPassword; privateKey values must never be reported.
