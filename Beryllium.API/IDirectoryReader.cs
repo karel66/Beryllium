@@ -11,7 +11,9 @@ namespace Beryllium.API
     /// </para>
     /// <para>
     /// A read shows the entry as it is when the handler runs, not as it was when the change happened: after a backlog,
-    /// or a change handed over again after a restart, the entry may have changed since, or be gone (null).
+    /// or a change handed over again after a restart, the entry may have changed since, or be gone (null). When a
+    /// <c>CreateEntry</c> change is handled, the entry already has every attribute it was created with (verified on
+    /// eDirectory 9), so a handler can read it then rather than collect the <c>AddValue</c> changes that follow.
     /// </para>
     /// </summary>
     public interface IDirectoryReader
