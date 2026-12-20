@@ -45,7 +45,11 @@ namespace Beryllium.Monitoring
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public IReadOnlyList<SavedRecord>? Records { get; init; }
 
-        /// <summary>How many of <see cref="Records"/> were done (applied, or failed for good) when the write-back last reported progress.</summary>
+        /// <summary>
+        /// How many of <see cref="Records"/> were done (applied, or failed for good) when the write-back last reported
+        /// progress. Kept on disk in the progress table (<see cref="EventSpool.SaveProgress"/>), not in the event's row,
+        /// unless the row is rewritten.
+        /// </summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public int RecordsDone { get; init; }
 
@@ -156,6 +160,19 @@ namespace Beryllium.Monitoring
             return e;
         }
 
+        /// <summary>
+        /// Notes that the first <paramref name="done"/> of the event's records are written back. Kept in a row of its own
+        /// rather than in the event's, which holds all the records: rewriting it after each record would cost the square
+        /// of their number. Does not wait for the disk.
+        /// </summary>
+        public void SaveProgress(PendingEvent e, int done)
+        {
+            if (e.Sequence > 0)
+            {
+                this._store.SaveProgress(e.Sequence, done);
+            }
+        }
+
         /// <summary>Forgets an event the handler is done with. Does not wait: if it never reaches the disk, the event is handled again.</summary>
         public void Remove(PendingEvent e)
         {
@@ -190,7 +207,7 @@ namespace Beryllium.Monitoring
         public List<PendingEvent> Load()
         {
             List<PendingEvent> events = [];
-            foreach ((long sequence, string body) in this._store.Load(this.Filter))
+            foreach ((long sequence, string body, int? done) in this._store.Load(this.Filter))
             {
                 try
                 {
@@ -201,7 +218,7 @@ namespace Beryllium.Monitoring
                         throw new JsonException("The row holds no change.");
                     }
 
-                    events.Add(e with { Sequence = sequence, Replayed = true });
+                    events.Add(e with { Sequence = sequence, Replayed = true, RecordsDone = done ?? e.RecordsDone });
                 }
                 catch (Exception ex) when (ex is JsonException or NotSupportedException)
                 {
@@ -271,6 +288,9 @@ namespace Beryllium.Monitoring
                     filter TEXT NOT NULL,
                     body   TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS events_filter ON events (filter, seq);
+                CREATE TABLE IF NOT EXISTS progress (
+                    seq    INTEGER PRIMARY KEY,
+                    done   INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS poison_events (
                     id     INTEGER PRIMARY KEY AUTOINCREMENT,
                     seq    INTEGER NOT NULL,
@@ -388,7 +408,12 @@ namespace Beryllium.Monitoring
         /// </summary>
         internal void Update(long sequence, string body, Action? committed = null, Action<Exception>? failed = null)
         {
-            void Write(SqliteConnection db, SqliteTransaction tx) => Run(db, tx, "UPDATE events SET body = $b WHERE seq = $s", ("$b", body), ("$s", sequence));
+            // The body has the event's RecordsDone: a progress row noted before is replaced by it.
+            void Write(SqliteConnection db, SqliteTransaction tx)
+            {
+                Run(db, tx, "UPDATE events SET body = $b WHERE seq = $s", ("$b", body), ("$s", sequence));
+                Run(db, tx, "DELETE FROM progress WHERE seq = $s", ("$s", sequence));
+            }
             if (failed is null)
             {
                 Enqueue(Write, "update an event");
@@ -416,8 +441,16 @@ namespace Beryllium.Monitoring
             return (long)cmd.ExecuteScalar()!;
         }
 
+        internal void SaveProgress(long sequence, int done) =>
+            Enqueue((db, tx) => Run(db, tx, "INSERT OR REPLACE INTO progress (seq, done) VALUES ($s, $d)", ("$s", sequence), ("$d", done)),
+                "note write-back progress");
+
         internal void Delete(long sequence) =>
-            Enqueue((db, tx) => Run(db, tx, "DELETE FROM events WHERE seq = $s", ("$s", sequence)), "remove a handled event");
+            Enqueue((db, tx) =>
+            {
+                Run(db, tx, "DELETE FROM events WHERE seq = $s", ("$s", sequence));
+                Run(db, tx, "DELETE FROM progress WHERE seq = $s", ("$s", sequence));
+            }, "remove a handled event");
 
         internal void Poison(long sequence, string reason) =>
             Enqueue((db, tx) =>
@@ -427,17 +460,21 @@ namespace Beryllium.Monitoring
                 SELECT seq, filter, body, $r, $t FROM events WHERE seq = $s
                 """, ("$s", sequence), ("$r", reason), ("$t", DateTimeOffset.UtcNow.ToString("O")));
                 Run(db, tx, "DELETE FROM events WHERE seq = $s", ("$s", sequence));
+                Run(db, tx, "DELETE FROM progress WHERE seq = $s", ("$s", sequence));
             }, "set aside an event");
 
         /// <summary>A filter's events, oldest first. Waits for every earlier write, so it sees them.</summary>
-        internal List<(long Sequence, string Body)> Load(string filter) => Wait((db, tx) =>
+        internal List<(long Sequence, string Body, int? Done)> Load(string filter) => Wait((db, tx) =>
         {
-            using SqliteCommand cmd = Command(db, tx, "SELECT seq, body FROM events WHERE filter = $f ORDER BY seq", ("$f", filter));
+            using SqliteCommand cmd = Command(db, tx, """
+                SELECT e.seq, e.body, p.done FROM events e LEFT JOIN progress p ON p.seq = e.seq
+                WHERE e.filter = $f ORDER BY e.seq
+                """, ("$f", filter));
             using SqliteDataReader reader = cmd.ExecuteReader();
-            List<(long, string)> rows = [];
+            List<(long, string, int?)> rows = [];
             while (reader.Read())
             {
-                rows.Add((reader.GetInt64(0), reader.GetString(1)));
+                rows.Add((reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt32(2)));
             }
 
             return rows;

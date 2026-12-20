@@ -317,6 +317,56 @@ namespace Beryllium.Tests
             spool.Remove(Pending("a@x") with { Sequence = 1 }); // ignored
         }
 
+        private static PendingEvent WithRecords(PendingEvent e, int count) =>
+            e with { Records = [.. Enumerable.Range(1, count).Select(i => SavedRecord.From(new DeleteEntry($"cn=r{i},o=x")))] };
+
+        [Fact]
+        public void Write_back_progress_is_saved_without_rewriting_the_event()
+        {
+            // The event holds all the records a handler returned, maybe thousands: rewriting it after each one would cost
+            // the square of their number.
+            using (EventSpool spool = Spool())
+            {
+                PendingEvent saved = spool.Add(WithRecords(Pending("a@x"), 3));
+                string body = this.Body(saved.Sequence);
+
+                spool.SaveProgress(saved, 2);
+                spool.Flush();
+
+                Assert.Equal(body, this.Body(saved.Sequence));
+            }
+
+            Assert.Equal(2, Assert.Single(Spool().Load()).RecordsDone);
+        }
+
+        [Fact]
+        public void Rewriting_or_removing_an_event_drops_its_progress()
+        {
+            using (EventSpool spool = Spool())
+            {
+                PendingEvent a = spool.Add(WithRecords(Pending("a@x"), 3));
+                PendingEvent b = spool.Add(WithRecords(Pending("b@x"), 3));
+                spool.SaveProgress(a, 2);
+                spool.SaveProgress(b, 1);
+
+                spool.Update(WithRecords(a, 5)); // the records saved again: written back from the first
+                spool.Remove(b);
+                spool.Flush();
+            }
+
+            Assert.Equal(0, Assert.Single(Spool().Load()).RecordsDone);
+            Assert.Equal(0, this.Rows("SELECT COUNT(*) FROM progress"));
+        }
+
+        private string Body(long sequence)
+        {
+            using SqliteConnection db = new($"Data Source={Path.Combine(this._dir, SpoolStore.DatabaseName)};Pooling=False");
+            db.Open();
+            using SqliteCommand cmd = db.CreateCommand();
+            cmd.CommandText = $"SELECT body FROM events WHERE seq = {sequence}";
+            return (string)cmd.ExecuteScalar()!;
+        }
+
         private long Rows(string sql)
         {
             using SqliteConnection db = new($"Data Source={Path.Combine(this._dir, SpoolStore.DatabaseName)};Pooling=False");

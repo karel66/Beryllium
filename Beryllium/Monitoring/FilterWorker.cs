@@ -275,7 +275,7 @@ namespace Beryllium.Monitoring
                 }
 
                 this._event = this._event with { RecordsDone = done };
-                _ = this._spool.Update(this._event);
+                this._spool.SaveProgress(this._event, done);
             }
         }
     }

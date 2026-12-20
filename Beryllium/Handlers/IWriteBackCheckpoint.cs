@@ -24,7 +24,8 @@ namespace Beryllium.Handlers
         /// <summary>
         /// The first <paramref name="done"/> records are done. Saved without waiting for the disk (the writer thread commits
         /// it with whatever else is queued, and before closing), so a restart goes on from there: also one that comes while
-        /// the next record is under way.
+        /// the next record is under way. Called after every record, so it must be cheap: only the count is written, not
+        /// the records.
         /// </summary>
         void Progress(int done);
     }
