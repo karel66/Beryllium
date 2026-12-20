@@ -134,24 +134,33 @@ namespace Beryllium.Options
 
         public string[] EffectivePasswordAttributes => this.PasswordAttributes.Length > 0 ? this.PasswordAttributes : DefaultPasswordAttributes;
 
-        /// <summary>userPassword's OID (RFC 4519), which a record or a read may name in its place.</summary>
-        private const string UserPasswordOid = "2.5.4.35";
+        /// <summary>userPassword's OID (RFC 4519), which an event, record or read may name in its place.</summary>
+        internal const string UserPasswordOid = "2.5.4.35";
 
         /// <summary>
-        /// Whether <paramref name="attribute"/>, as a handler names it in a record or a read, is one of
+        /// The attribute name without options (<c>;binary</c>) or spaces before them, and with <c>2.5.4.35</c> mapped to
+        /// <c>userPassword</c>, so password-attribute checks match every way LDAP or eDirectory can name an attribute.
+        /// </summary>
+        internal static string CanonicalAttribute(string attribute)
+        {
+            int semicolon = attribute.IndexOf(';');
+            string name = (semicolon < 0 ? attribute : attribute[..semicolon]).Trim();
+            return name == UserPasswordOid ? "userPassword" : name;
+        }
+
+        internal HashSet<string> PasswordAttributeSet() =>
+            this.EffectivePasswordAttributes.Select(CanonicalAttribute).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Whether <paramref name="attribute"/>, as an event, record or read names it, is one of
         /// <see cref="EffectivePasswordAttributes"/>: case-insensitive, without its options (<c>userPassword;binary</c>)
         /// and spaces before them, which an attribute name may have, and with userPassword also matched by its OID.
-        /// A name missed here would have its values spooled or returned.
+        /// A name missed here would have its values reported, spooled or returned.
         /// </summary>
         public bool IsPasswordAttribute(string attribute)
         {
-            string name = attribute.Split(';')[0].Trim();
-            if (name == UserPasswordOid)
-            {
-                name = "userPassword";
-            }
-
-            return this.EffectivePasswordAttributes.Contains(name, StringComparer.OrdinalIgnoreCase);
+            string name = CanonicalAttribute(attribute);
+            return this.EffectivePasswordAttributes.Any(a => string.Equals(CanonicalAttribute(a), name, StringComparison.OrdinalIgnoreCase));
         }
 
         /// <summary>

@@ -1,5 +1,6 @@
 using Beryllium.API;
 using Beryllium.Ldap;
+using Beryllium.Options;
 
 namespace Beryllium.Monitoring
 {
@@ -45,7 +46,7 @@ namespace Beryllium.Monitoring
                 case EdirEventType.DeleteValue:
                 case EdirEventType.DeleteAttribute:
                     {
-                        if (string.IsNullOrEmpty(e.Attribute) || passwordAttributes.Contains(e.Attribute))
+                        if (string.IsNullOrEmpty(e.Attribute) || IsPasswordAttribute(e.Attribute, passwordAttributes))
                         {
                             return null;
                         }
@@ -84,6 +85,13 @@ namespace Beryllium.Monitoring
 
             string? parent = DN.Parent(oldDn);
             return parent is null ? newName : $"{newName},{parent}";
+        }
+
+        private static bool IsPasswordAttribute(string attribute, ISet<string> passwordAttributes)
+        {
+            string name = BerylliumOptions.CanonicalAttribute(attribute);
+            return passwordAttributes.Contains(name)
+                || (name == "userPassword" && passwordAttributes.Contains(BerylliumOptions.UserPasswordOid));
         }
 
         private static bool IsOtherDn(string? name, string dn) =>

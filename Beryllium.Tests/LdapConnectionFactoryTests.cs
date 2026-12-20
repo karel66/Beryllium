@@ -7,6 +7,7 @@ using Beryllium.Ldap;
 using Beryllium.Options;
 
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 using Novell.Directory.Ldap;
 
@@ -86,6 +87,33 @@ namespace Beryllium.Tests
 
             // The keep-alive read is limited to 10 s at least; the stream ends with an error so the monitor reconnects.
             await Assert.ThrowsAsync<IOException>(() => events.Reader.Completion.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        }
+
+        [Fact]
+        public async Task Keep_alive_and_limited_steps_use_the_injected_clock()
+        {
+            FakeTimeProvider time = new();
+            BerylliumOptions options = new()
+            {
+                Host = "127.0.0.1",
+                Port = ((IPEndPoint)this._silent.LocalEndpoint).Port,
+                UseSsl = false,
+                ConnectTimeoutSeconds = 300,
+                KeepAliveSeconds = 600,
+            };
+            Channel<EdirEvent> events = Channel.CreateUnbounded<EdirEvent>();
+            await using EdirEventStream stream = new(options, new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance, time),
+                NullLogger.Instance, time);
+            await stream.StartAsync(events.Writer, TestContext.Current.CancellationToken);
+
+            DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+            while (!events.Reader.Completion.IsCompleted && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(10, TestContext.Current.CancellationToken);
+                time.Advance(TimeSpan.FromMinutes(10));
+            }
+
+            await Assert.ThrowsAsync<IOException>(() => events.Reader.Completion.WaitAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken));
         }
 
         [Fact]

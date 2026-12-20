@@ -93,8 +93,13 @@ namespace Beryllium.Tests
 
         [Theory]
         [InlineData("userPassword")]
+        [InlineData("userPassword;binary")]
+        [InlineData("userPassword ;binary")]
         [InlineData("PRIVATEKEY")]
+        [InlineData("PRIVATEKEY;binary")]
         [InlineData("publicKey")]
+        [InlineData("2.5.4.35")]
+        [InlineData("2.5.4.35;binary")]
         public void Value_events_on_password_attributes_are_never_reported(string attribute)
         {
             Assert.Null(EventClassifier.Classify(Value(EdirEventType.AddValue, attribute, "secret"), Passwords));

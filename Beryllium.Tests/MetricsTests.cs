@@ -59,6 +59,26 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public void Idle_time_and_DI_constructed_metrics_use_the_injected_clock()
+        {
+            ServiceCollection services = new();
+            services.AddMetrics();
+            services.AddSingleton<TimeProvider>(this._time);
+            services.AddSingleton<BerylliumMetrics>();
+            using ServiceProvider provider = services.BuildServiceProvider();
+            BerylliumMetrics metrics = provider.GetRequiredService<BerylliumMetrics>();
+            using MetricCapture capture = new(metrics);
+
+            this._time.SetUtcNow(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
+            metrics.SessionStarted([]);
+            this._time.Advance(TimeSpan.FromSeconds(12));
+
+            Assert.Equal(12, capture.Value("beryllium.stream.idle"));
+            metrics.Delivered("users", this._time.GetUtcNow() - TimeSpan.FromSeconds(4));
+            Assert.Equal(4, Assert.Single(capture.Recorded("beryllium.delivery.lag")).Value);
+        }
+
+        [Fact]
         public void Spool_counts_are_reported_per_filter_including_empty_ones()
         {
             using (SpoolStore store = new(this._dir, NullLogger.Instance))

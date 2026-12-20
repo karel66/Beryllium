@@ -78,7 +78,7 @@ namespace Beryllium.Monitoring
         {
             CheckItem item = new(group, e) { Order = Interlocked.Increment(ref this._order) };
             FilterChecker checker = CheckerOf(e.Change.Dn);
-            if (e.Change.PreviousDn is { } previous && CheckerOf(previous) is var old && old != checker)
+            if (e.Change.PreviousDn is { } previous && CheckerOf(previous) is FilterChecker old && old != checker)
             {
                 // The new DN's checker holds the place first, so none of the entry's later events gets past it.
                 TaskCompletionSource done = new(TaskCreationOptions.RunContinuationsAsynchronously);

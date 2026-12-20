@@ -124,6 +124,22 @@ namespace Beryllium.Tests
             Assert.Null(HandlerConstructor.Problem(typeof(HandlerConstructorTests.WithSection), registered, canRead: false));
         }
 
+        [Fact]
+        public void DirectoryEntry_copies_attribute_values_and_refuses_blank_names_or_null_values()
+        {
+            byte[] raw = "jane@xiam.local"u8.ToArray();
+            List<byte[]> list = [raw];
+            DirectoryEntry entry = new(Jane, [new KeyValuePair<string, IReadOnlyList<byte[]>>("mail", list)]);
+
+            raw[0] = (byte)'X';
+            list.Clear();
+
+            Assert.Equal("jane@xiam.local", entry.GetString("mail"));
+            Assert.Throws<ArgumentException>(() => new DirectoryEntry(Jane, [new KeyValuePair<string, IReadOnlyList<byte[]>>(" ", [])]));
+            Assert.Throws<ArgumentNullException>(() => new DirectoryEntry(Jane, [new KeyValuePair<string, IReadOnlyList<byte[]>>("mail", null!)]));
+            Assert.Throws<ArgumentException>(() => new DirectoryEntry(Jane, [new KeyValuePair<string, IReadOnlyList<byte[]>>("mail", [null!])]));
+        }
+
         public sealed class WithReader(IDirectoryReader reader) : HandlerConstructorTests.Handler
         {
             public IDirectoryReader Reader => reader;

@@ -34,7 +34,7 @@ namespace Beryllium.API
             StringBuilder text = new();
             Ldif.Line(text, "dn", Encoding.UTF8.GetBytes(this.Dn));
             text.Append("changetype: ").Append(this.ChangeType).Append('\n');
-            this.WriteBody(text);
+            WriteBody(text);
             return text.ToString().TrimEnd('\n');
         }
 

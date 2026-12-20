@@ -99,6 +99,34 @@ namespace Beryllium.Tests
             Assert.Equal([TimeSpan.FromSeconds(7 * 1.125)], waits); // never earlier than asked: jitter only adds (here 12.5 %)
         }
 
+        [Fact]
+        public async Task Retry_waits_and_call_duration_use_the_injected_clock()
+        {
+            FakeTimeProvider time = new();
+            using BerylliumMetrics metrics = new(time);
+            using MetricCapture capture = new(metrics);
+            ScriptedHandler plugin = new(
+                (_, _) =>
+                {
+                    time.Advance(TimeSpan.FromSeconds(2));
+                    throw new TransientHandlerException("busy", TimeSpan.FromSeconds(20));
+                },
+                (_, _) =>
+                {
+                    time.Advance(TimeSpan.FromSeconds(3));
+                    return Task.FromResult<HandlerResponse?>(null);
+                });
+            PluginFilterHandler handler = new(Filter(), plugin, new BerylliumOptions(), NullLogger<PluginFilterHandler>.Instance, metrics, time: time);
+            handler.Gate.Random = () => 0.0; // exact 20 s retry wait
+
+            Task handle = handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+            Assert.False(handle.IsCompleted);
+            time.Advance(TimeSpan.FromSeconds(20));
+            await handle.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+
+            Assert.Equal([2, 3], capture.Recorded("beryllium.handler.duration").Select(static m => m.Value));
+        }
+
         [Theory]
         [InlineData(0.0, 0.75)]
         [InlineData(0.5, 1.0)]

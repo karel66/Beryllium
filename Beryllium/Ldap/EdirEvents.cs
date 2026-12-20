@@ -90,6 +90,40 @@ namespace Beryllium.Ldap
             };
         }
 
+        /// <summary>
+        /// Describes a notification that was not decoded, or not fully, for the log: its event and data type, its length
+        /// and, only for data that holds no attribute or object values, its first <paramref name="maxBytes"/> bytes in hex.
+        /// Value and general event data, bindery and debug data, and data whose header cannot be read may hold a password
+        /// attribute's value (an AddValue on privateKey, say), which is never logged, so their bytes are left out.
+        /// </summary>
+        internal static string DescribeRaw(byte[] value, int maxBytes)
+        {
+            string kind;
+            EdirEventDataType? dataType = null;
+            try
+            {
+                BerReader outer = new BerReader(value).ReadSequence();
+                string typeName = new EdirEvent((int)outer.ReadInteger(), 0, EdirEventDataType.None).TypeName;
+                _ = outer.ReadIntegerOrEnumerated();
+                if (outer.HasMore)
+                {
+                    _ = outer.ReadElement(out byte tag);
+                    dataType = (EdirEventDataType)(tag & 0x1F);
+                }
+                kind = dataType is { } type ? $"{typeName}, {type} data" : $"{typeName}, no data";
+            }
+            catch (FormatException)
+            {
+                return $"{value.Length} bytes, header not readable";
+            }
+
+            string text = $"{kind}, {value.Length} bytes";
+            return dataType is EdirEventDataType.ValueEventData or EdirEventDataType.GeneralEventData
+                or EdirEventDataType.BinderyEventData or EdirEventDataType.DebugEventData
+                ? text
+                : $"{text}: {Convert.ToHexString(value, 0, Math.Min(value.Length, maxBytes))}";
+        }
+
         // perpetratorDN, entry, classId, timestamp, verb, flags, newDN
         private static EdirEvent DecodeEntryEvent(int eventType, int resultType, ref BerReader data)
         {

@@ -113,6 +113,7 @@ namespace Beryllium.Tests
         [InlineData("userPassword ")]
         [InlineData(" userPassword")]
         [InlineData("")]
+        [InlineData(";binary")]
         public void A_password_attribute_that_is_blank_or_has_spaces_around_it_is_refused_at_startup(string attribute)
         {
             // It would match no attribute, so the values of the one meant would be reported, logged and spooled.
@@ -133,6 +134,8 @@ namespace Beryllium.Tests
         {
             Assert.Equal(password, new BerylliumOptions().IsPasswordAttribute(attribute));
             Assert.Equal(password, new BerylliumOptions { PasswordAttributes = ["userPassword"] }.IsPasswordAttribute(attribute));
+            Assert.Equal(password, new BerylliumOptions { PasswordAttributes = ["2.5.4.35"] }.IsPasswordAttribute(attribute));
+            Assert.Equal(password, new BerylliumOptions { PasswordAttributes = ["userPassword;binary"] }.IsPasswordAttribute(attribute));
         }
 
         [Fact]

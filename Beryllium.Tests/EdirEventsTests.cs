@@ -180,5 +180,37 @@ namespace Beryllium.Tests
             Assert.Equal(0x6B172109, e.Timestamp!.Seconds);
             Assert.Equal(54, e.Verb);
         }
+
+        [Fact]
+        public void A_raw_value_event_is_described_without_its_bytes()
+        {
+            // An AddValue on a password attribute that the decoder could not read must not reach the log with its value.
+            byte[] secret = Concat(Str("cn=admin,o=services"), Str("cn=jdoe,o=xiam"), Str("privateKey"), Str("secret-key-bytes"));
+            byte[] raw = Tlv(0x30, Int(5), Int(1), Tlv(0x82, secret));
+
+            string text = EdirEvents.DescribeRaw(raw, 1024);
+
+            Assert.Equal($"AddValue, ValueEventData data, {raw.Length} bytes", text);
+            Assert.DoesNotContain(Convert.ToHexString(Encoding.UTF8.GetBytes("secret")), text);
+        }
+
+        [Fact]
+        public void A_general_event_and_data_whose_header_cannot_be_read_are_described_without_their_bytes()
+        {
+            byte[] general = Tlv(0x30, Int(101), Int(1), Tlv(0xA3, Str("secret")));
+            byte[] broken = [0x30, 0x7F, 0x02];
+
+            Assert.Equal($"ChangePassword, GeneralEventData data, {general.Length} bytes", EdirEvents.DescribeRaw(general, 1024));
+            Assert.Equal("3 bytes, header not readable", EdirEvents.DescribeRaw(broken, 1024));
+        }
+
+        [Fact]
+        public void Raw_data_that_holds_no_values_is_described_with_its_bytes_up_to_the_limit()
+        {
+            byte[] raw = Tlv(0x30, Int(19), Int(1), Tlv(0xA7, Str("module")));
+
+            Assert.Equal($"{new EdirEvent(19, 0, EdirEventDataType.None).TypeName}, ModuleState data, {raw.Length} bytes: {Convert.ToHexString(raw, 0, 4)}",
+                EdirEvents.DescribeRaw(raw, 4));
+        }
     }
 }

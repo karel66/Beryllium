@@ -8,9 +8,10 @@ using Novell.Directory.Ldap;
 namespace Beryllium.Ldap
 {
     /// <summary>Creates connected and bound LDAP v3 connections (Novell.Directory.Ldap.NETStandard).</summary>
-    public sealed class LdapConnectionFactory(BerylliumOptions options, ILogger<LdapConnectionFactory> logger)
+    public sealed class LdapConnectionFactory(BerylliumOptions options, ILogger<LdapConnectionFactory> logger, TimeProvider? time = null)
     {
         private readonly BerylliumOptions _options = options;
+        private readonly TimeProvider _time = time ?? TimeProvider.System;
         private bool _warnedAboutCertificates;
 
         /// <summary>
@@ -72,15 +73,15 @@ namespace Beryllium.Ldap
             TimeSpan limit = TimeSpan.FromSeconds(Math.Max(1, o.ConnectTimeoutSeconds));
             try
             {
-                await Limited(() => connection.ConnectAsync(o.Host, o.Port, ct), connection, limit, "connect", ct);
+                await Limited(() => connection.ConnectAsync(o.Host, o.Port, ct), connection, limit, "connect", ct, this._time);
                 if (!o.UseSsl && o.UseStartTls)
                 {
-                    await Limited(() => connection.StartTlsAsync(ct), connection, limit, "StartTLS", ct);
+                    await Limited(() => connection.StartTlsAsync(ct), connection, limit, "StartTLS", ct, this._time);
                 }
 
                 if (!anonymous)
                 {
-                    await Limited(() => connection.BindAsync(LdapConnection.LdapV3, bindDn, bindPassword ?? "", ct), connection, limit, "bind", ct);
+                    await Limited(() => connection.BindAsync(LdapConnection.LdapV3, bindDn, bindPassword ?? "", ct), connection, limit, "bind", ct, this._time);
                 }
 
                 logger.LogDebug("Bound to {Host}:{Port} as {User}", o.Host, o.Port, anonymous ? "(anonymous)" : bindDn);
@@ -105,16 +106,19 @@ namespace Beryllium.Ldap
         /// dropped, without waiting (a StartTLS under way holds the lock Disconnect needs, so that thread may stay blocked
         /// until the server closes the connection).
         /// </summary>
-        internal static Task Limited(Func<Task> start, LdapConnection connection, TimeSpan limit, string what, CancellationToken ct) =>
-            LdapWait.LimitAsync(_ => start(), limit, TimeProvider.System, $"No answer to the {what} within {limit.TotalSeconds:0} s.",
+        internal static Task Limited(Func<Task> start, LdapConnection connection, TimeSpan limit, string what,
+            CancellationToken ct, TimeProvider? time = null) =>
+            LdapWait.LimitAsync(_ => start(), limit, time ?? TimeProvider.System, $"No answer to the {what} within {limit.TotalSeconds:0} s.",
                 _ => Drop(connection), ct);
 
-        /// <inheritdoc cref="Limited(Func{Task}, LdapConnection, TimeSpan, string, CancellationToken)"/>
-        internal static Task<T> Limited<T>(Func<Task<T>> start, LdapConnection connection, TimeSpan limit, string what, CancellationToken ct) =>
-            LdapWait.LimitAsync(_ => start(), limit, TimeProvider.System, $"No answer to the {what} within {limit.TotalSeconds:0} s.",
+        /// <inheritdoc cref="Limited(Func{Task}, LdapConnection, TimeSpan, string, CancellationToken, TimeProvider?)"/>
+        internal static Task<T> Limited<T>(Func<Task<T>> start, LdapConnection connection, TimeSpan limit, string what,
+            CancellationToken ct, TimeProvider? time = null) =>
+            LdapWait.LimitAsync(_ => start(), limit, time ?? TimeProvider.System, $"No answer to the {what} within {limit.TotalSeconds:0} s.",
                 _ => Drop(connection), ct);
 
-        private static void Drop(LdapConnection connection) =>
+        /// <summary>Disconnects <paramref name="connection"/> on the thread pool, without waiting (see <see cref="Limited"/>).</summary>
+        internal static void Drop(LdapConnection connection) =>
             _ = Task.Run(() =>
             {
                 try { connection.Disconnect(); } catch { /* already broken */ }

@@ -739,6 +739,183 @@ namespace Beryllium.Tests
             Assert.DoesNotContain(lines, static l => l.Message.Contains("kept for the next session", StringComparison.Ordinal));
         }
 
+        [Fact]
+        public async Task A_value_removal_kept_across_a_reconnect_is_checked_against_the_directory()
+        {
+            const string hold = "cn=hold,ou=users,o=x";
+            const string jane = "cn=jane,ou=users,o=x";
+            const string after = "cn=after,ou=users,o=x";
+            BerylliumOptions options = new()
+            {
+                Host = "localhost",
+                PendingEventsDirectory = this._dir,
+                ReconnectDelaySeconds = 1,
+                FilterCheckWorkers = 1,
+                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", Filter = "(title=x)" }],
+            };
+            TaskCompletionSource afterHandled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            List<(string Dn, DirectoryChangeType Type)> handled = [];
+            DelegateHandler handler = new((change, _) =>
+            {
+                lock (handled)
+                {
+                    handled.Add((change.Dn, change.ChangeType));
+                    if (change.Dn == after)
+                    {
+                        afterHandled.TrySetResult();
+                    }
+                }
+                return Task.CompletedTask;
+            });
+
+            int session = 0;
+            using CancellationTokenSource stop = new();
+            EventMonitor monitor = new(options,
+                new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
+                new Factory(_ => handler), NullLogger<EventMonitor>.Instance)
+            {
+                StopTimeout = TimeSpan.FromMilliseconds(50),
+                CancelTimeout = TimeSpan.FromMilliseconds(50),
+                ConnectReader = _ => Task.FromResult<LdapConnection?>(null),
+                CheckOverride = async (_, _, ct) =>
+                {
+                    if (Volatile.Read(ref session) == 1)
+                    {
+                        await Task.Delay(Timeout.Infinite, ct); // holds the first session's check until reconnect
+                    }
+                    return FilterCheck.Match; // jane exists again in the new session
+                },
+                StartStream = (writer, _) =>
+                {
+                    if (Interlocked.Increment(ref session) == 1)
+                    {
+                        writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: hold));
+                        writer.TryWrite(new EdirEvent((int)EdirEventType.DeleteEntry, 1, EdirEventDataType.EntryEventData, Entry: jane));
+                        writer.TryWrite(new EdirEvent((int)EdirEventType.DeleteValue, 1, EdirEventDataType.ValueEventData, Entry: jane,
+                            Attribute: "mail", Value: "jane@x"u8.ToArray()));
+                        writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: after));
+                        writer.TryComplete();
+                    }
+                    return Task.FromResult<IAsyncDisposable>(new NoopStream());
+                },
+            };
+
+            Task run = monitor.RunAsync(stop.Token);
+            await afterHandled.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            await stop.CancelAsync();
+            await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            Assert.Equal([(hold, DirectoryChangeType.Add), (jane, DirectoryChangeType.Delete), (jane, DirectoryChangeType.Modify), (after, DirectoryChangeType.Add)], handled);
+        }
+
+        [Fact]
+        public async Task Password_value_events_with_options_or_OID_never_reach_a_handler()
+        {
+            const string jane = "cn=jane,ou=users,o=x";
+            const string after = "cn=after,ou=users,o=x";
+            BerylliumOptions options = new()
+            {
+                Host = "localhost",
+                PersistPendingEvents = false,
+                PasswordAttributes = ["2.5.4.35", "privateKey;binary"],
+                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x" }],
+            };
+            TaskCompletionSource afterHandled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            List<(string Dn, string? Attribute)> handled = [];
+            DelegateHandler handler = new((change, _) =>
+            {
+                lock (handled)
+                {
+                    handled.Add((change.Dn, change.AttributeChanges is [AttributeChange first, ..] ? first.Attribute : null));
+                    if (change.Dn == after)
+                    {
+                        afterHandled.TrySetResult();
+                    }
+                }
+                return Task.CompletedTask;
+            });
+
+            using CancellationTokenSource stop = new();
+            EventMonitor monitor = new(options,
+                new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
+                new Factory(_ => handler), NullLogger<EventMonitor>.Instance)
+            {
+                ConnectReader = _ => Task.FromResult<LdapConnection?>(null),
+                StartStream = (writer, _) =>
+                {
+                    writer.TryWrite(new EdirEvent((int)EdirEventType.AddValue, 1, EdirEventDataType.ValueEventData, Entry: jane,
+                        Attribute: "userPassword", Value: "s1"u8.ToArray()));
+                    writer.TryWrite(new EdirEvent((int)EdirEventType.AddValue, 1, EdirEventDataType.ValueEventData, Entry: jane,
+                        Attribute: "userPassword;binary", Value: "s2"u8.ToArray()));
+                    writer.TryWrite(new EdirEvent((int)EdirEventType.AddValue, 1, EdirEventDataType.ValueEventData, Entry: jane,
+                        Attribute: "2.5.4.35", Value: "s3"u8.ToArray()));
+                    writer.TryWrite(new EdirEvent((int)EdirEventType.AddValue, 1, EdirEventDataType.ValueEventData, Entry: jane,
+                        Attribute: "privateKey", Value: "s4"u8.ToArray()));
+                    writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: after));
+                    return Task.FromResult<IAsyncDisposable>(new NoopStream());
+                },
+            };
+
+            Task run = monitor.RunAsync(stop.Token);
+            await afterHandled.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            await stop.CancelAsync();
+            await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            Assert.Equal([(after, null)], handled);
+        }
+
+        [Fact]
+        public async Task Stopping_waits_the_cancel_timeout_on_the_monitors_clock()
+        {
+            BerylliumOptions options = new()
+            {
+                Host = "localhost",
+                PersistPendingEvents = false,
+                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x" }],
+            };
+            FakeTimeProvider time = new();
+            TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            DelegateHandler handler = new(async (_, _) =>
+            {
+                entered.TrySetResult();
+                await release.Task; // ignores its cancellation token
+            });
+
+            using CancellationTokenSource stop = new();
+            EventMonitor monitor = new(options,
+                new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
+                new Factory(_ => handler), NullLogger<EventMonitor>.Instance, time: time)
+            {
+                CancelTimeout = TimeSpan.FromMinutes(5),
+                ConnectReader = _ => Task.FromResult<LdapConnection?>(null),
+                StartStream = (writer, _) =>
+                {
+                    writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: "cn=jane,ou=users,o=x"));
+                    return Task.FromResult<IAsyncDisposable>(new NoopStream());
+                },
+            };
+
+            Task run = monitor.RunAsync(stop.Token);
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+                await stop.CancelAsync();
+                DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+                while (!run.IsCompleted && DateTime.UtcNow < deadline)
+                {
+                    await Task.Delay(10, TestContext.Current.CancellationToken);
+                    time.Advance(TimeSpan.FromMinutes(5));
+                }
+
+                await run.WaitAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
+            }
+            finally
+            {
+                release.TrySetResult();
+            }
+        }
+
         private sealed class NoopStream : IAsyncDisposable
         {
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;

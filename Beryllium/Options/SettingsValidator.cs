@@ -44,7 +44,7 @@ namespace Beryllium.Options
             {
                 problems.Add($"{BerylliumOptions.SectionName}:Pool: {pool}");
             }
-            if (options.PasswordAttributes.Any(static a => string.IsNullOrWhiteSpace(a) || a.Trim() != a))
+            if (options.PasswordAttributes.Any(static a => string.IsNullOrWhiteSpace(a) || a.Trim() != a || BerylliumOptions.CanonicalAttribute(a).Length == 0))
             {
                 problems.Add($"{BerylliumOptions.SectionName}:PasswordAttributes: names must not be blank or begin or end with spaces. " +
                     "Such a name matches no attribute, so the values of the one meant would be reported, logged and spooled.");

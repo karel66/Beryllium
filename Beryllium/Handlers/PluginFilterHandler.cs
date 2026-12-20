@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text;
 
 using Beryllium.API;
@@ -41,19 +40,23 @@ namespace Beryllium.Handlers
         private readonly RetryGate _gate;
         private readonly WriteBack? _writeBack;
         private readonly BerylliumOptions _options;
+        private readonly TimeProvider _time;
 
         /// <summary>The plugin's class, which the log names (this class only wraps it).</summary>
         public string Name => this._handler.GetType().FullName ?? this._handler.GetType().Name;
 
         public PluginFilterHandler(MonitoredSearch filter, IDirectoryChangeHandler handler, BerylliumOptions options,
-            ILogger<PluginFilterHandler> logger, BerylliumMetrics? metrics = null, LdapConnectionPool? pool = null)
+            ILogger<PluginFilterHandler> logger, BerylliumMetrics? metrics = null, LdapConnectionPool? pool = null,
+            TimeProvider? time = null)
         {
             this._filter = filter;
             this._handler = handler;
             this._logger = logger;
             this._metrics = metrics;
+            this._time = time ?? TimeProvider.System;
             TimeSpan maxDelay = TimeSpan.FromSeconds(Math.Max(1, options.Handlers.MaxRetryDelaySeconds));
-            this._gate = new RetryGate(maxDelay);
+            this._gate = new RetryGate(maxDelay) { Time = this._time };
+            this.Delay = (wait, ct) => Task.Delay(wait, this._time, ct);
             this._options = options;
             if (pool is { CanWrite: true })
             {
@@ -68,7 +71,7 @@ namespace Beryllium.Handlers
         internal WriteBack? WriteBack => this._writeBack;
 
         /// <summary>Waits between attempts; the tests replace it so they need not wait.</summary>
-        internal Func<TimeSpan, CancellationToken, Task> Delay { get; set; } = Task.Delay;
+        internal Func<TimeSpan, CancellationToken, Task> Delay { get; set; }
 
         /// <summary>The filter's circuit breaker, shared by its workers (tests set its clock and randomness).</summary>
         internal RetryGate Gate => this._gate;
@@ -115,14 +118,14 @@ namespace Beryllium.Handlers
                 }
 
                 HandlerResponse? response;
-                long startedAt = Stopwatch.GetTimestamp();
+                long startedAt = this._time.GetTimestamp();
                 try
                 {
                     response = await this._handler.HandleAsync(change, cancellationToken);
                 }
                 catch (TransientHandlerException ex)
                 {
-                    this._metrics?.HandlerEnded(this._filter.Name, "retry", Stopwatch.GetElapsedTime(startedAt));
+                    this._metrics?.HandlerEnded(this._filter.Name, "retry", this._time.GetElapsedTime(startedAt));
                     TimeSpan wait = this._gate.Failed(pass, ex.RetryAfter);
                     this._logger.Log(attempt == 1 ? LogLevel.Warning : LogLevel.Error,
                         "[{Filter}] The handler could not take {ChangeType} {Dn} for now (attempt {Attempt}): {Failure}. Trying again in {Wait}.",
@@ -132,7 +135,7 @@ namespace Beryllium.Handlers
                 catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
                     // The handler works, it just cannot take this event: like a success, it closes the gate.
-                    this._metrics?.HandlerEnded(this._filter.Name, "failed", Stopwatch.GetElapsedTime(startedAt));
+                    this._metrics?.HandlerEnded(this._filter.Name, "failed", this._time.GetElapsedTime(startedAt));
                     this._metrics?.Dropped(this._filter.Name);
                     CloseGate();
                     this._logger.LogError(ex, "[{Filter}] The handler failed for {ChangeType} {Dn} ({EventId}). The event is dropped.",
@@ -146,7 +149,7 @@ namespace Beryllium.Handlers
                     throw;
                 }
 
-                this._metrics?.HandlerEnded(this._filter.Name, "success", Stopwatch.GetElapsedTime(startedAt));
+                this._metrics?.HandlerEnded(this._filter.Name, "success", this._time.GetElapsedTime(startedAt));
                 this._metrics?.Delivered(this._filter.Name, change.DetectedAt);
                 CloseGate();
                 if (attempt > 1)

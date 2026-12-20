@@ -11,11 +11,13 @@ namespace Beryllium.Ldap
     /// produces a stream of intermediate responses, read here on a dedicated thread. Events go to a
     /// channel; the channel completes with an exception when the stream fails or the server ends it.
     /// </summary>
-    public sealed class EdirEventStream(BerylliumOptions options, LdapConnectionFactory connectionFactory, ILogger logger) : IAsyncDisposable
+    public sealed class EdirEventStream(BerylliumOptions options, LdapConnectionFactory connectionFactory, ILogger logger,
+        TimeProvider? time = null) : IAsyncDisposable
     {
         private readonly BerylliumOptions _options = options;
         private readonly LdapConnectionFactory _connectionFactory = connectionFactory;
         private readonly ILogger _logger = logger;
+        private readonly TimeProvider _time = time ?? TimeProvider.System;
         private readonly CancellationTokenSource _cts = new();
         private LdapConnection? _connection;
         private Thread? _pumpThread;
@@ -34,7 +36,7 @@ namespace Beryllium.Ldap
 
             LdapResponseQueue queue = await LdapConnectionFactory.Limited(
                 () => this._connection.ExtendedOperationAsync(request, null, null, ct),
-                this._connection, TimeSpan.FromSeconds(Math.Max(1, o.ConnectTimeoutSeconds)), "Monitor Events request", ct);
+                this._connection, TimeSpan.FromSeconds(Math.Max(1, o.ConnectTimeoutSeconds)), "Monitor Events request", ct, this._time);
 
             this._logger.LogInformation("Monitoring eDirectory events on {Host}:{Port}: {Types}",
                 o.Host, o.Port, string.Join(", ", eventTypes.Select(t => new EdirEvent(t, 0, 0).TypeName)));
@@ -65,16 +67,15 @@ namespace Beryllium.Ldap
                                 EdirEvent decoded = EdirEvents.DecodeNotification(value);
                                 if (decoded.Entry is null && decoded.DataType != EdirEventDataType.None && this._logger.IsEnabled(LogLevel.Debug))
                                 {
-                                    this._logger.LogDebug("Event {Type} with {DataType} data, not decoded. Raw ({Length} bytes): {Hex}",
-                                        decoded.TypeName, decoded.DataType, value.Length, Convert.ToHexString(value, 0, Math.Min(value.Length, 1024)));
+                                    this._logger.LogDebug("Event not decoded: {Raw}", EdirEvents.DescribeRaw(value, 1024));
                                 }
 
                                 _ = writer.TryWrite(decoded);
                             }
                             catch (FormatException ex)
                             {
-                                this._logger.LogWarning("Skipping an event notification that could not be decoded: {Error} Raw ({Length} bytes): {Hex}",
-                                    ex.Message, value.Length, Convert.ToHexString(value, 0, Math.Min(value.Length, 512)));
+                                this._logger.LogWarning("Skipping an event notification that could not be decoded: {Error} ({Raw})",
+                                    ex.Message, EdirEvents.DescribeRaw(value, 512));
                             }
                             break;
 
@@ -111,16 +112,26 @@ namespace Beryllium.Ldap
         /// <summary>Reads the root DSE now and then, so a dead connection is noticed and idle firewalls keep it open.</summary>
         private async Task KeepAliveAsync(ChannelWriter<EdirEvent> writer, CancellationToken ct)
         {
-            using PeriodicTimer timer = new(TimeSpan.FromSeconds(this._options.KeepAliveSeconds));
+            using PeriodicTimer timer = new(TimeSpan.FromSeconds(this._options.KeepAliveSeconds), this._time);
             try
             {
                 while (await timer.WaitForNextTickAsync(ct))
                 {
-                    // Novell waits for the answer synchronously and ignores the token meanwhile, so only Limited can end
-                    // the wait (and drops the connection, which ends the stream).
+                    // Novell waits for the answer synchronously and ignores the token meanwhile, so only the time limit can
+                    // end the wait, by dropping the connection. The stream is ended with the keep-alive's error first: the
+                    // reader thread sees the dropped connection at once and would otherwise end it with a bare "Connect
+                    // Error", hiding why.
                     LdapConnection connection = this._connection!;
-                    _ = await LdapConnectionFactory.Limited(() => connection.ReadAsync("", ["vendorVersion"], ct), connection,
-                        TimeSpan.FromSeconds(Math.Max(10, this._options.ConnectTimeoutSeconds)), "keep-alive read", ct);
+                    TimeSpan limit = TimeSpan.FromSeconds(Math.Max(10, this._options.ConnectTimeoutSeconds));
+                    string timeout = $"No answer to the keep-alive read within {limit.TotalSeconds:0} s.";
+                    _ = await LdapWait.LimitAsync(_ => connection.ReadAsync("", ["vendorVersion"], ct), limit, this._time, timeout, late =>
+                    {
+                        if (!ct.IsCancellationRequested)
+                        {
+                            _ = writer.TryComplete(KeepAliveFailed(new LdapException(timeout, LdapException.LdapTimeout, timeout)));
+                        }
+                        LdapConnectionFactory.Drop(connection);
+                    }, ct);
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -129,10 +140,12 @@ namespace Beryllium.Ldap
             catch (Exception ex)
             {
                 this._logger.LogWarning(ex, "Event stream keep-alive failed");
-                _ = writer.TryComplete(new IOException("eDirectory event connection keep-alive failed.", ex));
+                _ = writer.TryComplete(KeepAliveFailed(ex));
                 try { this._connection?.Disconnect(); } catch { /* already broken */ }
             }
         }
+
+        private static IOException KeepAliveFailed(Exception ex) => new("eDirectory event connection keep-alive failed.", ex);
 
         public async ValueTask DisposeAsync()
         {

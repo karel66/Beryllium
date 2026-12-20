@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Diagnostics.Metrics;
 
 namespace Beryllium.Diagnostics
@@ -69,9 +68,10 @@ namespace Beryllium.Diagnostics
         private volatile Session? _session;
         private volatile IReadOnlyList<IQueueGauge>? _filters;
         private volatile SpoolSource? _spool;
-        private long _lastActivity; // Stopwatch timestamp of the last event read, or of the stream opening
+        private long _lastActivity; // TimeProvider timestamp of the last event read, or of the stream opening
 
-        public BerylliumMetrics(IMeterFactory meterFactory) : this(meterFactory.Create(MeterName), ownsMeter: false, TimeProvider.System)
+        public BerylliumMetrics(IMeterFactory meterFactory, TimeProvider? time = null)
+            : this(meterFactory.Create(MeterName), ownsMeter: false, time ?? TimeProvider.System)
         {
         }
 
@@ -149,7 +149,7 @@ namespace Beryllium.Diagnostics
         /// <summary>A stream is open and its filter checkers run.</summary>
         internal void SessionStarted(IReadOnlyList<IQueueGauge> checkers)
         {
-            Volatile.Write(ref this._lastActivity, Stopwatch.GetTimestamp());
+            Volatile.Write(ref this._lastActivity, this._time.GetTimestamp());
             this._session = new Session(checkers);
             this._sessions.Add(1);
         }
@@ -170,7 +170,7 @@ namespace Beryllium.Diagnostics
 
         internal void EventRead()
         {
-            Volatile.Write(ref this._lastActivity, Stopwatch.GetTimestamp());
+            Volatile.Write(ref this._lastActivity, this._time.GetTimestamp());
             this._events.Add(1);
         }
 
@@ -178,7 +178,7 @@ namespace Beryllium.Diagnostics
         {
             return this._session is not { Connected: true }
                 ? []
-                : [new Measurement<double>(Stopwatch.GetElapsedTime(Volatile.Read(ref this._lastActivity)).TotalSeconds)];
+                : [new Measurement<double>(this._time.GetElapsedTime(Volatile.Read(ref this._lastActivity)).TotalSeconds)];
         }
 
         private IEnumerable<Measurement<int>> ObserveCheckQueues()

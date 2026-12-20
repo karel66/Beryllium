@@ -83,11 +83,11 @@ namespace Beryllium.Monitoring
             this._logger = logger;
             this._metrics = metrics;
             this._ignored = new HashSet<string>(options.IgnoredAttributes, StringComparer.OrdinalIgnoreCase);
-            this._passwordAttributes = new HashSet<string>(options.EffectivePasswordAttributes, StringComparer.OrdinalIgnoreCase);
+            this._passwordAttributes = options.PasswordAttributeSet();
             this._writer = options.WriterDn is { } writer ? DN.Normalize(writer) : null;
             this.StartStream = async (writer, ct) =>
             {
-                EdirEventStream stream = new(this._options, this._connectionFactory, this._logger);
+                EdirEventStream stream = new(this._options, this._connectionFactory, this._logger, this._time);
                 try
                 {
                     await stream.StartAsync(writer, ct);
@@ -299,7 +299,8 @@ namespace Beryllium.Monitoring
                 {
                     LdapConnection? reader = await this.ConnectReader(ct);
                     checkers.Add(new FilterChecker(reader, reader is null ? null : async token => (await this.ConnectReader(token))!,
-                        this._logger, checkStop, checkTimeout, endSession, lane, checkerCount) { CheckOverride = this.CheckOverride });
+                        this._logger, checkStop, checkTimeout, endSession, lane, checkerCount)
+                    { CheckOverride = this.CheckOverride });
                 }
                 checks = new CheckStage(checkers);
 
@@ -506,11 +507,11 @@ namespace Beryllium.Monitoring
         }
 
         /// <summary>Waits until all stages have stopped, the timeout passes or <paramref name="ct"/> is cancelled, whichever is first.</summary>
-        private static async Task WaitAsync(List<Stage> stages, TimeSpan timeout, CancellationToken ct)
+        private async Task WaitAsync(List<Stage> stages, TimeSpan timeout, CancellationToken ct)
         {
             try
             {
-                await Task.WhenAll(stages.Select(s => s.Completion)).WaitAsync(timeout, ct);
+                await Task.WhenAll(stages.Select(static s => s.Completion)).WaitAsync(timeout, this._time, ct);
             }
             catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
             {
@@ -526,7 +527,8 @@ namespace Beryllium.Monitoring
         /// </summary>
         private void KeepUnchecked(List<CheckItem> left, bool stopping)
         {
-            PendingEvent[] kept = [.. left.Select(static i => i.Event)];
+            // AfterDelete applied only while the previous session's stream was open; the entry may exist again after the gap.
+            PendingEvent[] kept = [.. left.Select(static i => i.Event with { AfterDelete = false })];
             foreach (IGrouping<FilterGroup, int> group in Enumerable.Range(0, left.Count).GroupBy(i => left[i].Group))
             {
                 int[] at = [.. group];

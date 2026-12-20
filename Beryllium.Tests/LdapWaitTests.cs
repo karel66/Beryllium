@@ -65,5 +65,25 @@ namespace Beryllium.Tests
 
             Assert.Equal(LdapException.NoSuchObject, ex.ResultCode);
         }
+
+        [Fact]
+        public async Task An_already_cancelled_token_cancels_the_step_without_touching_a_disposed_source()
+        {
+            for (int i = 0; i < 20; i++)
+            {
+                Task? givenUp = null;
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => LdapWait.LimitAsync(
+                    token =>
+                    {
+                        token.ThrowIfCancellationRequested();
+                        return Task.FromResult(0);
+                    },
+                    TimeSpan.FromSeconds(5), this._time, "late", step => givenUp = step, new CancellationToken(canceled: true)));
+
+                Assert.NotNull(givenUp);
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                    () => givenUp!.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+            }
+        }
     }
 }

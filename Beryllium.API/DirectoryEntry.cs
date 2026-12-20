@@ -19,7 +19,7 @@ namespace Beryllium.API
             this._attributes = new(StringComparer.OrdinalIgnoreCase);
             foreach ((string name, IReadOnlyList<byte[]> values) in attributes)
             {
-                this._attributes[name] = values;
+                this._attributes[Require.NotBlank(name, nameof(attributes))] = Require.Values(values, nameof(attributes), mayBeEmpty: true);
             }
         }
 
@@ -37,9 +37,9 @@ namespace Beryllium.API
             this._attributes.TryGetValue(attribute, out IReadOnlyList<byte[]>? values) ? values : [];
 
         /// <summary>The values of <paramref name="attribute"/> as text (UTF-8, as LDAP sends strings); empty when it has none.</summary>
-        public IReadOnlyList<string> GetStrings(string attribute) => [.. this.GetBytes(attribute).Select(static v => Encoding.UTF8.GetString(v))];
+        public IReadOnlyList<string> GetStrings(string attribute) => [.. GetBytes(attribute).Select(static v => Encoding.UTF8.GetString(v))];
 
         /// <summary>The first value of <paramref name="attribute"/> as text, or null when it has none.</summary>
-        public string? GetString(string attribute) => this.GetBytes(attribute) is [byte[] first, ..] ? Encoding.UTF8.GetString(first) : null;
+        public string? GetString(string attribute) => GetBytes(attribute) is [byte[] first, ..] ? Encoding.UTF8.GetString(first) : null;
     }
 }

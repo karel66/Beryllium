@@ -20,7 +20,8 @@ namespace Beryllium.Ldap
             string timeoutMessage, Action<Task<T>>? giveUp, CancellationToken ct)
         {
             using CancellationTokenSource abandon = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            Task<T> step = Task.Run(() => start(abandon.Token), CancellationToken.None);
+            CancellationToken token = abandon.Token;
+            Task<T> step = Task.Run(() => start(token), CancellationToken.None);
             try
             {
                 return await step.WaitAsync(limit, time, ct);
