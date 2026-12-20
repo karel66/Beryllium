@@ -98,6 +98,18 @@ namespace Beryllium.Logging
                     throw new InvalidOperationException($"{trace.Setting}: \"{trace.Path}\" is not a file path. {ex.Message}", ex);
                 }
 
+                // GetFullPath accepts names Windows cannot create, and folders. Serilog would swallow the error of opening
+                // such a file, and the service would start without the trace file.
+                if (Path.EndsInDirectorySeparator(path)
+                    || Path.GetDirectoryName(path) is not { Length: > 0 }
+                    || Path.GetFileName(path) is not { Length: > 0 } fileName
+                    || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+                    || Directory.Exists(path))
+                {
+                    throw new InvalidOperationException(
+                        $"{trace.Setting}: \"{trace.Path}\" ({path}) is not a file name; give a file, such as {trace.Filter}.log.");
+                }
+
                 if (string.Equals(path, mainLog, StringComparison.OrdinalIgnoreCase))
                 {
                     throw new InvalidOperationException($"{trace.Setting}: {path} is the main log file; give the filter a file of its own.");

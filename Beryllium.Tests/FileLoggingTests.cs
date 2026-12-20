@@ -246,6 +246,26 @@ namespace Beryllium.Tests
             Assert.Contains("main log", ex.Message);
         }
 
+        [Theory]
+        [InlineData("users?.log")]
+        [InlineData("users:trace.log")]
+        [InlineData("<users>.log")]
+        [InlineData(@"C:\")]
+        [InlineData(@"traces\")]
+        [InlineData("traces/")]
+        [InlineData(".")]
+        [InlineData("existing")]
+        public void A_trace_file_that_is_not_a_file_name_names_the_filter(string value)
+        {
+            // Serilog would swallow the error of opening it, and the service would start without the trace file.
+            Directory.CreateDirectory(Path.Combine(this._root, "existing"));
+
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
+                this.WithTraces(new FilterTraceFile(3, "users", value)));
+
+            Assert.Contains("Beryllium:Filters:3:TraceFile (filter \"users\")", ex.Message);
+        }
+
         [Fact]
         public void A_trace_file_in_a_folder_that_cannot_be_written_names_the_filter()
         {
