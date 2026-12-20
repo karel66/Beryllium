@@ -33,6 +33,27 @@ namespace Beryllium.Tests
         private static ClassifiedEvent Mail(string dn, string value) =>
             new(DirectoryChangeType.Modify, dn, null, new AttributeChange("mail", AttributeChangeKind.Added, [value], []));
 
+        [Fact]
+        public void An_event_dropped_by_a_stopping_worker_is_tagged_with_its_filter_not_the_lane()
+        {
+            // Lines are routed to the filter's trace file by the filter name; "users #2" matches no filter.
+            using CancellationTokenSource session = new();
+            FilterTagLogger logger = new();
+            using FilterWorker worker = new(Users, new NoopHandler(), logger, session, lane: 1, lanes: 2);
+            worker.Complete();
+
+            worker.Post(ValueEvent("cn=a,ou=users,o=x", "1"), Mail("cn=a,ou=users,o=x", "1"));
+
+            (_, string message, object? filter) = Assert.Single(logger.Lines, l => l.Level == Microsoft.Extensions.Logging.LogLevel.Warning);
+            Assert.Contains("dropped", message);
+            Assert.Equal(Users.Name, filter);
+        }
+
+        private sealed class NoopHandler : IFilterHandler
+        {
+            public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct) => Task.CompletedTask;
+        }
+
         private static FilterGroup Group(IFilterHandler handler, CancellationTokenSource session, EventSpool? spool = null) =>
             new(Users,
                 [.. Enumerable.Range(0, Users.Workers).Select(lane =>

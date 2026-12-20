@@ -398,7 +398,7 @@ namespace Beryllium.Monitoring
                 checker.Complete();
             }
 
-            await DrainAsync([.. checkers.Select(c => new Stage($"Filter check {c.Name}", () => c.Pending, c.Completion))],
+            await DrainAsync([.. checkers.Select(c => new Stage($"Filter check {c.Name}", null, () => c.Pending, c.Completion))],
                 this._time.GetUtcNow() + this.StopTimeout, checkStop,
                 "{Name} still running {TimeoutSeconds} s after cancellation; the events it had queued are lost");
             // Kept in the order the events arrived, whichever checker had them, so they are checked again in that order.
@@ -439,7 +439,7 @@ namespace Beryllium.Monitoring
             this._carried.Clear();
 
             await workerStop.CancelAsync(); // already cancelled when the service stops; not when the monitor failed
-            await DrainAsync([.. workers.Select(w => new Stage($"[{w.Name}] Worker", () => w.Pending, w.Completion))],
+            await DrainAsync([.. workers.Select(w => new Stage($"Worker {w.Name}", w.FilterName, () => w.Pending, w.Completion))],
                 this._time.GetUtcNow(), workerStop, "{Name} still running {TimeoutSeconds} s after cancellation; its handler ignores the cancellation token");
             foreach (FilterWorker worker in workers.Where(w => w.Completion.IsCompleted))
             {
@@ -447,8 +447,11 @@ namespace Beryllium.Monitoring
             }
         }
 
-        /// <summary>A checker or worker being stopped: its name for logs, its queue length, and a task that completes (never faults) when it has stopped.</summary>
-        private sealed record Stage(string Name, Func<int> Pending, Task Completion);
+        /// <summary>
+        /// A checker or worker being stopped: its name for logs, the filter it belongs to (a worker; its lines then also go
+        /// to the filter's trace file), its queue length, and a task that completes (never faults) when it has stopped.
+        /// </summary>
+        private sealed record Stage(string Name, string? Filter, Func<int> Pending, Task Completion);
 
         /// <summary>
         /// Waits for the stages until the deadline (not at all once <paramref name="stop"/> is cancelled; a stop during
@@ -473,8 +476,8 @@ namespace Beryllium.Monitoring
             {
                 foreach (Stage stage in late)
                 {
-                    this._logger.LogWarning("{Name} did not stop within {TimeoutSeconds} s ({Pending} events queued{Kept}); cancelling it",
-                        stage.Name, this.StopTimeout.TotalSeconds, stage.Pending(), this._options.PersistPendingEvents ? ", kept for the next session" : "");
+                    LogStage(LogLevel.Warning, stage, "{Name} did not stop within {TimeoutSeconds} s ({Pending} events queued{Kept}); cancelling it",
+                        this.StopTimeout.TotalSeconds, stage.Pending(), this._options.PersistPendingEvents ? ", kept for the next session" : "");
                 }
             }
 
@@ -482,7 +485,20 @@ namespace Beryllium.Monitoring
             await WaitAsync(late, this.CancelTimeout, CancellationToken.None);
             foreach (Stage stage in late.Where(s => !s.Completion.IsCompleted))
             {
-                this._logger.LogError(stillRunningMessage, stage.Name, this.CancelTimeout.TotalSeconds);
+                LogStage(LogLevel.Error, stage, stillRunningMessage, this.CancelTimeout.TotalSeconds);
+            }
+        }
+
+        /// <summary>Logs <paramref name="message"/>, which starts with <c>{Name}</c>, about a stage; a worker's line is tagged with its filter.</summary>
+        private void LogStage(LogLevel level, Stage stage, string message, params object?[] args)
+        {
+            if (stage.Filter is null)
+            {
+                this._logger.Log(level, message, [stage.Name, .. args]);
+            }
+            else
+            {
+                this._logger.Log(level, "[{Filter}] " + message, [stage.Filter, stage.Name, .. args]);
             }
         }
 

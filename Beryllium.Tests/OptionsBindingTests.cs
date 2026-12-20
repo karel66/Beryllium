@@ -98,6 +98,17 @@ namespace Beryllium.Tests
             Assert.Equal(expected, Assert.Single(new SettingsValidator().Validate(null, options).Failures!));
         }
 
+        [Theory]
+        [InlineData("users ")]
+        [InlineData(" users")]
+        public void A_filter_name_with_spaces_around_it_is_refused_at_startup(string name)
+        {
+            // The trace file is found by the name without the spaces, the log lines carry it with them.
+            BerylliumOptions options = Bind(Minimal(("Beryllium:Filters:0:Name", name)));
+
+            Assert.Contains(new SettingsValidator().Validate(null, options).Failures ?? [], f => f.Contains("spaces", StringComparison.Ordinal));
+        }
+
         [Fact]
         public void A_base_dn_that_is_not_a_dn_is_refused_at_startup()
         {

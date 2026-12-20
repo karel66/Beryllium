@@ -259,6 +259,55 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public async Task A_worker_stuck_at_shutdown_is_reported_in_its_filters_trace_file()
+        {
+            BerylliumOptions options = new()
+            {
+                Host = "localhost",
+                PersistPendingEvents = false,
+                Filters = [new() { Name = "stuck", BaseDn = "ou=a,o=x" }],
+            };
+            TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            DelegateHandler handler = new(async (_, _) =>
+            {
+                entered.TrySetResult();
+                await release.Task; // ignores its cancellation token
+            });
+            FilterTagLogger logger = new();
+            using CancellationTokenSource stop = new();
+            EventMonitor monitor = new(options,
+                new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
+                new Factory(_ => handler), logger)
+            {
+                StopTimeout = TimeSpan.FromMilliseconds(100),
+                CancelTimeout = TimeSpan.FromMilliseconds(100),
+                ConnectReader = _ => Task.FromResult<LdapConnection?>(null),
+                StartStream = (writer, _) =>
+                {
+                    writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: "cn=a1,ou=a,o=x"));
+                    return Task.FromResult<IAsyncDisposable>(new NoopStream());
+                },
+            };
+
+            Task run = monitor.RunAsync(stop.Token);
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+                await stop.CancelAsync();
+                await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            }
+            finally
+            {
+                release.TrySetResult();
+            }
+
+            List<(Microsoft.Extensions.Logging.LogLevel Level, string Message, object? Filter)> lines = logger.Lines;
+            Assert.Contains(lines, l => l.Message.Contains("ignores the cancellation token", StringComparison.Ordinal));
+            Assert.All(lines.Where(l => l.Message.Contains("stuck", StringComparison.Ordinal)), l => Assert.Equal("stuck", l.Filter));
+        }
+
+        [Fact]
         public async Task A_handler_that_ignores_cancellation_does_not_hold_up_the_reconnect_for_other_filters()
         {
             BerylliumOptions options = new()

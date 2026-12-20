@@ -68,6 +68,10 @@ namespace Beryllium.Options
             {
                 yield return $"Every entry in {BerylliumOptions.SectionName}:Filters needs a Name and BaseDn.";
             }
+            if (options.Filters.Any(static s => !string.IsNullOrWhiteSpace(s.Name) && s.Name.Trim() != s.Name))
+            {
+                yield return $"Names in {BerylliumOptions.SectionName}:Filters must not begin or end with spaces; they tag the log lines that go to the filter's trace file.";
+            }
             if (options.Filters.Select(static s => s.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != options.Filters.Count)
             {
                 yield return $"Names in {BerylliumOptions.SectionName}:Filters must be unique.";

@@ -117,11 +117,11 @@ namespace Beryllium.Monitoring
             // The worker is stopping (the service stops while a check finishes).
             if (e.Sequence > 0)
             {
-                this._logger.LogDebug("[{Filter}] {Type} on {Dn} is kept on disk for the next run", this.Name, e.TypeName, e.Change.Dn);
+                this._logger.LogDebug("[{Filter}] {Type} on {Dn} is kept on disk for the next run", this._filter.Name, e.TypeName, e.Change.Dn);
             }
             else
             {
-                this._logger.LogWarning("[{Filter}] {Type} on {Dn} is dropped: the worker is stopping and it could not be saved", this.Name, e.TypeName, e.Change.Dn);
+                this._logger.LogWarning("[{Filter}] {Type} on {Dn} is dropped: the worker is stopping and it could not be saved", this._filter.Name, e.TypeName, e.Change.Dn);
             }
         }
 

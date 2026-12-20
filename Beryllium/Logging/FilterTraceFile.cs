@@ -19,7 +19,7 @@ namespace Beryllium.Logging
             List<FilterTraceFile> traces = [];
             foreach (IConfigurationSection filter in configuration.GetSection($"{BerylliumOptions.SectionName}:Filters").GetChildren())
             {
-                string? name = filter[nameof(MonitoredSearch.Name)]?.Trim();
+                string? name = filter[nameof(MonitoredSearch.Name)]; // as the log lines carry it (spaces around it are refused)
                 string? path = filter[nameof(MonitoredSearch.TraceFile)]?.Trim();
                 if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(path) && int.TryParse(filter.Key, out int index))
                 {
