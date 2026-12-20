@@ -280,6 +280,31 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public void A_bad_trace_file_is_still_reported_in_the_main_log()
+        {
+            // The main log settings are fine: the error that stops the service must reach the log file, which is the
+            // only place a Windows service start failure is seen.
+            IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [$"{FileLoggingOptions.SectionPath}:Directory"] = this._root,
+                [$"{FileLoggingOptions.SectionPath}:RollingInterval"] = "Infinite",
+                ["Beryllium:Filters:0:Name"] = "users",
+                ["Beryllium:Filters:0:TraceFile"] = "users?.log",
+            }).Build();
+            Startup startup = new(configuration, new Microsoft.Extensions.Hosting.Internal.HostingEnvironment(), this._root);
+
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => startup.ConfigureLogging(new ServiceCollection()));
+
+            Assert.Contains("Beryllium:Filters:0:TraceFile (filter \"users\")", ex.Message);
+            using (Logger logger = Assert.IsType<Logger>(startup.Logger))
+            {
+                logger.Fatal(ex, "Beryllium did not start because of an error.");
+            }
+
+            Assert.Contains("Beryllium:Filters:0:TraceFile", Read(Path.Combine(this._root, "beryllium.log")));
+        }
+
+        [Fact]
         public void Trace_files_are_read_from_the_filter_settings()
         {
             IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>

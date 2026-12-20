@@ -47,7 +47,9 @@ namespace Beryllium
         /// <summary>
         /// Replaces all logging providers (including the Event Log one that UseWindowsService adds) with the rolling
         /// file logger; in a console run, lines also go to the console. Throws if the log settings are invalid or the
-        /// folder can't be written, so the service fails to start instead of running without logs.
+        /// folder can't be written, so the service fails to start instead of running without logs. When only a filter's
+        /// trace file is wrong, <see cref="Logger"/> is still set (to the main log alone) before it throws, so the error
+        /// is written to the log file.
         /// </summary>
         public Logger ConfigureLogging(IServiceCollection services)
         {
@@ -62,8 +64,20 @@ namespace Beryllium
                 throw new InvalidOperationException(
                     $"The {FileLoggingOptions.SectionPath} settings are invalid, so no log file could be started: {ex.Message} {ex.InnerException?.Message}".TrimEnd(), ex);
             }
-            this.Logger = FileLogging.CreateLogger(options, baseDirectory, writeToConsole: !WindowsServiceHelpers.IsWindowsService(),
-                FilterTraceFile.From(this.Configuration));
+            bool writeToConsole = !WindowsServiceHelpers.IsWindowsService();
+            List<FilterTraceFile> traces = FilterTraceFile.From(this.Configuration);
+            try
+            {
+                this.Logger = FileLogging.CreateLogger(options, baseDirectory, writeToConsole, traces);
+            }
+            catch (InvalidOperationException) when (traces.Count > 0)
+            {
+                // A filter's trace file is wrong. Open the main log alone, so that the caller can write this error there:
+                // a service that fails to start has no console. If the main log fails too, that error is the one to see.
+                this.Logger = FileLogging.CreateLogger(options, baseDirectory, writeToConsole);
+                throw;
+            }
+
             _ = services.AddLogging(logging => logging.ClearProviders());
             _ = services.AddSerilog(this.Logger, dispose: false);
             return this.Logger;
