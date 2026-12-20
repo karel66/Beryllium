@@ -280,6 +280,7 @@ namespace Beryllium.Monitoring
             List<FilterChecker> checkers = [];
             CheckStage? checks = null;
             IAsyncDisposable? stream = null;
+            DeleteTracker deletes = new(); // this session's stream only: the entry may be created again during a gap
             bool listening = false;
             try
             {
@@ -295,7 +296,7 @@ namespace Beryllium.Monitoring
                 {
                     LdapConnection? reader = await this.ConnectReader(ct);
                     checkers.Add(new FilterChecker(reader, reader is null ? null : async token => (await this.ConnectReader(token))!,
-                        this._logger, checkStop, checkTimeout, endSession, lane, checkerCount, time: this._time));
+                        this._logger, checkStop, checkTimeout, endSession, lane, checkerCount));
                 }
                 checks = new CheckStage(checkers);
 
@@ -328,7 +329,7 @@ namespace Beryllium.Monitoring
                 {
                     await foreach (EdirEvent e in channel.Reader.ReadAllAsync(readerStop.Token))
                     {
-                        Dispatch(e, groups, checks);
+                        Dispatch(e, groups, checks, deletes);
                     }
 
                     this._logger.LogInformation("Event stream closed; re-establishing");
@@ -356,7 +357,7 @@ namespace Beryllium.Monitoring
                     // Queue any events the stream had already read before closing (kept for the next session if not checked in time).
                     while (channel.Reader.TryRead(out EdirEvent? e))
                     {
-                        Dispatch(e, groups, checks);
+                        Dispatch(e, groups, checks, deletes);
                     }
                 }
                 try
@@ -537,7 +538,7 @@ namespace Beryllium.Monitoring
             writer is not null && !string.IsNullOrEmpty(perpetrator) && DN.Normalize(perpetrator) == writer;
 
         /// <summary>Runs on the event reader: map the event once, hand it to every filter it concerns.</summary>
-        private void Dispatch(EdirEvent e, List<FilterGroup> groups, CheckStage checks)
+        private void Dispatch(EdirEvent e, List<FilterGroup> groups, CheckStage checks, DeleteTracker deletes)
         {
             this._metrics?.EventRead();
             this._logger.LogDebug("Event {Type} {Entry} attr={Attribute} newDn={NewDn} class={Class} by {Perpetrator}",
@@ -550,7 +551,16 @@ namespace Beryllium.Monitoring
             }
 
             ClassifiedEvent? change = EventClassifier.Classify(e, this._passwordAttributes);
-            if (change is null || (change.Attribute is not null && this._ignored.Contains(change.Attribute.Attribute)))
+            if (change is null)
+            {
+                return;
+            }
+
+            // Every event counts here, also those no filter takes (or made by the writer): any of them may show that a
+            // deleted entry exists again.
+            DateTimeOffset receivedAt = DateTimeOffset.UtcNow;
+            bool afterDelete = deletes.IsRemovalAfterDelete(e.EventType, change, receivedAt);
+            if (change.Attribute is not null && this._ignored.Contains(change.Attribute.Attribute))
             {
                 return;
             }
@@ -568,7 +578,7 @@ namespace Beryllium.Monitoring
                     continue;
                 }
 
-                checks.Post(group, PendingEvent.From(e, change, DateTimeOffset.UtcNow));
+                checks.Post(group, PendingEvent.From(e, change, receivedAt) with { AfterDelete = afterDelete });
             }
         }
     }

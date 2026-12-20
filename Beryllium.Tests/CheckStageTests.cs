@@ -134,30 +134,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void Value_removals_that_follow_a_delete_are_skipped_without_a_search()
-        {
-            using CancellationTokenSource session = new();
-            FilterGroup group = Unstarted(Users, session);
-            int searches = 0;
-            using FilterChecker checker = new(null, null, NullLogger.Instance, session)
-            {
-                CheckOverride = (_, _, _) =>
-                {
-                    Interlocked.Increment(ref searches);
-                    return Task.FromResult(FilterCheck.Gone);
-                },
-            };
-            const string dn = "cn=nicole,ou=users,o=x";
-
-            CheckAll(checker, [(group, Deleted(dn)), (group, MailRemoved(dn, "1")), (group, MailRemoved(dn, "2")), (group, MailRemoved("CN=Nicole,OU=Users,O=X", "3"))]);
-
-            Assert.Equal(0, searches);
-            Assert.Equal(1, group.Lanes[0].Pending); // the delete itself
-            group.Lanes[0].Dispose();
-        }
-
-        [Fact]
-        public void An_entry_created_again_after_a_delete_is_searched_again()
+        public void Value_removals_marked_as_following_a_delete_are_skipped_without_a_search()
         {
             using CancellationTokenSource session = new();
             FilterGroup group = Unstarted(Users, session);
@@ -166,59 +143,16 @@ namespace Beryllium.Tests
             {
                 CheckOverride = (_, change, _) =>
                 {
-                    searched.Enqueue(change.Dn);
+                    searched.Enqueue(change.Attribute!.RemovedValues.Single());
                     return Task.FromResult(FilterCheck.Match);
                 },
             };
-            const string created = "cn=created,ou=users,o=x"; // CreateEntry seen by the checker
-            const string readded = "cn=readded,ou=users,o=x"; // CreateEntry not seen (the filter takes no adds), a value added
-
-            CheckAll(checker, [(group, Deleted(created)), (group, Created(created)), (group, MailRemoved(created, "1")),
-                (group, Deleted(readded)), (group, Mail(readded, "1")), (group, MailRemoved(readded, "2"))]);
-
-            Assert.Equal([created, created, readded, readded], searched);
-            Assert.Equal(6, group.Lanes[0].Pending);
-            group.Lanes[0].Dispose();
-        }
-
-        [Fact]
-        public void A_delete_stops_saving_searches_after_a_few_seconds()
-        {
-            using CancellationTokenSource session = new();
-            FilterGroup group = Unstarted(Users, session);
-            FakeTimeProvider time = new();
-            using ManualResetEventSlim entered = new(false);
-            using ManualResetEventSlim go = new(false);
-            ConcurrentQueue<string> searched = new();
             const string dn = "cn=nicole,ou=users,o=x";
-            const string other = "cn=other,ou=users,o=x";
-            using FilterChecker checker = new(null, null, NullLogger.Instance, session, time: time)
-            {
-                CheckOverride = (_, change, ct) =>
-                {
-                    searched.Enqueue(change.Dn);
-                    if (change.Dn == other)
-                    {
-                        entered.Set();
-                        go.Wait(ct);
-                    }
 
-                    return Task.FromResult(FilterCheck.Gone);
-                },
-            };
-            CheckStage checks = new([checker]);
-            checks.Post(group, Deleted(dn));
-            checks.Post(group, Mail(other, "1"));
-            checks.Post(group, MailRemoved(dn, "1"));
-            checker.Start();
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+            CheckAll(checker, [(group, MailRemoved(dn, "1") with { AfterDelete = true }), (group, MailRemoved(dn, "2"))]);
 
-            time.Advance(FilterChecker.GoneFor + TimeSpan.FromMilliseconds(1));
-            go.Set();
-            checker.Complete();
-            Assert.True(checker.Completion.Within(TimeSpan.FromSeconds(10)));
-
-            Assert.Equal([other, dn], searched);
+            Assert.Equal(["2"], searched);
+            Assert.Equal(1, group.Lanes[0].Pending); // the removal after the delete is not reported
             group.Lanes[0].Dispose();
         }
 

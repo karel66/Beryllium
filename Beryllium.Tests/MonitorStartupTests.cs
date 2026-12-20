@@ -555,6 +555,60 @@ namespace Beryllium.Tests
             Assert.Empty(capture.Observe("beryllium.spool.pending")); // the database is closed
         }
 
+        [Fact]
+        public async Task A_value_removed_from_an_entry_created_again_is_reported_even_when_its_filter_takes_no_adds()
+        {
+            // The filter sees the delete and the mail removal, but not what shows the entry exists again: the create
+            // (no Add in ChangeTypes) and the values it was created with (not mail).
+            const string jane = "cn=jane,ou=users,o=x";
+            BerylliumOptions options = new()
+            {
+                Host = "localhost",
+                PersistPendingEvents = false,
+                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", ChangeTypes = ChangeTypes.Delete | ChangeTypes.Modify, Attributes = ["mail"] }],
+            };
+            TaskCompletionSource bothDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            List<DirectoryChangeType> handled = [];
+            DelegateHandler handler = new((change, _) =>
+            {
+                lock (handled)
+                {
+                    handled.Add(change.ChangeType);
+                    if (handled.Count == 2)
+                    {
+                        bothDone.TrySetResult();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            using CancellationTokenSource stop = new();
+            EventMonitor monitor = new(options,
+                new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
+                new Factory(_ => handler), NullLogger<EventMonitor>.Instance)
+            {
+                ConnectReader = _ => Task.FromResult<LdapConnection?>(null),
+                StartStream = (writer, _) =>
+                {
+                    writer.TryWrite(new EdirEvent((int)EdirEventType.DeleteEntry, 1, EdirEventDataType.EntryEventData, Entry: jane));
+                    writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: jane));
+                    writer.TryWrite(new EdirEvent((int)EdirEventType.AddValue, 1, EdirEventDataType.ValueEventData, Entry: jane,
+                        Attribute: "cn", Value: "jane"u8.ToArray()));
+                    writer.TryWrite(new EdirEvent((int)EdirEventType.DeleteValue, 1, EdirEventDataType.ValueEventData, Entry: jane,
+                        Attribute: "mail", Value: "jane@x"u8.ToArray()));
+                    return Task.FromResult<IAsyncDisposable>(new NoopStream());
+                },
+            };
+
+            Task run = monitor.RunAsync(stop.Token);
+            await bothDone.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Assert.Equal([DirectoryChangeType.Delete, DirectoryChangeType.Modify], handled);
+
+            await stop.CancelAsync();
+            await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        }
+
         private sealed class NoopStream : IAsyncDisposable
         {
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;

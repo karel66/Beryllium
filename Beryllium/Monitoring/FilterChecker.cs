@@ -123,13 +123,6 @@ namespace Beryllium.Monitoring
         /// </summary>
         internal const int MaxAttempts = 3;
 
-        /// <summary>
-        /// How long after a delete the entry's value removals are taken as gone without a search. eDirectory follows
-        /// DeleteEntry with a DeleteValue for every value, all at once; the limit only keeps the list of deleted entries
-        /// short (a re-created entry clears it at once, see <see cref="Track"/>).
-        /// </summary>
-        internal static readonly TimeSpan GoneFor = TimeSpan.FromSeconds(2);
-
         private readonly Func<CancellationToken, Task<LdapConnection>>? _connect;
         private readonly ILogger _logger;
         private readonly CancellationTokenSource _session;
@@ -140,9 +133,7 @@ namespace Beryllium.Monitoring
         private readonly List<CheckItem> _overflow = [];
         private readonly Thread _thread;
         private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly TimeProvider _time;
-        // Used by the checker thread only. An entry's events are all checked on one thread, in event order.
-        private readonly Dictionary<string, DateTimeOffset> _deleted = new(DN.Comparer); // entry → until when
+        // Used by the checker thread only.
         private readonly Dictionary<string, FilterCheck> _lastChecks = new(StringComparer.Ordinal); // LDAP filter → outcome
         private ClassifiedEvent? _lastChange;
         private volatile LdapConnection? _reader;
@@ -159,7 +150,7 @@ namespace Beryllium.Monitoring
         /// <param name="onFault">Called when the checker fails, so the monitor can end the stream.</param>
         public FilterChecker(LdapConnection? reader, Func<CancellationToken, Task<LdapConnection>>? connect, ILogger logger,
             CancellationTokenSource session, TimeSpan? checkTimeout = null, Action? onFault = null, int lane = 0, int lanes = 1,
-            int capacity = Capacity, TimeProvider? time = null)
+            int capacity = Capacity)
         {
             this.Name = lanes > 1 ? $"#{lane + 1}" : "#1";
             this._reader = reader;
@@ -167,7 +158,6 @@ namespace Beryllium.Monitoring
             this._logger = logger;
             this._session = session;
             this._onFault = onFault;
-            this._time = time ?? TimeProvider.System;
             TimeSpan timeout = checkTimeout ?? TimeSpan.FromSeconds(30);
             this._constraints = new LdapSearchConstraints
             {
@@ -363,8 +353,6 @@ namespace Beryllium.Monitoring
                     this._halted = true;
                     return;
                 }
-
-                Track(item.Event.Change); // the new DN's events are checked here
             }
             else
             {
@@ -414,7 +402,6 @@ namespace Beryllium.Monitoring
         private async Task CheckAsync(CheckItem item, CancellationToken ct)
         {
             (FilterGroup? group, PendingEvent? e) = item;
-            Track(e.Change);
             if (e.Checked && e.Sequence > 0)
             {
                 group.Deliver(e); // passed its check before it was saved: not checked again
@@ -423,7 +410,7 @@ namespace Beryllium.Monitoring
 
             ClassifiedEvent change = e.Change;
             FilterCheck check = change.ChangeType == DirectoryChangeType.Delete ? FilterCheck.Unreadable
-                : IsRemovalAfterDelete(change) ? FilterCheck.Gone
+                : e.AfterDelete ? FilterCheck.Gone
                 : await CheckOnceAsync(group, change, ct);
             if (!ShouldReport(change, check))
             {
@@ -457,52 +444,6 @@ namespace Beryllium.Monitoring
                 : await CheckFilterAsync(group, change, ct);
             this._lastChecks[group.LdapFilter] = check;
             return check;
-        }
-
-        /// <summary>
-        /// Notes deletes, so the value removals eDirectory sends after a DeleteEntry are skipped without a search that
-        /// would only answer "no such object" (<see cref="IsRemovalAfterDelete"/>). Anything showing that the entry
-        /// exists again (a create, a rename or move onto the DN, a value added) clears the note at once.
-        /// </summary>
-        private void Track(ClassifiedEvent change)
-        {
-            if (change.ChangeType == DirectoryChangeType.Delete)
-            {
-                DateTimeOffset now = this._time.GetUtcNow();
-                if (this._deleted.Count >= 1024)
-                {
-                    foreach (KeyValuePair<string, DateTimeOffset> old in this._deleted.Where(d => d.Value <= now).ToList())
-                    {
-                        _ = this._deleted.Remove(old.Key);
-                    }
-                }
-
-                this._deleted[change.Dn] = now + GoneFor;
-            }
-            else if (this._deleted.Count > 0
-                     && (change.ChangeType is DirectoryChangeType.Add or DirectoryChangeType.ModDn
-                         || change.Attribute is { Kind: AttributeChangeKind.Added }))
-            {
-                _ = this._deleted.Remove(change.Dn);
-            }
-        }
-
-        /// <summary>A value removal on an entry deleted moments before: gone, as a search would say.</summary>
-        private bool IsRemovalAfterDelete(ClassifiedEvent change)
-        {
-            if (change.ChangeType != DirectoryChangeType.Modify || change.Attribute is not { Kind: AttributeChangeKind.Removed }
-                || !this._deleted.TryGetValue(change.Dn, out DateTimeOffset until))
-            {
-                return false;
-            }
-
-            if (this._time.GetUtcNow() < until)
-            {
-                return true;
-            }
-
-            _ = this._deleted.Remove(change.Dn);
-            return false;
         }
 
         /// <summary>False for errors that would fail on any event: see <see cref="ServerErrors"/>, and I/O errors.</summary>

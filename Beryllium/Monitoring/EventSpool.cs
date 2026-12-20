@@ -53,6 +53,13 @@ namespace Beryllium.Monitoring
         [JsonIgnore]
         public long Sequence { get; init; }
 
+        /// <summary>
+        /// A DeleteValue on an entry the event reader saw deleted moments before (<see cref="DeleteTracker"/>): gone, so the
+        /// filter check needs no search. Not saved: one read back from disk is searched, since the entry may exist again.
+        /// </summary>
+        [JsonIgnore]
+        public bool AfterDelete { get; init; }
+
         /// <summary>Read back from disk: queued in an earlier run of the service.</summary>
         [JsonIgnore]
         public bool Replayed { get; init; }

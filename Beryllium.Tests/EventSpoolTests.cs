@@ -52,6 +52,18 @@ namespace Beryllium.Tests
             PendingEvent.From(ValueEvent(value), Mail(value), new DateTimeOffset(2026, 12, 8, 10, 0, 0, TimeSpan.Zero));
 
         [Fact]
+        public void A_removal_read_back_from_disk_is_no_longer_taken_as_following_a_delete()
+        {
+            // The entry may have been created again while the service was down: the check searches it.
+            using (EventSpool spool = Spool())
+            {
+                spool.Add(Pending("a@x") with { AfterDelete = true });
+            }
+
+            Assert.False(Assert.Single(Spool().Load()).AfterDelete);
+        }
+
+        [Fact]
         public void Events_read_back_in_order_with_their_data()
         {
             PendingEvent saved = Pending("a@x");
