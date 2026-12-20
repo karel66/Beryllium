@@ -233,7 +233,7 @@ namespace Beryllium.Handlers
             try
             {
                 await this._writeBack.ApplyAsync(this._filter, change, records, this.Delay, cancellationToken, start,
-                    checkpoint is null ? null : checkpoint.Waiting);
+                    checkpoint is null ? null : checkpoint.Progress);
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {

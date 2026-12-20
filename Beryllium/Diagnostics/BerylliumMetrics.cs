@@ -271,18 +271,16 @@ namespace Beryllium.Diagnostics
 
         private IEnumerable<Measurement<int>> ObservePool()
         {
-            if (this._pool is not { } pool)
+            if (this._pool?.Snapshot() is not (string account, int busy, int idle))
             {
                 return [];
             }
 
-            List<Measurement<int>> measurements = [];
-            foreach ((string account, int busy, int idle) in pool.Snapshot())
-            {
-                measurements.Add(new Measurement<int>(busy, new("account", account), new("state", "busy")));
-                measurements.Add(new Measurement<int>(idle, new("account", account), new("state", "idle")));
-            }
-            return measurements;
+            return
+            [
+                new Measurement<int>(busy, new("account", account), new("state", "busy")),
+                new Measurement<int>(idle, new("account", account), new("state", "idle")),
+            ];
         }
 
         internal void PoolReconnected(string account, string reason) =>

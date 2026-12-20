@@ -134,7 +134,7 @@ namespace Beryllium.Tests
             RecordingHandler handler = new();
             using CancellationTokenSource next = new();
             using FilterWorker nextWorker = new(AllUsers, handler, NullLogger.Instance, next, spool: spool);
-            Assert.Equal(2, nextWorker.RestorePending());
+            Assert.Equal(2, nextWorker.RestorePending(spool));
             nextWorker.Start();
             nextWorker.Post(ValueEvent("c@x"), Mail("c@x"));
             nextWorker.Complete();

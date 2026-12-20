@@ -103,7 +103,7 @@ namespace Beryllium.Tests
             using EventSpool spool = new(this._dir, NullLogger.Instance, Filter.Name);
             using CancellationTokenSource stop = new();
             using FilterWorker worker = new(Filter, this.Handler(response), NullLogger.Instance, stop, spool);
-            Assert.Equal(1, worker.RestorePending());
+            Assert.Equal(1, worker.RestorePending(spool));
             worker.Start();
             worker.Complete();
             await worker.Completion.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
@@ -129,7 +129,7 @@ namespace Beryllium.Tests
 
             PendingEvent left = Assert.Single(this.Saved());
             Assert.Equal(3, left.Records?.Count);
-            Assert.Equal(1, left.RecordsDone); // the modify was done before the wait
+            Assert.Equal(1, left.RecordsDone); // the modify was done before the add failed
 
             serverDown = false;
             await this.RestartAsync(Response);
@@ -138,6 +138,39 @@ namespace Beryllium.Tests
             Assert.Equal(
                 [
                     "modify cn=jane,ou=users,o=org replace:title=1", // once: the restart goes on from the add
+                    "add cn=staff,ou=groups,o=org objectClass=1,member=1",
+                    "rename cn=jane,ou=users,o=org to cn=jane.doe,ou=users,o=org",
+                ], this._directory.Applied);
+        }
+
+        [Fact]
+        public async Task A_stop_while_a_record_is_sent_keeps_the_records_done_before_it()
+        {
+            // The rename gets no answer; the service stops while it waits for one.
+            bool hang = true;
+            this._directory.Hangs = op => hang && op.StartsWith("rename ", StringComparison.Ordinal);
+            using (EventSpool spool = new(this._dir, NullLogger.Instance, Filter.Name))
+            {
+                using CancellationTokenSource stop = new();
+                using FilterWorker worker = new(Filter, this.Handler(Response), NullLogger.Instance, stop, spool);
+                worker.Start();
+                worker.Post(Event());
+                await this._directory.Hung.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+                await stop.CancelAsync();
+                await worker.Completion.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+                spool.Flush();
+            }
+
+            PendingEvent left = Assert.Single(this.Saved());
+            Assert.Equal(2, left.RecordsDone); // the modify and the add were done; the rename was under way
+
+            hang = false;
+            await this.RestartAsync(Response);
+
+            Assert.Equal(1, this._calls);
+            Assert.Equal(
+                [
+                    "modify cn=jane,ou=users,o=org replace:title=1", // once each: the restart goes on from the rename
                     "add cn=staff,ou=groups,o=org objectClass=1,member=1",
                     "rename cn=jane,ou=users,o=org to cn=jane.doe,ou=users,o=org",
                 ], this._directory.Applied);

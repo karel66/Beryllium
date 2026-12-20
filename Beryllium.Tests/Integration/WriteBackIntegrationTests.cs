@@ -112,7 +112,7 @@ namespace Beryllium.Tests.Integration
 
                 Assert.False(await ExistsAsync(reader, people, ct));
                 Assert.Equal(8, capture.Sum("beryllium.writeback.records", ("outcome", "applied")));
-                Assert.Equal((account.Dn!, 0, 1), Assert.Single(pool.Snapshot()));
+                Assert.Equal((account.Dn!, 0, 1), pool.Snapshot());
                 Assert.Empty(capture.Recorded("beryllium.ldap.pool.reconnects"));
                 Assert.Empty(capture.Recorded("beryllium.writeback.refused"));
                 Assert.Equal(3, scripted.Calls);

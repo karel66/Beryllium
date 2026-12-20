@@ -241,8 +241,10 @@ return new HandlerResponse(
   exactly the values that leaves (a replace then an add: both values); otherwise the values last added must be there
   and the values last deleted gone.
 - **Stop or crash during write-back**: with `PersistPendingEvents` on, the records a handler returns are saved with the
-  event in `pending.db` (one commit) before any is applied, and when write-back has to wait for the server it notes how
-  many records are done. After a restart the event's write-back goes on from there, without calling the handler
+  event in `pending.db` (one commit) before any is applied, and as each record is done it notes how many are (queued
+  for the writer thread, not waited for; the writer commits what is queued before the service closes it). After a
+  restart, also one that came while a record was under way, the event's write-back goes on from the first record not
+  done, without calling the handler
   again, so work the handler did for the event (calling another system, updating a database) is not repeated. Its
   records are applied with the "already applied" results above counting as done, since the stop may have come after a
   record was sent. Records that set a password attribute (`PasswordAttributes`, `userPassword` among the defaults) are

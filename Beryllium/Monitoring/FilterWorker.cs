@@ -57,9 +57,6 @@ namespace Beryllium.Monitoring
         /// <summary>True while the worker runs (started and not finished yet).</summary>
         public bool IsAlive => this._run is { IsCompleted: false };
 
-        /// <summary>Queues a change without a filter check (taken as matching), saving it first.</summary>
-        public void Post(EdirEvent e, ClassifiedEvent change) => Post(PendingEvent.From(e, change, DateTimeOffset.UtcNow));
-
         /// <summary>
         /// Queues an event that passed the filter check once it is saved (as checked): a new event gets a row, one read
         /// back unchecked has its row marked checked. Runs on a filter checker and does not wait for the disk: the spool's
@@ -125,31 +122,6 @@ namespace Beryllium.Monitoring
             else
             {
                 this._logger.LogWarning("[{Filter}] {Type} on {Dn} is dropped: the worker is stopping and it could not be saved", this.Name, e.TypeName, e.Change.Dn);
-            }
-        }
-
-        /// <summary>
-        /// Queues the events left in the spool by an earlier session or run, ahead of new ones, as they are (no filter
-        /// check). Call before <see cref="Start"/> and before any <see cref="Post(PendingEvent)"/>. Returns how many there were.
-        /// </summary>
-        public int RestorePending()
-        {
-            if (this._spool is null)
-            {
-                return 0;
-            }
-
-            List<PendingEvent> pending = this._spool.Load();
-            RestorePending(pending);
-            return pending.Count;
-        }
-
-        /// <summary>Queues events already loaded from the spool (by <see cref="FilterGroup"/>, which shares it between lanes).</summary>
-        internal void RestorePending(IEnumerable<PendingEvent> events)
-        {
-            foreach (PendingEvent e in events)
-            {
-                _ = Write(e);
             }
         }
 
@@ -295,7 +267,7 @@ namespace Beryllium.Monitoring
                 }
             }
 
-            public void Waiting(int done)
+            public void Progress(int done)
             {
                 if (this._event.Records is null)
                 {

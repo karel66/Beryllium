@@ -82,7 +82,7 @@ namespace Beryllium.Tests
             Assert.Equal(LdapException.LdapTimeout, ex.ResultCode);
             Assert.True(LdapConnectionPool.IsConnectionError(ex));
             Assert.All(this._directory.Opened, static c => Assert.True(c.WaitClosed()));
-            Assert.Equal((A1, 0, 0), Assert.Single(pool.Snapshot()));
+            Assert.Equal((A1, 0, 0), pool.Snapshot());
         }
 
         [Fact]
@@ -199,7 +199,7 @@ namespace Beryllium.Tests
 
             LdapException ex = await Assert.ThrowsAsync<LdapException>(() => run.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
             Assert.Equal(LdapException.LdapTimeout, ex.ResultCode);
-            Assert.Equal((A1, 0, 0), Assert.Single(pool.Snapshot()));
+            Assert.Equal((A1, 0, 0), pool.Snapshot());
 
             FakeLdapConnection late = new(this._directory);
             answer.SetResult(late); // the bind answers after all: that connection is closed, not leaked
@@ -272,11 +272,7 @@ namespace Beryllium.Tests
 
             public Task RenameAsync(string dn, string newRdn, string? newParent, bool deleteOldRdn, CancellationToken cancellationToken) => this.Block();
 
-            public Task<bool> ExistsAsync(string dn, CancellationToken cancellationToken) => Task.FromResult(true);
-
             public Task<bool> HasValueAsync(string dn, string attribute, byte[] value, CancellationToken cancellationToken) => Task.FromResult(true);
-
-            public Task<int> CountValuesAsync(string dn, string attribute, CancellationToken cancellationToken) => Task.FromResult(0);
 
             public Task<LdapEntry?> ReadAsync(string dn, string[] attributes, CancellationToken cancellationToken) => Task.FromResult<LdapEntry?>(null);
 
@@ -350,11 +346,7 @@ namespace Beryllium.Tests
 
             public Task RenameAsync(string dn, string newRdn, string? newParent, bool deleteOldRdn, CancellationToken cancellationToken) => answer;
 
-            public Task<bool> ExistsAsync(string dn, CancellationToken cancellationToken) => Task.FromResult(true);
-
             public Task<bool> HasValueAsync(string dn, string attribute, byte[] value, CancellationToken cancellationToken) => Task.FromResult(true);
-
-            public Task<int> CountValuesAsync(string dn, string attribute, CancellationToken cancellationToken) => Task.FromResult(0);
 
             public Task<LdapEntry?> ReadAsync(string dn, string[] attributes, CancellationToken cancellationToken) => Task.FromResult<LdapEntry?>(null);
 
@@ -395,7 +387,7 @@ namespace Beryllium.Tests
 
             Assert.Equal(1, this._directory.Connects);
             Assert.Single(used.Distinct());
-            Assert.Equal((A1, 0, 1), Assert.Single(pool.Snapshot()));
+            Assert.Equal((A1, 0, 1), pool.Snapshot());
         }
 
         [Fact]
@@ -406,7 +398,7 @@ namespace Beryllium.Tests
             Assert.False(pool.CanWrite);
             Assert.Null(pool.AccountDn);
             Assert.Equal(0, pool.Size);
-            Assert.Empty(pool.Snapshot());
+            Assert.Null(pool.Snapshot());
             InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
                 pool.ExecuteAsync(Noop, CancellationToken.None).GetAwaiter().GetResult());
             Assert.Contains("Beryllium:WriterAccount", ex.Message);
@@ -440,7 +432,7 @@ namespace Beryllium.Tests
             Task second = pool.ExecuteAsync((_, _) => { secondRan = true; return Task.CompletedTask; }, CancellationToken.None);
             await Task.Delay(50, TestContext.Current.CancellationToken);
             Assert.False(secondRan);
-            Assert.Equal((A1, 1, 0), Assert.Single(pool.Snapshot()));
+            Assert.Equal((A1, 1, 0), pool.Snapshot());
 
             release.SetResult();
             await Task.WhenAll(first, second);
@@ -481,7 +473,7 @@ namespace Beryllium.Tests
             Assert.Equal(resultCode, ex.ResultCode);
             Assert.Equal(2, runs);
             Assert.All(this._directory.Opened, static c => Assert.True(c.WaitClosed()));
-            Assert.Equal((A1, 0, 0), Assert.Single(pool.Snapshot()));
+            Assert.Equal((A1, 0, 0), pool.Snapshot());
         }
 
         [Fact]

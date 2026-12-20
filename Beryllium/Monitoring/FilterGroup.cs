@@ -75,9 +75,6 @@ namespace Beryllium.Monitoring
             _ => ChangeTypes.Modify,
         };
 
-        /// <summary>Delivers a change without a filter check (it is taken as matching): saves and queues it on its entry's lane.</summary>
-        public void Post(EdirEvent e, ClassifiedEvent change) => Deliver(PendingEvent.From(e, change, DateTimeOffset.UtcNow));
-
         /// <summary>An event passed the filter check: saved (as checked) and queued on its entry's lane.</summary>
         public void Deliver(PendingEvent e) => this._lanes[LaneOf(e.Change.Dn, this._lanes.Length)].Post(e);
 
@@ -88,29 +85,7 @@ namespace Beryllium.Monitoring
         /// Saves an event that has not been checked yet, so it is checked when read back. Returns it with its place on disk,
         /// or unchanged (not on disk) when there is no spool or the disk cannot be written (logged).
         /// </summary>
-        public PendingEvent SaveUnchecked(PendingEvent e)
-        {
-            if (this.Spool is null || e.Sequence > 0)
-            {
-                return e;
-            }
-
-            try
-            {
-                e = this.Spool.Add(e with { Checked = false });
-                this._spoolFailing = false;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                if (!this._spoolFailing)
-                {
-                    this._logger.LogError(ex, "[{Filter}] Cannot save events to {Path}; events not checked yet are lost", this.Name, this.Spool.Path);
-                }
-
-                this._spoolFailing = true;
-            }
-            return e;
-        }
+        public PendingEvent SaveUnchecked(PendingEvent e) => SaveUnchecked([e])[0];
 
         /// <summary>
         /// Saves events not checked yet, like <see cref="SaveUnchecked(PendingEvent)"/>, but without waiting for each one:
@@ -166,11 +141,10 @@ namespace Beryllium.Monitoring
         /// <summary>
         /// Queues the events left in the spool by an earlier session or run, in the order they were saved, ahead of new ones.
         /// All go through <paramref name="checks"/>, where those checked before are not checked again: queued straight on
-        /// their lanes they would overtake an entry's earlier events still waiting for their check. Without
-        /// <paramref name="checks"/>, all are taken as checked. Call before starting the lanes and checkers. Returns how many
-        /// there were.
+        /// their lanes they would overtake an entry's earlier events still waiting for their check. Call before starting
+        /// the lanes and checkers. Returns how many there were.
         /// </summary>
-        public int RestorePending(CheckStage? checks = null)
+        public int RestorePending(CheckStage checks)
         {
             if (this.Spool is null)
             {
@@ -180,14 +154,7 @@ namespace Beryllium.Monitoring
             List<PendingEvent> pending = this.Spool.Load();
             foreach (PendingEvent e in pending)
             {
-                if (checks is null)
-                {
-                    this._lanes[LaneOf(e.Change.Dn, this._lanes.Length)].RestorePending([e]);
-                }
-                else
-                {
-                    checks.Restore(this, e);
-                }
+                checks.Restore(this, e);
             }
             return pending.Count;
         }

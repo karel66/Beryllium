@@ -15,8 +15,12 @@ namespace Beryllium.Handlers
     /// <item>The server is down or busy (connection lost twice, connect error, no answer in time, busy, unavailable): tried
     /// again from the first record not yet applied, waiting 1 second, then twice as long each time up to
     /// <see cref="HandlersOptions.MaxRetryDelaySeconds"/>, randomized by ±25 %, for as long as it takes. The event stays
-    /// pending meanwhile and is not handed to the handler again. Before each wait the caller hears how many records are
-    /// done, so a restart during the wait goes on from there (see <see cref="IWriteBackCheckpoint"/>).</item>
+    /// pending meanwhile and is not handed to the handler again.</item>
+    /// <item>Each time a record is done (applied, or failed for good) the caller hears how many are, so a restart goes on
+    /// from the first record not done (see <see cref="IWriteBackCheckpoint"/>): during a wait for the server, and also
+    /// when the service stops while a record is under way. Otherwise the records done before it would be applied again,
+    /// and one that depends on a later one would fail (a modify of an entry renamed since) or do it twice (an add of an
+    /// entry then renamed).</item>
     /// <item>A record that was sent but whose answer was lost may already be applied, and so may any record of an event
     /// read back after a stop (<see cref="DirectoryChangeEvent.Replayed"/>), whether its write-back resumes or its handler
     /// is called again. Tried again, its result counts as
@@ -49,9 +53,12 @@ namespace Beryllium.Handlers
         /// applied or failed for good; throws only when stopped.
         /// </summary>
         /// <param name="start">The first record to apply: those before it were done before a restart.</param>
-        /// <param name="waiting">Called before each wait for the server, with the number of records done.</param>
+        /// <param name="progress">
+        /// Called each time a record is done (applied, or failed for good) and others are left, with the number done. Not
+        /// after the last one: the event is then finished.
+        /// </param>
         public async Task ApplyAsync(MonitoredSearch filter, DirectoryChangeEvent change, IReadOnlyList<ChangeRecord> records,
-            Func<TimeSpan, CancellationToken, Task> delay, CancellationToken cancellationToken, int start = 0, Action<int>? waiting = null)
+            Func<TimeSpan, CancellationToken, Task> delay, CancellationToken cancellationToken, int start = 0, Action<int>? progress = null)
         {
             int next = start, started = -1, failed = 0;
             TimeSpan backoff = Backoff.First;
@@ -83,6 +90,10 @@ namespace Beryllium.Handlers
                                     records.Count - next - 1);
                             }
                             next++;
+                            if (next < records.Count)
+                            {
+                                progress?.Invoke(next);
+                            }
                         }
                     }, cancellationToken);
 
@@ -102,7 +113,6 @@ namespace Beryllium.Handlers
                         "{Done} of {Count} record(s) done; trying again from there in {Wait}.",
                         filter.Name, change.ChangeType, change.Dn, pool.AccountDn, Describe(next + 1, records[next]), attempt, Describe(ex),
                         next, records.Count, wait);
-                    waiting?.Invoke(next);
                     await delay(wait, cancellationToken);
                 }
                 catch (LdapException ex) when (!cancellationToken.IsCancellationRequested)
@@ -187,7 +197,8 @@ namespace Beryllium.Handlers
                     (DeleteEntry, LdapException.NoSuchObject) => true,
                     (ModifyEntry modify, LdapException.AttributeOrValueExists or LdapException.NoSuchAttribute) => await HoldsAsync(connection, modify, ct),
                     (RenameEntry rename, LdapException.NoSuchObject or LdapException.EntryAlreadyExists) =>
-                        !await connection.ExistsAsync(rename.Dn, ct) && await connection.ExistsAsync(NewDn(rename), ct),
+                        await connection.ReadAsync(rename.Dn, NoAttributes, ct) is null
+                        && await connection.ReadAsync(NewDn(rename), NoAttributes, ct) is not null,
                     _ => false,
                 };
             }
@@ -240,7 +251,7 @@ namespace Beryllium.Handlers
                     }
                 }
                 bool holds = exact is not null
-                    ? await connection.CountValuesAsync(modify.Dn, attribute.Key, ct) == exact.Count
+                    ? await CountValuesAsync(connection, modify.Dn, attribute.Key, ct) == exact.Count
                         && await HasAllAsync(connection, modify.Dn, attribute.Key, exact, ct)
                     : await HasAllAsync(connection, modify.Dn, attribute.Key, present, ct)
                         && !await HasAnyAsync(connection, modify.Dn, attribute.Key, absent, ct);
@@ -250,6 +261,17 @@ namespace Beryllium.Handlers
                 }
             }
             return true;
+        }
+
+        /// <summary>A read of no attributes: only whether the entry exists.</summary>
+        private static readonly string[] NoAttributes = ["1.1"];
+
+        /// <summary>How many values the entry's attribute has (0 when it has none); null when the entry is gone, which no count matches.</summary>
+        private static async Task<int?> CountValuesAsync(IPooledLdapConnection connection, string dn, string attribute, CancellationToken ct)
+        {
+            LdapEntry? entry = await connection.ReadAsync(dn, [attribute], ct);
+            return entry is null ? null
+                : entry.GetAttributeSet().TryGetValue(attribute, out LdapAttribute? values) ? values.Size() : 0;
         }
 
         private static bool Contains(IEnumerable<byte[]> values, byte[] value) => values.Any(v => v.AsSpan().SequenceEqual(value));

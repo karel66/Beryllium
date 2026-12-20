@@ -77,7 +77,8 @@ namespace Beryllium.Tests
 
         public static LdapException Error(int resultCode) => new("fake", resultCode, "fake server message");
 
-        internal Task Run(string operation, Action apply)
+        /// <param name="record">Whether the operation goes in <see cref="Applied"/> (writes do, reads do not).</param>
+        internal Task Run(string operation, Action apply, bool record = true)
         {
             if (this.Hangs(operation))
             {
@@ -90,7 +91,10 @@ namespace Beryllium.Tests
                 throw error;
             }
             apply();
-            this.Applied.Add(operation);
+            if (record)
+            {
+                this.Applied.Add(operation);
+            }
             if (error is not null)
             {
                 throw error;
@@ -186,9 +190,6 @@ namespace Beryllium.Tests
         public Task<bool> HasValueAsync(string dn, string attribute, byte[] value, CancellationToken cancellationToken) =>
             Task.FromResult(directory.ValuesOf(dn, attribute).Contains(System.Text.Encoding.UTF8.GetString(value)));
 
-        public Task<int> CountValuesAsync(string dn, string attribute, CancellationToken cancellationToken) =>
-            Task.FromResult(directory.ValuesOf(dn, attribute).Count);
-
         public Task RenameAsync(string dn, string newRdn, string? newParent, bool deleteOldRdn, CancellationToken cancellationToken)
         {
             string newDn = $"{newRdn},{newParent ?? DN.Parent(dn)}";
@@ -207,16 +208,14 @@ namespace Beryllium.Tests
             });
         }
 
-        public Task<bool> ExistsAsync(string dn, CancellationToken cancellationToken) => Task.FromResult(directory.Has(dn));
-
         /// <summary>
         /// The entry's values as <see cref="FakeLdap.SetValues"/> gave them, of the attributes named (all for "*", none
-        /// for "1.1"); null for no such entry. Scripted as "read DN", so a test can make it fail.
+        /// for "1.1"); null for no such entry. Scripted as "read DN", so a test can make it fail; not listed in Applied.
         /// </summary>
         public async Task<LdapEntry?> ReadAsync(string dn, string[] attributes, CancellationToken cancellationToken)
         {
             LdapEntry? entry = null;
-            await directory.Run($"read {dn}", () =>
+            await directory.Run($"read {dn}", record: false, apply: () =>
             {
                 if (!directory.Has(dn))
                 {

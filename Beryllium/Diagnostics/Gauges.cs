@@ -13,9 +13,10 @@ namespace Beryllium.Diagnostics
         int Pending { get; }
     }
 
-    /// <summary>A connection pool whose connections <see cref="BerylliumMetrics"/> reports, per account.</summary>
+    /// <summary>A connection pool whose connections <see cref="BerylliumMetrics"/> reports, tagged with its account.</summary>
     internal interface IPoolGauge
     {
-        IReadOnlyList<(string Account, int Busy, int Idle)> Snapshot();
+        /// <summary>Open connections, busy and idle; null when the pool has no account.</summary>
+        (string Account, int Busy, int Idle)? Snapshot();
     }
 }

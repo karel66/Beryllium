@@ -45,7 +45,7 @@ namespace Beryllium.Monitoring
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public IReadOnlyList<SavedRecord>? Records { get; init; }
 
-        /// <summary>How many of <see cref="Records"/> were done when the write-back last had to wait for the server.</summary>
+        /// <summary>How many of <see cref="Records"/> were done (applied, or failed for good) when the write-back last reported progress.</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public int RecordsDone { get; init; }
 
@@ -298,105 +298,109 @@ namespace Beryllium.Monitoring
 
         // ---- operations (all run on the writer thread) ----
 
+        /// <summary>An operation for the writer thread, with what to call once its batch is committed or has failed.</summary>
         private abstract class Op
         {
             public abstract void Run(SqliteConnection db, SqliteTransaction tx);
-            public virtual void Committed() { }
-            public virtual void Failed(Exception ex) { }
+            public abstract void Committed();
+            public abstract void Failed(Exception ex);
         }
 
-        /// <summary>An operation the caller waits for, with its result.</summary>
-        private sealed class Waited<T>(Func<SqliteConnection, SqliteTransaction, T> run) : Op
+        /// <summary>
+        /// Calls <c>committed</c> with the result, or <c>failed</c> with the error (a SQLite error as an IOException
+        /// naming the database), on the writer thread. A callback that throws is logged and never stops the writer.
+        /// </summary>
+        private sealed class Op<T>(SpoolStore store, Func<SqliteConnection, SqliteTransaction, T> run, Action<T> committed, Action<Exception> failed) : Op
         {
-            private readonly TaskCompletionSource<T> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
             private T _result = default!;
-            public override void Run(SqliteConnection db, SqliteTransaction tx) => this._result = run(db, tx);
-            public override void Committed() => this._done.TrySetResult(this._result);
-            public override void Failed(Exception ex) => this._done.TrySetException(ex);
-            public T Wait() => this._done.Task.GetAwaiter().GetResult();
-        }
 
-        /// <summary>An operation whose caller is called back when it is committed or fails (on the writer thread).</summary>
-        private sealed class Callback<T>(Func<SqliteConnection, SqliteTransaction, T> run, Action<T> committed, Action<Exception> failed, ILogger logger) : Op
-        {
-            private T _result = default!;
             public override void Run(SqliteConnection db, SqliteTransaction tx) => this._result = run(db, tx);
+
             public override void Committed() => Call(() => committed(this._result));
-            public override void Failed(Exception ex) =>
-                Call(() => failed(ex is SqliteException sql ? new IOException($"SQLite error {sql.SqliteErrorCode}: {sql.Message}", sql) : ex));
+
+            public override void Failed(Exception ex) => Call(() => failed(ex is SqliteException sql
+                ? new IOException($"Cannot write the pending-events database {store.DatabasePath} (SQLite error {sql.SqliteErrorCode}: {sql.Message}).", sql)
+                : ex));
 
             private void Call(Action callback)
             {
                 try { callback(); }
-                catch (Exception ex) { logger.LogError(ex, "A pending-events callback failed"); } // never stops the writer
+                catch (Exception ex) { store.Logger.LogError(ex, "A pending-events callback failed"); }
             }
         }
 
-        /// <summary>An operation nobody waits for; a failure is logged.</summary>
-        private sealed class Queued(Action<SqliteConnection, SqliteTransaction> run, string what, ILogger logger) : Op
+        /// <summary>
+        /// Queues an operation; <paramref name="committed"/> or <paramref name="failed"/> is called on the writer thread
+        /// once its batch is committed or has failed. When the store is closed, <paramref name="failed"/> is called at once,
+        /// unless <paramref name="closedIsFailure"/> is false.
+        /// </summary>
+        private void Then<T>(Func<SqliteConnection, SqliteTransaction, T> run, Action<T> committed, Action<Exception> failed,
+            bool closedIsFailure = true)
         {
-            public override void Run(SqliteConnection db, SqliteTransaction tx) => run(db, tx);
-            public override void Failed(Exception ex) =>
-                logger.LogError(ex, "Cannot {What} in the pending-events database; the event may be handled again", what);
+            try
+            {
+                this._ops.Add(new Op<T>(this, run, committed, failed));
+            }
+            catch (InvalidOperationException ex) when (closedIsFailure) // completed or disposed: the store is closed
+            {
+                failed(new IOException($"The pending-events database {this.DatabasePath} is closed.", ex));
+            }
+            catch (InvalidOperationException)
+            {
+            }
         }
 
+        /// <summary>Queues an operation and waits for its commit; throws what failed (IOException when the store is closed).</summary>
         private T Wait<T>(Func<SqliteConnection, SqliteTransaction, T> run)
         {
-            Waited<T> op = new(run);
-            try
-            {
-                this._ops.Add(op);
-            }
-            catch (InvalidOperationException ex) // completed or disposed: the store is closed
-            {
-                throw new IOException($"The pending-events database {this.DatabasePath} is closed.", ex);
-            }
-            try
-            {
-                return op.Wait();
-            }
-            catch (SqliteException ex)
-            {
-                throw new IOException($"Cannot write the pending-events database {this.DatabasePath} (SQLite error {ex.SqliteErrorCode}: {ex.Message}).", ex);
-            }
+            TaskCompletionSource<T> done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Then(run, r => done.TrySetResult(r), ex => done.TrySetException(ex));
+            return done.Task.GetAwaiter().GetResult();
         }
 
-        private void Enqueue(Action<SqliteConnection, SqliteTransaction> run, string what)
-        {
-            try { this._ops.Add(new Queued(run, what, this.Logger)); }
-            catch (InvalidOperationException) { /* closed: the event stays on disk and is handled again */ }
-        }
+        /// <summary>
+        /// Queues an operation nobody waits for; a failure is logged as failing to <paramref name="what"/>. A closed store
+        /// is ignored: the event stays on disk as it was and is handled again.
+        /// </summary>
+        private void Enqueue(Action<SqliteConnection, SqliteTransaction> run, string what) =>
+            Then((db, tx) =>
+            {
+                run(db, tx);
+                return true;
+            }, static _ => { }, ex => this.Logger.LogError(ex, "Cannot {What} in the pending-events database; the event may be handled again", what),
+                closedIsFailure: false);
 
         internal long Insert(string filter, string body) => Wait((db, tx) => InsertRow(db, tx, filter, body));
 
         internal void Insert(string filter, string body, Action<long> committed, Action<Exception> failed) =>
             Then((db, tx) => InsertRow(db, tx, filter, body), committed, failed);
 
-        internal void Update(long sequence, string body, Action committed, Action<Exception> failed) =>
+        /// <summary>
+        /// Rewrites an event's row. With <paramref name="failed"/>, calls back like <see cref="Insert(string, string, Action{long}, Action{Exception})"/>;
+        /// without, nobody waits and a failure is logged.
+        /// </summary>
+        internal void Update(long sequence, string body, Action? committed = null, Action<Exception>? failed = null)
+        {
+            void Write(SqliteConnection db, SqliteTransaction tx) => Run(db, tx, "UPDATE events SET body = $b WHERE seq = $s", ("$b", body), ("$s", sequence));
+            if (failed is null)
+            {
+                Enqueue(Write, "update an event");
+                return;
+            }
+
             Then((db, tx) =>
             {
-                Run(db, tx, "UPDATE events SET body = $b WHERE seq = $s", ("$b", body), ("$s", sequence));
+                Write(db, tx);
                 return true;
-            }, _ => committed(), failed);
+            }, _ => committed?.Invoke(), failed);
+        }
 
         internal void After(Action then) => Then(static (_, _) => true, _ => then(), _ => then());
 
         internal void Flush()
         {
-            try { _ = Wait((_, _) => true); }
+            try { _ = Wait(static (_, _) => true); }
             catch (IOException) { /* closed: nothing more will be committed */ }
-        }
-
-        private void Then<T>(Func<SqliteConnection, SqliteTransaction, T> run, Action<T> committed, Action<Exception> failed)
-        {
-            try
-            {
-                this._ops.Add(new Callback<T>(run, committed, failed, this.Logger));
-            }
-            catch (InvalidOperationException ex)
-            {
-                failed(new IOException($"The pending-events database {this.DatabasePath} is closed.", ex));
-            }
         }
 
         private static long InsertRow(SqliteConnection db, SqliteTransaction tx, string filter, string body)
@@ -404,9 +408,6 @@ namespace Beryllium.Monitoring
             using SqliteCommand cmd = Command(db, tx, "INSERT INTO events (filter, body) VALUES ($f, $b) RETURNING seq", ("$f", filter), ("$b", body));
             return (long)cmd.ExecuteScalar()!;
         }
-
-        internal void Update(long sequence, string body) =>
-            Enqueue((db, tx) => Run(db, tx, "UPDATE events SET body = $b WHERE seq = $s", ("$b", body), ("$s", sequence)), "update an event");
 
         internal void Delete(long sequence) =>
             Enqueue((db, tx) => Run(db, tx, "DELETE FROM events WHERE seq = $s", ("$s", sequence)), "remove a handled event");
