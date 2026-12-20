@@ -40,7 +40,7 @@ namespace Beryllium
         /// <summary>Starts the log file, then adds Beryllium's services.</summary>
         public void ConfigureServices(IServiceCollection services)
         {
-            ConfigureLogging(services);
+            _ = ConfigureLogging(services);
             ConfigureBeryllium(services);
         }
 
@@ -64,35 +64,35 @@ namespace Beryllium
             }
             this.Logger = FileLogging.CreateLogger(options, baseDirectory, writeToConsole: !WindowsServiceHelpers.IsWindowsService(),
                 FilterTraceFile.From(this.Configuration));
-            services.AddLogging(logging => logging.ClearProviders());
-            services.AddSerilog(this.Logger, dispose: false);
+            _ = services.AddLogging(logging => logging.ClearProviders());
+            _ = services.AddSerilog(this.Logger, dispose: false);
             return this.Logger;
         }
 
         /// <summary>Adds the options (validated at startup), the LDAP connection factory, the handlers and the monitor.</summary>
         public void ConfigureBeryllium(IServiceCollection services)
         {
-            services.AddOptions<BerylliumOptions>()
+            _ = services.AddOptions<BerylliumOptions>()
                 .Bind(this.Configuration.GetSection(BerylliumOptions.SectionName))
                 .ValidateOnStart();
             // One loader for the validation and the filters, so the handler classes checked at startup are the ones used.
-            services.AddSingleton(_ => new HandlerAssemblyLoader(baseDirectory)); // Handlers:Path is relative to the service's folder
-            services.AddSingleton<IValidateOptions<BerylliumOptions>, SettingsValidator>(); // every Beryllium setting
+            _ = services.AddSingleton(_ => new HandlerAssemblyLoader(baseDirectory)); // Handlers:Path is relative to the service's folder
+            _ = services.AddSingleton<IValidateOptions<BerylliumOptions>, SettingsValidator>(); // every Beryllium setting
 
             services.TryAddSingleton(TimeProvider.System);
 
             ConfigureMetrics(services);
 
-            services.AddSingleton<LdapConnectionFactory>();
-            services.AddSingleton<LdapConnectionPool>(); // the WriterAccount's write-back connections, closed at exit
-            services.AddSingleton<IDirectoryReader, DirectoryReader>(); // handlers' reads, over the same pool
-            services.AddSingleton(sp => sp.GetRequiredService<IOptions<BerylliumOptions>>().Value);
-            services.AddSingleton<EventMonitor>();
-            services.AddHostedService(static sp => sp.GetRequiredService<EventMonitor>()); // runs until the service stops
-            services.AddSingleton<IFilterHandlerFactory, FilterHandlerFactory>(); // every filter -> its assembly's handler
+            _ = services.AddSingleton<LdapConnectionFactory>();
+            _ = services.AddSingleton<LdapConnectionPool>(); // the WriterAccount's write-back connections, closed at exit
+            _ = services.AddSingleton<IDirectoryReader, DirectoryReader>(); // handlers' reads, over the same pool
+            _ = services.AddSingleton(sp => sp.GetRequiredService<IOptions<BerylliumOptions>>().Value);
+            _ = services.AddSingleton<EventMonitor>();
+            _ = services.AddHostedService(static sp => sp.GetRequiredService<EventMonitor>()); // runs until the service stops
+            _ = services.AddSingleton<IFilterHandlerFactory, FilterHandlerFactory>(); // every filter -> its assembly's handler
 
             // A stop waits up to 5 s for the event stream to close and 10 s for cancelled workers; keep a margin over that.
-            services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(25));
+            _ = services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(25));
 
         }
 
@@ -103,7 +103,7 @@ namespace Beryllium
         /// </summary>
         private void ConfigureMetrics(IServiceCollection services)
         {
-            services.AddMetrics();
+            _ = services.AddMetrics();
             services.TryAddSingleton<BerylliumMetrics>();
 
             MetricsOptions options = this.Configuration.GetSection($"{BerylliumOptions.SectionName}:Metrics").Get<MetricsOptions>() ?? new();
@@ -112,7 +112,7 @@ namespace Beryllium
                 return;
             }
 
-            services.AddOpenTelemetry().WithMetrics(metrics => metrics
+            _ = services.AddOpenTelemetry().WithMetrics(metrics => metrics
                 .AddMeter(BerylliumMetrics.MeterName, "System.Runtime")
                 .AddOtlpExporter((exporter, reader) =>
                 {
@@ -122,7 +122,7 @@ namespace Beryllium
                     reader.PeriodicExportingMetricReaderOptions.ExportIntervalMilliseconds = options.ExportIntervalSeconds * 1000;
                 }));
             // The SDK reports a failed export only through its EventSources; this puts it in the service log.
-            services.AddHostedService(sp => new TelemetryErrorLog(
+            _ = services.AddHostedService(sp => new TelemetryErrorLog(
                 sp.GetRequiredService<ILogger<TelemetryErrorLog>>(), sp.GetRequiredService<TimeProvider>()));
         }
     }

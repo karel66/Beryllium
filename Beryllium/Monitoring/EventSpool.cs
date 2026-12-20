@@ -157,7 +157,7 @@ namespace Beryllium.Monitoring
                 return;
             }
 
-            this._failures.TryRemove(e.Sequence, out _);
+            _ = this._failures.TryRemove(e.Sequence, out _);
             this._store.Delete(e.Sequence);
         }
 
@@ -169,7 +169,7 @@ namespace Beryllium.Monitoring
                 return;
             }
 
-            this._failures.TryRemove(e.Sequence, out _);
+            _ = this._failures.TryRemove(e.Sequence, out _);
             this._store.Poison(e.Sequence, reason);
         }
 
@@ -238,7 +238,7 @@ namespace Beryllium.Monitoring
             this.DatabasePath = System.IO.Path.Combine(directory, DatabaseName);
             try
             {
-                System.IO.Directory.CreateDirectory(directory);
+                _ = System.IO.Directory.CreateDirectory(directory);
                 this._lock = new FileStream(System.IO.Path.Combine(directory, LockFile), FileMode.OpenOrCreate, FileAccess.ReadWrite,
                     FileShare.None, 1, FileOptions.DeleteOnClose);
             }
@@ -383,7 +383,7 @@ namespace Beryllium.Monitoring
 
         internal void Flush()
         {
-            try { Wait((_, _) => true); }
+            try { _ = Wait((_, _) => true); }
             catch (IOException) { /* closed: nothing more will be committed */ }
         }
 
@@ -564,13 +564,13 @@ namespace Beryllium.Monitoring
         {
             using SqliteCommand cmd = db.CreateCommand();
             cmd.CommandText = sql;
-            cmd.ExecuteNonQuery();
+            _ = cmd.ExecuteNonQuery();
         }
 
         private static void Run(SqliteConnection db, SqliteTransaction? tx, string sql, params (string Name, object Value)[] parameters)
         {
             using SqliteCommand cmd = Command(db, tx, sql, parameters);
-            cmd.ExecuteNonQuery();
+            _ = cmd.ExecuteNonQuery();
         }
 
         private static SqliteCommand Command(SqliteConnection db, SqliteTransaction? tx, string sql, params (string Name, object Value)[] parameters)
@@ -580,7 +580,7 @@ namespace Beryllium.Monitoring
             cmd.CommandText = sql;
             foreach ((string name, object value) in parameters)
             {
-                cmd.Parameters.AddWithValue(name, value);
+                _ = cmd.Parameters.AddWithValue(name, value);
             }
 
             return cmd;
@@ -604,7 +604,7 @@ namespace Beryllium.Monitoring
 
             if (!OperatingSystem.IsWindows())
             {
-                System.IO.Directory.CreateDirectory(root);
+                _ = System.IO.Directory.CreateDirectory(root);
                 return;
             }
 
@@ -624,7 +624,7 @@ namespace Beryllium.Monitoring
             string parent = System.IO.Path.GetDirectoryName(System.IO.Path.TrimEndingDirectorySeparator(root))!;
             try
             {
-                System.IO.Directory.CreateDirectory(parent);
+                _ = System.IO.Directory.CreateDirectory(parent);
                 new DirectoryInfo(root).Create(security);
             }
             catch (UnauthorizedAccessException ex)

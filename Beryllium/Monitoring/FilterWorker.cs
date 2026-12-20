@@ -149,7 +149,7 @@ namespace Beryllium.Monitoring
         {
             foreach (PendingEvent e in events)
             {
-                Write(e);
+                _ = Write(e);
             }
         }
 
@@ -157,13 +157,13 @@ namespace Beryllium.Monitoring
 
         private bool Write(PendingEvent e)
         {
-            Interlocked.Increment(ref this._pending);
+            _ = Interlocked.Increment(ref this._pending);
             if (this._queue.Writer.TryWrite(e))
             {
                 return true;
             }
 
-            Interlocked.Decrement(ref this._pending);
+            _ = Interlocked.Decrement(ref this._pending);
             return false;
         }
 
@@ -176,7 +176,7 @@ namespace Beryllium.Monitoring
         public void Complete()
         {
             this._spool?.Flush(); // events posted so far are saved and queued first
-            this._queue.Writer.TryComplete();
+            _ = this._queue.Writer.TryComplete();
         }
 
         private async Task RunAsync()
@@ -187,7 +187,7 @@ namespace Beryllium.Monitoring
             {
                 await foreach (PendingEvent e in this._queue.Reader.ReadAllAsync(ct))
                 {
-                    Interlocked.Decrement(ref this._pending);
+                    _ = Interlocked.Decrement(ref this._pending);
                     try
                     {
                         await ProcessAsync(e, ct);
@@ -303,7 +303,7 @@ namespace Beryllium.Monitoring
                 }
 
                 this._event = this._event with { RecordsDone = done };
-                this._spool.Update(this._event);
+                _ = this._spool.Update(this._event);
             }
         }
     }

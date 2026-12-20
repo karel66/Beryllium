@@ -191,7 +191,7 @@ namespace Beryllium.Handlers
                 return Backoff.Jitter(delay, maxDelay, r);
             }
             TimeSpan asked = TimeSpan.FromTicks(Math.Clamp(ra.Ticks, delay.Ticks, maxDelay.Ticks));
-            TimeSpan later = TimeSpan.FromTicks((long)(asked.Ticks * (1 + 0.25 * r)));
+            TimeSpan later = TimeSpan.FromTicks((long)(asked.Ticks * (1 + (0.25 * r))));
             return later < maxDelay ? later : asked;
         }
 
@@ -200,7 +200,7 @@ namespace Beryllium.Handlers
             this._generation++;
             TaskCompletionSource old = this._changed;
             this._changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            old.TrySetResult();
+            _ = old.TrySetResult();
         }
     }
 }

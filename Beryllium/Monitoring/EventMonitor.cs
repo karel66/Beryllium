@@ -103,7 +103,7 @@ namespace Beryllium.Monitoring
         {
             this._logger.LogInformation("eDirectory monitor starting: {Host}:{Port}, {Count} filter(s)",
                 this._options.Host, this._options.Port, this._options.Filters.Count);
-            return this.RunAsync(stoppingToken);
+            return RunAsync(stoppingToken);
         }
 
         public async Task RunAsync(CancellationToken stoppingToken)
@@ -207,7 +207,7 @@ namespace Beryllium.Monitoring
             }
             finally
             {
-                this._ready.TrySetCanceled(CancellationToken.None);
+                _ = this._ready.TrySetCanceled(CancellationToken.None);
                 await StopWorkersAsync(workers, workerStop);
                 foreach ((MonitoredSearch filter, IFilterHandler handler, _) in handlers)
                 {
@@ -321,7 +321,7 @@ namespace Beryllium.Monitoring
                 }
 
                 this._gapStart = null;
-                this._ready.TrySetResult();
+                _ = this._ready.TrySetResult();
                 this._metrics?.SessionStarted(checkers);
 
                 try
@@ -550,7 +550,7 @@ namespace Beryllium.Monitoring
             }
 
             ClassifiedEvent? change = EventClassifier.Classify(e, this._passwordAttributes);
-            if (change is null || change.Attribute is not null && this._ignored.Contains(change.Attribute.Attribute))
+            if (change is null || (change.Attribute is not null && this._ignored.Contains(change.Attribute.Attribute)))
             {
                 return;
             }

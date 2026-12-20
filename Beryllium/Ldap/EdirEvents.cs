@@ -1,92 +1,7 @@
 using System.Text;
 
-
 namespace Beryllium.Ldap
 {
-    /// <summary>
-    /// eDirectory event types used by this service (values from the Novell LDAP event constants).
-    /// Any other numeric value from the full eDirectory list may also be configured.
-    /// </summary>
-    public enum EdirEventType
-    {
-        CreateEntry = 1,
-        DeleteEntry = 2,
-        RenameEntry = 3,
-        MoveSourceEntry = 4,
-        AddValue = 5,
-        DeleteValue = 6,
-        CloseStream = 7,
-        DeleteAttribute = 8,
-        MoveDestEntry = 14,
-        Login = 100,
-        ChangePassword = 101,
-        Logout = 102,
-        RemoveEntry = 108,
-        AddEntry = 168,
-        ModifyEntry = 169,
-        ModifyRdn = 178,
-    }
-
-    public enum EdirEventResultType
-    {
-        All = 0,
-        Success = 1,
-        Failure = 2,
-    }
-
-    /// <summary>Context tag of the data element in an event notification.</summary>
-    public enum EdirEventDataType
-    {
-        None = 0,
-        EntryEventData = 1,
-        ValueEventData = 2,
-        GeneralEventData = 3,
-        SkulkData = 4,
-        BinderyEventData = 5,
-        SecurityEquivalence = 6,
-        ModuleState = 7,
-        NetworkAddress = 8,
-        ConnectionState = 9,
-        ChangeServerAddress = 10,
-        ChangeConfigParam = 11,
-        NoData = 12,
-        StatusLog = 13,
-        DebugEventData = 14,
-    }
-
-    /// <summary>
-    /// DS timestamp: seconds since 1970 (UTC), replica number and per-second event counter.
-    /// On DeleteValue events this is the timestamp of the value being removed, not of the removal.
-    /// </summary>
-    public sealed record EdirTimestamp(long Seconds, int ReplicaNumber, int EventCounter)
-    {
-        public DateTimeOffset Time => DateTimeOffset.FromUnixTimeSeconds(this.Seconds);
-
-        /// <summary>Unique per replica; used as the event ID.</summary>
-        public override string ToString() => $"{this.Seconds}.{this.ReplicaNumber}.{this.EventCounter}";
-    }
-
-    /// <summary>One decoded eDirectory event. Entry and value fields are null for other data types.</summary>
-    public sealed record EdirEvent(
-        int EventType,
-        int ResultType,
-        EdirEventDataType DataType,
-        string? Perpetrator = null,
-        string? Entry = null,
-        string? ClassId = null,
-        EdirTimestamp? Timestamp = null,
-        long? Verb = null,
-        long? Flags = null,
-        string? NewDn = null,
-        string? Attribute = null,
-        string? Syntax = null,
-        byte[]? Value = null)
-    {
-        public string TypeName => Enum.IsDefined(typeof(EdirEventType), this.EventType)
-            ? ((EdirEventType)this.EventType).ToString()
-            : $"Event{this.EventType}";
-    }
-
     /// <summary>
     /// eDirectory LDAP Event Services ("Monitor Events") wire format.
     /// Request  (2.16.840.1.113719.1.27.100.79): SEQUENCE { INTEGER count, SET OF SEQUENCE { INTEGER eventType, ENUMERATED resultType } }
@@ -275,12 +190,9 @@ namespace Beryllium.Ldap
 
         private static EdirTimestamp MakeTimestamp(long seconds, int replica, int counter)
         {
-            if (seconds is < -62_135_596_800L or > 253_402_300_799L)
-            {
-                throw new FormatException($"Timestamp seconds ({seconds}) is out of range.");
-            }
-
-            return new EdirTimestamp(seconds, replica, counter);
+            return seconds is < -62_135_596_800L or > 253_402_300_799L
+                ? throw new FormatException($"Timestamp seconds ({seconds}) is out of range.")
+                : new EdirTimestamp(seconds, replica, counter);
         }
 
         private static string? NullIfEmpty(string? s) => string.IsNullOrEmpty(s) ? null : s;

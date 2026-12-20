@@ -37,12 +37,7 @@ namespace Beryllium.Ldap
         public ReadOnlySpan<byte> ReadElement(byte expectedTag)
         {
             ReadOnlySpan<byte> content = ReadElement(out byte tag);
-            if (tag != expectedTag)
-            {
-                throw new FormatException($"Expected BER tag 0x{expectedTag:X2} but found 0x{tag:X2}.");
-            }
-
-            return content;
+            return tag != expectedTag ? throw new FormatException($"Expected BER tag 0x{expectedTag:X2} but found 0x{tag:X2}.") : content;
         }
 
         public long ReadInteger() => DecodeInteger(ReadElement(Integer));
@@ -50,12 +45,9 @@ namespace Beryllium.Ldap
         public long ReadIntegerOrEnumerated()
         {
             ReadOnlySpan<byte> content = ReadElement(out byte tag);
-            if (tag is not (Integer or Enumerated))
-            {
-                throw new FormatException($"Expected INTEGER or ENUMERATED but found tag 0x{tag:X2}.");
-            }
-
-            return DecodeInteger(content);
+            return tag is not (Integer or Enumerated)
+                ? throw new FormatException($"Expected INTEGER or ENUMERATED but found tag 0x{tag:X2}.")
+                : DecodeInteger(content);
         }
 
         public byte[] ReadOctetString() => ReadElement(OctetString).ToArray();
@@ -113,12 +105,7 @@ namespace Beryllium.Ldap
 
                 length = (length << 8) | this._data[this._pos++];
             }
-            if (length < 0)
-            {
-                throw new FormatException("Unsupported BER length encoding.");
-            }
-
-            return length;
+            return length < 0 ? throw new FormatException("Unsupported BER length encoding.") : length;
         }
     }
 

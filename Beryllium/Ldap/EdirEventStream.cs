@@ -33,7 +33,7 @@ namespace Beryllium.Ldap
                 EdirEvents.EncodeMonitorRequest(eventTypes, EdirEventResultType.Success));
 
             LdapResponseQueue queue = await LdapConnectionFactory.Limited(
-                () => this._connection.ExtendedOperationAsync(request, (LdapConstraints?)null, (LdapResponseQueue?)null, ct),
+                () => this._connection.ExtendedOperationAsync(request, null, null, ct),
                 this._connection, TimeSpan.FromSeconds(Math.Max(1, o.ConnectTimeoutSeconds)), "Monitor Events request", ct);
 
             this._logger.LogInformation("Monitoring eDirectory events on {Host}:{Port}: {Types}",
@@ -69,7 +69,7 @@ namespace Beryllium.Ldap
                                         decoded.TypeName, decoded.DataType, value.Length, Convert.ToHexString(value, 0, Math.Min(value.Length, 1024)));
                                 }
 
-                                writer.TryWrite(decoded);
+                                _ = writer.TryWrite(decoded);
                             }
                             catch (FormatException ex)
                             {
@@ -100,11 +100,11 @@ namespace Beryllium.Ldap
                             break;
                     }
                 }
-                writer.TryComplete();
+                _ = writer.TryComplete();
             }
             catch (Exception ex)
             {
-                writer.TryComplete(this._cts.IsCancellationRequested ? null : ex);
+                _ = writer.TryComplete(this._cts.IsCancellationRequested ? null : ex);
             }
         }
 
@@ -119,7 +119,7 @@ namespace Beryllium.Ldap
                     // Novell waits for the answer synchronously and ignores the token meanwhile, so only Limited can end
                     // the wait (and drops the connection, which ends the stream).
                     LdapConnection connection = this._connection!;
-                    await LdapConnectionFactory.Limited(() => connection.ReadAsync("", ["vendorVersion"], ct), connection,
+                    _ = await LdapConnectionFactory.Limited(() => connection.ReadAsync("", ["vendorVersion"], ct), connection,
                         TimeSpan.FromSeconds(Math.Max(10, this._options.ConnectTimeoutSeconds)), "keep-alive read", ct);
                 }
             }
@@ -129,7 +129,7 @@ namespace Beryllium.Ldap
             catch (Exception ex)
             {
                 this._logger.LogWarning(ex, "Event stream keep-alive failed");
-                writer.TryComplete(new IOException("eDirectory event connection keep-alive failed.", ex));
+                _ = writer.TryComplete(new IOException("eDirectory event connection keep-alive failed.", ex));
                 try { this._connection?.Disconnect(); } catch { /* already broken */ }
             }
         }
@@ -143,7 +143,7 @@ namespace Beryllium.Ldap
                 await this._keepAlive;
             }
 
-            this._pumpThread?.Join(TimeSpan.FromSeconds(5));
+            _ = (this._pumpThread?.Join(TimeSpan.FromSeconds(5)));
             this._connection?.Dispose();
             this._cts.Dispose();
         }

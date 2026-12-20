@@ -283,7 +283,7 @@ namespace Beryllium.Monitoring
                 left.AddRange(this._overflow);
                 this._overflow.Clear();
             }
-            left.RemoveAll(static i => i.Hold is not null);
+            _ = left.RemoveAll(static i => i.Hold is not null);
             return left;
         }
 
@@ -295,7 +295,7 @@ namespace Beryllium.Monitoring
             }
             finally
             {
-                this._done.TrySetResult();
+                _ = this._done.TrySetResult();
             }
         }
 
@@ -355,7 +355,7 @@ namespace Beryllium.Monitoring
             {
                 // The rename this place is held for is checked on another checker. If that one stops first, the rename is
                 // among its leftovers, so this checker stops too: the entry's later events are saved after it.
-                Task.WhenAny(hold, item.Holder!.Finished).WaitAsync(ct).GetAwaiter().GetResult();
+                _ = Task.WhenAny(hold, item.Holder!.Finished).WaitAsync(ct).GetAwaiter().GetResult();
                 if (!hold.IsCompleted)
                 {
                     this._logger.LogDebug("Filter check {Checker}: stopping, the check of a rename on {Other} did not finish", this.Name, item.Holder.Name);
@@ -369,7 +369,7 @@ namespace Beryllium.Monitoring
             else
             {
                 CheckAsync(item, ct).GetAwaiter().GetResult();
-                item.Done?.TrySetResult();
+                _ = (item.Done?.TrySetResult());
             }
             this._current = null;
         }
@@ -473,7 +473,7 @@ namespace Beryllium.Monitoring
                 {
                     foreach (KeyValuePair<string, DateTimeOffset> old in this._deleted.Where(d => d.Value <= now).ToList())
                     {
-                        this._deleted.Remove(old.Key);
+                        _ = this._deleted.Remove(old.Key);
                     }
                 }
 
@@ -483,7 +483,7 @@ namespace Beryllium.Monitoring
                      && (change.ChangeType is DirectoryChangeType.Add or DirectoryChangeType.ModDn
                          || change.Attribute is { Kind: AttributeChangeKind.Added }))
             {
-                this._deleted.Remove(change.Dn);
+                _ = this._deleted.Remove(change.Dn);
             }
         }
 
@@ -501,7 +501,7 @@ namespace Beryllium.Monitoring
                 return true;
             }
 
-            this._deleted.Remove(change.Dn);
+            _ = this._deleted.Remove(change.Dn);
             return false;
         }
 
@@ -637,7 +637,7 @@ namespace Beryllium.Monitoring
                 bool found = false;
                 while (await results.HasMoreAsync(ct))
                 {
-                    try { await results.NextAsync(ct); found = true; }
+                    try { _ = await results.NextAsync(ct); found = true; }
                     catch (LdapReferralException) { /* continuation reference, not an entry */ }
                 }
                 return found ? FilterCheck.Match : FilterCheck.NoMatch;

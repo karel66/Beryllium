@@ -20,7 +20,7 @@ namespace Beryllium.Ldap
             {
                 if (sb.Length > 0)
                 {
-                    sb.Append(',');
+                    _ = sb.Append(',');
                 }
 
                 NormalizeRdn(rdn, sb);
@@ -62,11 +62,11 @@ namespace Beryllium.Ldap
         {
             if (FirstUnescaped(rdn, '+') < 0)
             {
-                sb.Append(NormalizeAva(rdn));
+                _ = sb.Append(NormalizeAva(rdn));
                 return;
             }
             IOrderedEnumerable<string> avas = SplitUnescaped(rdn, '+').Select(NormalizeAva).OrderBy(a => a, StringComparer.Ordinal);
-            sb.AppendJoin('+', avas);
+            _ = sb.AppendJoin('+', avas);
         }
 
         private static string NormalizeAva(string ava)
@@ -80,12 +80,7 @@ namespace Beryllium.Ldap
 
             string type = TrimUnescapedSpaces(trimmed[..eq]).ToString().ToLowerInvariant();
             ReadOnlySpan<char> rawValue = TrimUnescapedSpaces(trimmed[(eq + 1)..]);
-            if (rawValue.StartsWith('#'))
-            {
-                return $"{type}={rawValue.ToString().ToLowerInvariant()}";
-            }
-
-            return $"{type}={CanonicalizeValue(rawValue)}";
+            return rawValue.StartsWith('#') ? $"{type}={rawValue.ToString().ToLowerInvariant()}" : $"{type}={CanonicalizeValue(rawValue)}";
         }
 
         private static string CanonicalizeValue(ReadOnlySpan<char> raw)
@@ -119,7 +114,7 @@ namespace Beryllium.Ldap
                     {
                         foreach (byte b in span)
                         {
-                            sb.Append('\\').Append(b.ToString("x2"));
+                            _ = sb.Append('\\').Append(b.ToString("x2"));
                         }
                     }
                 }
@@ -131,7 +126,7 @@ namespace Beryllium.Ldap
             }
             if (sb.Length > 0 && sb[^1] == ' ' && !IsEscaped(sb, sb.Length - 1))
             {
-                sb.Insert(sb.Length - 1, '\\');
+                _ = sb.Insert(sb.Length - 1, '\\');
             }
 
             return sb.ToString();
@@ -141,15 +136,11 @@ namespace Beryllium.Ldap
         {
             if (c is ',' or '+' or '\\' or '=' or ';' or '<' or '>' or '"' || (sb.Length == 0 && c is ' ' or '#'))
             {
-                sb.Append('\\').Append(c);
-            }
-            else if (c < 0x20 || c == 0x7F)
-            {
-                sb.Append('\\').Append(((int)c).ToString("x2"));
+                _ = sb.Append('\\').Append(c);
             }
             else
             {
-                sb.Append(c);
+                _ = c is < (char)0x20 or (char)0x7F ? sb.Append('\\').Append(((int)c).ToString("x2")) : sb.Append(c);
             }
         }
 

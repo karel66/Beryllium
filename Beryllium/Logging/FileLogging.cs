@@ -51,17 +51,17 @@ namespace Beryllium.Logging
                 // Overrides only quiet framework sources; they never go below the configured minimum level.
                 .MinimumLevel.Override("Microsoft", AtLeast(options.MinimumLevel, LogEventLevel.Warning))
                 .MinimumLevel.Override("Microsoft.Hosting.Lifetime", AtLeast(options.MinimumLevel, LogEventLevel.Information));
-            RollingFile(config.WriteTo, mainLog, options);
+            _ = RollingFile(config.WriteTo, mainLog, options);
 
             foreach ((FilterTraceFile trace, string path) in traceFiles)
             {
                 string filter = trace.Filter;
-                config.WriteTo.Logger(sub => RollingFile(sub.Filter.ByIncludingOnly(e => IsAbout(e, filter)).WriteTo, path, options));
+                _ = config.WriteTo.Logger(sub => RollingFile(sub.Filter.ByIncludingOnly(e => IsAbout(e, filter)).WriteTo, path, options));
             }
 
             if (writeToConsole)
             {
-                config.WriteTo.Console(outputTemplate: OutputTemplate);
+                _ = config.WriteTo.Console(outputTemplate: OutputTemplate);
             }
 
             return config.CreateLogger();
@@ -130,7 +130,7 @@ namespace Beryllium.Logging
         {
             try
             {
-                Directory.CreateDirectory(directory);
+                _ = Directory.CreateDirectory(directory);
                 string probe = Path.Combine(directory, $".write-test-{Guid.NewGuid():N}");
                 File.WriteAllText(probe, "");
                 File.Delete(probe);

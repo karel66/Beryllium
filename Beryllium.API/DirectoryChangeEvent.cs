@@ -1,33 +1,5 @@
 namespace Beryllium.API
 {
-    public enum DirectoryChangeType
-    {
-        Add,
-        Delete,
-        Modify,
-        ModDn,
-        PasswordChange,
-
-        /// <summary>Any other configured eDirectory event type (see <see cref="DirectoryChangeEvent.EventType"/>).</summary>
-        Other,
-    }
-
-    public enum AttributeChangeKind
-    {
-        /// <summary>A value was added.</summary>
-        Added,
-
-        /// <summary>A value was removed; with no value, the whole attribute was removed.</summary>
-        Removed,
-    }
-
-    /// <summary>One attribute value added or removed, as carried by the eDirectory event.</summary>
-    public sealed record AttributeChange(
-        string Attribute,
-        AttributeChangeKind Kind,
-        IReadOnlyList<string> AddedValues,
-        IReadOnlyList<string> RemovedValues);
-
     /// <summary>
     /// One eDirectory event, reported as it arrived. A single LDAP operation usually produces several of
     /// these (for example a replace gives one Removed change per old value, one for the attribute and one

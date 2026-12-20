@@ -21,7 +21,7 @@ namespace Beryllium.Handlers
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(dn);
             string[] named = attributes is null ? [] : [.. attributes.Where(static a => !string.IsNullOrWhiteSpace(a)).Select(static a => a.Trim())];
-            string[] wanted = [.. named.Where(a => !this.IsPassword(a))];
+            string[] wanted = [.. named.Where(a => !IsPassword(a))];
             // Only password attributes named: read none ("1.1"), so the answer still says whether the entry exists.
             string[] request = named.Length == 0 ? ["*"] : wanted.Length == 0 ? ["1.1"] : wanted;
 
@@ -46,7 +46,7 @@ namespace Beryllium.Handlers
             List<KeyValuePair<string, IReadOnlyList<byte[]>>> read = [];
             foreach (LdapAttribute attribute in entry.GetAttributeSet().Values)
             {
-                if (!this.IsPassword(attribute.Name) && attribute.Size() > 0)
+                if (!IsPassword(attribute.Name) && attribute.Size() > 0)
                 {
                     read.Add(new(attribute.Name, attribute.ByteValueArray));
                 }

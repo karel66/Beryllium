@@ -61,7 +61,7 @@ namespace Beryllium.Monitoring
         /// <summary>Cheap checks done on the reader side: base DN and scope, change type and attribute.</summary>
         public bool Accepts(ClassifiedEvent change) =>
             (DN.IsInScope(change.Dn, this._filter.BaseDn, this._filter.Scope)
-             || change.PreviousDn is not null && DN.IsInScope(change.PreviousDn, this._filter.BaseDn, this._filter.Scope))
+             || (change.PreviousDn is not null && DN.IsInScope(change.PreviousDn, this._filter.BaseDn, this._filter.Scope)))
             && this._filter.ChangeTypes.HasFlag(ToFlag(change.ChangeType))
             && (change.Attribute is null || this._monitored is null || this._monitored.Contains(change.Attribute.Attribute));
 
@@ -141,7 +141,7 @@ namespace Beryllium.Monitoring
                 this.Spool.Add(result[i] with { Checked = false }, s =>
                 {
                     result[at] = s;
-                    Interlocked.Increment(ref saved);
+                    _ = Interlocked.Increment(ref saved);
                 }, ex => Interlocked.CompareExchange(ref error, ex, null));
             }
 

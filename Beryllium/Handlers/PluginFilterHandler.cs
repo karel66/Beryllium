@@ -74,7 +74,7 @@ namespace Beryllium.Handlers
         internal RetryGate Gate => this._gate;
 
         public Task HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken) =>
-            this.HandleAsync(change, null, cancellationToken);
+            HandleAsync(change, null, cancellationToken);
 
         public async Task HandleAsync(DirectoryChangeEvent change, IWriteBackCheckpoint? checkpoint, CancellationToken cancellationToken)
         {
@@ -86,7 +86,7 @@ namespace Beryllium.Handlers
                 this._logger.LogInformation("[{Filter}] Writing back the {Count} record(s) saved for {ChangeType} {Dn} ({DeliveryId}) before the restart, " +
                     "from record {Next}; the handler is not called again", this._filter.Name, saved.Count, change.ChangeType, change.Dn,
                     change.DeliveryId, checkpoint.Done + 1);
-                await this.ApplyAsync(change, saved, checkpoint.Done, checkpoint, cancellationToken);
+                await ApplyAsync(change, saved, checkpoint.Done, checkpoint, cancellationToken);
                 return;
             }
 
@@ -134,7 +134,7 @@ namespace Beryllium.Handlers
                     // The handler works, it just cannot take this event: like a success, it closes the gate.
                     this._metrics?.HandlerEnded(this._filter.Name, "failed", Stopwatch.GetElapsedTime(startedAt));
                     this._metrics?.Dropped(this._filter.Name);
-                    this.CloseGate();
+                    CloseGate();
                     this._logger.LogError(ex, "[{Filter}] The handler failed for {ChangeType} {Dn} ({EventId}). The event is dropped.",
                         this._filter.Name, change.ChangeType, change.Dn, change.EventId);
                     return;
@@ -148,7 +148,7 @@ namespace Beryllium.Handlers
 
                 this._metrics?.HandlerEnded(this._filter.Name, "success", Stopwatch.GetElapsedTime(startedAt));
                 this._metrics?.Delivered(this._filter.Name, change.DetectedAt);
-                this.CloseGate();
+                CloseGate();
                 if (attempt > 1)
                 {
                     this._logger.LogInformation("[{Filter}] Handled {ChangeType} {Dn} on attempt {Attempt}",
@@ -157,7 +157,7 @@ namespace Beryllium.Handlers
 
                 // Outside the call: nothing that happens while writing back (waiting for eDirectory, a stop) can be taken
                 // for a failed call and hand the event over again.
-                await this.WriteBackAsync(change, response, checkpoint, cancellationToken);
+                await WriteBackAsync(change, response, checkpoint, cancellationToken);
                 return;
             }
         }
@@ -186,7 +186,7 @@ namespace Beryllium.Handlers
 
             if (checkpoint is not null && this._writeBack is not null)
             {
-                if (this.SetsPassword(response.Records))
+                if (SetsPassword(response.Records))
                 {
                     this._logger.LogDebug("[{Filter}] The records for {ChangeType} {Dn} set a password attribute, so they are not saved; " +
                         "after a restart during their write-back the handler gets the event again", this._filter.Name, change.ChangeType, change.Dn);
@@ -197,7 +197,7 @@ namespace Beryllium.Handlers
                 }
             }
 
-            await this.ApplyAsync(change, response.Records, 0, checkpoint, cancellationToken);
+            await ApplyAsync(change, response.Records, 0, checkpoint, cancellationToken);
         }
 
         /// <summary>Whether a record writes a password attribute (<see cref="BerylliumOptions.PasswordAttributes"/>), with or without options (userPassword;binary).</summary>
@@ -225,7 +225,7 @@ namespace Beryllium.Handlers
         {
             if (this._writeBack is null)
             {
-                this.Refuse(change, "no-password", $"no {BerylliumOptions.SectionName}:WriterAccount with a Password is set to write with; " +
+                Refuse(change, "no-password", $"no {BerylliumOptions.SectionName}:WriterAccount with a Password is set to write with; " +
                     "set its User and a Password from Beryllium.exe --protect");
                 return;
             }
@@ -256,18 +256,18 @@ namespace Beryllium.Handlers
             StringBuilder details = new();
             foreach (AttributeChange attr in changes)
             {
-                details.Append(' ').Append(attr.Attribute).Append(' ').Append(attr.Kind);
+                _ = details.Append(' ').Append(attr.Attribute).Append(' ').Append(attr.Kind);
                 if (attr.AddedValues.Count > 0)
                 {
-                    details.Append(" +").Append(Join(attr.AddedValues));
+                    _ = details.Append(" +").Append(Join(attr.AddedValues));
                 }
                 if (attr.RemovedValues.Count > 0)
                 {
-                    details.Append(" -").Append(Join(attr.RemovedValues));
+                    _ = details.Append(" -").Append(Join(attr.RemovedValues));
                 }
                 if (attr.Kind == AttributeChangeKind.Removed && attr.RemovedValues.Count == 0)
                 {
-                    details.Append(" (all values)");
+                    _ = details.Append(" (all values)");
                 }
             }
             return details.ToString();

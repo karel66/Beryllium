@@ -27,12 +27,10 @@ namespace Beryllium.Handlers
         public static string? Problem(Type type, IServiceProviderIsService services, bool canRead = true)
         {
             ConstructorInfo? constructor = Choose(type, services, out string? problem);
-            if (constructor is not null && !canRead && constructor.GetParameters().Any(static p => p.ParameterType == typeof(IDirectoryReader)))
-            {
-                return $"{type.FullName} takes IDirectoryReader, which reads as {Options.BerylliumOptions.SectionName}:WriterAccount; " +
-                    "set the WriterAccount's User and Password.";
-            }
-            return problem;
+            return constructor is not null && !canRead && constructor.GetParameters().Any(static p => p.ParameterType == typeof(IDirectoryReader))
+                ? $"{type.FullName} takes IDirectoryReader, which reads as {Options.BerylliumOptions.SectionName}:WriterAccount; " +
+                    "set the WriterAccount's User and Password."
+                : problem;
         }
 
         /// <summary>A new <paramref name="type"/>, its constructor given <paramref name="section"/> and services.</summary>

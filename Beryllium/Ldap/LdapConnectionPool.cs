@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 
@@ -9,39 +8,6 @@ using Novell.Directory.Ldap;
 
 namespace Beryllium.Ldap
 {
-    /// <summary>The LDAP operations write-back needs, on one bound connection (an interface so tests can fake it).</summary>
-    public interface IPooledLdapConnection : IDisposable
-    {
-        bool Connected { get; }
-
-        Task AddAsync(LdapEntry entry, CancellationToken cancellationToken);
-
-        Task DeleteAsync(string dn, CancellationToken cancellationToken);
-
-        Task ModifyAsync(string dn, LdapModification[] modifications, CancellationToken cancellationToken);
-
-        /// <summary>Renames <paramref name="dn"/>, and moves it under <paramref name="newParent"/> when that is not null.</summary>
-        Task RenameAsync(string dn, string newRdn, string? newParent, bool deleteOldRdn, CancellationToken cancellationToken);
-
-        /// <summary>Whether the entry exists (a base read of no attributes).</summary>
-        Task<bool> ExistsAsync(string dn, CancellationToken cancellationToken);
-
-        /// <summary>
-        /// Whether the attribute of the entry has the value, by an LDAP compare, so the server's matching rule decides (a
-        /// name in another case is the same value for most attributes). False when the entry has no such attribute.
-        /// </summary>
-        Task<bool> HasValueAsync(string dn, string attribute, byte[] value, CancellationToken cancellationToken);
-
-        /// <summary>How many values the attribute of the entry has; 0 when it has none.</summary>
-        Task<int> CountValuesAsync(string dn, string attribute, CancellationToken cancellationToken);
-
-        /// <summary>A base read of the entry's <paramref name="attributes"/> (for handlers); null when there is no such entry.</summary>
-        Task<LdapEntry?> ReadAsync(string dn, string[] attributes, CancellationToken cancellationToken);
-
-        /// <summary>Reads the root DSE, to see that an idle connection still works.</summary>
-        Task PingAsync(CancellationToken cancellationToken);
-    }
-
     /// <summary>
     /// Bound LDAP connections for the one account Beryllium writes as (<see cref="BerylliumOptions.WriterAccount"/>, with
     /// a password), so write-back does not open, secure and bind a connection for every change. One pool serves the
@@ -146,32 +112,32 @@ namespace Beryllium.Ldap
             Account account = this._account
                 ?? throw new InvalidOperationException($"No {BerylliumOptions.SectionName}:WriterAccount with a Password is set.");
 
-            this.ThrowIfBindPaused(account);
+            ThrowIfBindPaused(account);
             await account.Slots.WaitAsync(cancellationToken);
             try
             {
                 for (int attempt = 1; ; attempt++)
                 {
                     ObjectDisposedException.ThrowIf(this._disposed, this);
-                    this.ThrowIfBindPaused(account);
-                    IPooledLdapConnection connection = await this.TakeAsync(account, cancellationToken);
+                    ThrowIfBindPaused(account);
+                    IPooledLdapConnection connection = await TakeAsync(account, cancellationToken);
                     try
                     {
                         TimedConnection timed = this._timed.GetValue(connection, c => new TimedConnection(c, this._operationTimeout, this._time));
                         await work(timed, cancellationToken);
-                        this.Return(account, connection);
+                        Return(account, connection);
                         return;
                     }
                     catch (LdapException ex) when (!IsConnectionError(ex) && !cancellationToken.IsCancellationRequested)
                     {
-                        this.Return(account, connection);
+                        Return(account, connection);
                         throw;
                     }
                     catch (Exception ex)
                     {
                         // Broken, or stopped while a request was out: its state is unknown, so it is not used again. A
                         // request may still be under way on it, so the caller does not wait for it to close.
-                        this.Close(account, connection, wait: false);
+                        Close(account, connection, wait: false);
                         if (attempt > 1 || !IsConnectionError(ex) || cancellationToken.IsCancellationRequested)
                         {
                             throw;
@@ -184,7 +150,7 @@ namespace Beryllium.Ldap
             }
             finally
             {
-                account.Slots.Release();
+                _ = account.Slots.Release();
             }
         }
 
@@ -233,7 +199,7 @@ namespace Beryllium.Ldap
                 TimeSpan unused = this._time.GetElapsedTime(candidate.ReturnedAt);
                 if (unused >= this._idleTimeout || !candidate.Connection.Connected)
                 {
-                    this.Close(account, candidate.Connection);
+                    Close(account, candidate.Connection);
                     continue;
                 }
                 if (unused < this._validateAfter)
@@ -247,14 +213,14 @@ namespace Beryllium.Ldap
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
-                    this.Close(account, candidate.Connection, wait: false);
+                    Close(account, candidate.Connection, wait: false);
                     this._metrics?.PoolReconnected(account.Dn, "stale");
                     this._logger.LogInformation("Idle LDAP connection of {Account} no longer works ({Error}); opening a new one",
                         account.Dn, Describe(ex));
                 }
                 catch
                 {
-                    this.Close(account, candidate.Connection, wait: false);
+                    Close(account, candidate.Connection, wait: false);
                     throw;
                 }
             }
@@ -271,9 +237,9 @@ namespace Beryllium.Ldap
             {
                 if (oneAtATime)
                 {
-                    this.ThrowIfBindPaused(account);
+                    ThrowIfBindPaused(account);
                 }
-                connection = await this.OpenAsync(account, cancellationToken);
+                connection = await OpenAsync(account, cancellationToken);
                 // Together, so a connection closing meanwhile (Close resets BindWorked when Open reaches 0) cannot see
                 // this one bound but not yet counted.
                 lock (account.Gate)
@@ -300,7 +266,7 @@ namespace Beryllium.Ldap
             {
                 if (oneAtATime)
                 {
-                    account.FirstBind.Release();
+                    _ = account.FirstBind.Release();
                 }
             }
             this._logger.LogDebug("Opened an LDAP connection for {Account}", account.Dn);
@@ -364,7 +330,7 @@ namespace Beryllium.Ldap
             }
             if (!keep)
             {
-                this.Close(account, connection);
+                Close(account, connection);
             }
         }
 
@@ -387,11 +353,11 @@ namespace Beryllium.Ldap
             }
             if (wait)
             {
-                this.Dispose(account, connection);
+                Dispose(account, connection);
             }
             else
             {
-                _ = Task.Run(() => this.Dispose(account, connection), CancellationToken.None);
+                _ = Task.Run(() => Dispose(account, connection), CancellationToken.None);
             }
         }
 
@@ -424,7 +390,7 @@ namespace Beryllium.Ldap
                 }
                 foreach (IPooledLdapConnection connection in expired)
                 {
-                    this.Close(account, connection);
+                    Close(account, connection);
                 }
                 if (expired.Count > 0 && !this._disposed)
                 {
@@ -443,7 +409,7 @@ namespace Beryllium.Ldap
             }
             this._disposed = true;
             this._reaper.Dispose();
-            this.CloseIdle();
+            CloseIdle();
         }
 
         private sealed class Account(string dn, Credentials credentials, int size)
@@ -489,46 +455,46 @@ namespace Beryllium.Ldap
             public bool Connected => inner.Connected;
 
             public Task AddAsync(LdapEntry entry, CancellationToken cancellationToken) =>
-                this.LimitAsync(ct => inner.AddAsync(entry, ct), "add", cancellationToken);
+                LimitAsync(ct => inner.AddAsync(entry, ct), "add", cancellationToken);
 
             public Task DeleteAsync(string dn, CancellationToken cancellationToken) =>
-                this.LimitAsync(ct => inner.DeleteAsync(dn, ct), "delete", cancellationToken);
+                LimitAsync(ct => inner.DeleteAsync(dn, ct), "delete", cancellationToken);
 
             public Task ModifyAsync(string dn, LdapModification[] modifications, CancellationToken cancellationToken) =>
-                this.LimitAsync(ct => inner.ModifyAsync(dn, modifications, ct), "modify", cancellationToken);
+                LimitAsync(ct => inner.ModifyAsync(dn, modifications, ct), "modify", cancellationToken);
 
             public Task RenameAsync(string dn, string newRdn, string? newParent, bool deleteOldRdn, CancellationToken cancellationToken) =>
-                this.LimitAsync(ct => inner.RenameAsync(dn, newRdn, newParent, deleteOldRdn, ct), "rename", cancellationToken);
+                LimitAsync(ct => inner.RenameAsync(dn, newRdn, newParent, deleteOldRdn, ct), "rename", cancellationToken);
 
             public async Task<bool> ExistsAsync(string dn, CancellationToken cancellationToken)
             {
                 bool exists = false;
-                await this.LimitAsync(async ct => exists = await inner.ExistsAsync(dn, ct), "read", cancellationToken);
+                await LimitAsync(async ct => exists = await inner.ExistsAsync(dn, ct), "read", cancellationToken);
                 return exists;
             }
 
             public async Task<bool> HasValueAsync(string dn, string attribute, byte[] value, CancellationToken cancellationToken)
             {
                 bool has = false;
-                await this.LimitAsync(async ct => has = await inner.HasValueAsync(dn, attribute, value, ct), "compare", cancellationToken);
+                await LimitAsync(async ct => has = await inner.HasValueAsync(dn, attribute, value, ct), "compare", cancellationToken);
                 return has;
             }
 
             public async Task<int> CountValuesAsync(string dn, string attribute, CancellationToken cancellationToken)
             {
                 int count = 0;
-                await this.LimitAsync(async ct => count = await inner.CountValuesAsync(dn, attribute, ct), "read", cancellationToken);
+                await LimitAsync(async ct => count = await inner.CountValuesAsync(dn, attribute, ct), "read", cancellationToken);
                 return count;
             }
 
             public async Task<LdapEntry?> ReadAsync(string dn, string[] attributes, CancellationToken cancellationToken)
             {
                 LdapEntry? entry = null;
-                await this.LimitAsync(async ct => entry = await inner.ReadAsync(dn, attributes, ct), "read", cancellationToken);
+                await LimitAsync(async ct => entry = await inner.ReadAsync(dn, attributes, ct), "read", cancellationToken);
                 return entry;
             }
 
-            public Task PingAsync(CancellationToken cancellationToken) => this.LimitAsync(inner.PingAsync, "read", cancellationToken);
+            public Task PingAsync(CancellationToken cancellationToken) => LimitAsync(inner.PingAsync, "read", cancellationToken);
 
             /// <summary>Not the pool's connection to close: the pool does that.</summary>
             public void Dispose()
@@ -569,7 +535,7 @@ namespace Beryllium.Ldap
             {
                 try
                 {
-                    await connection.ReadAsync(dn, ["1.1"], this._search, cancellationToken);
+                    _ = await connection.ReadAsync(dn, ["1.1"], this._search, cancellationToken);
                     return true;
                 }
                 catch (LdapException ex) when (ex.ResultCode == LdapException.NoSuchObject)

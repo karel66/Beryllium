@@ -3,12 +3,6 @@ using Beryllium.Options;
 
 namespace Beryllium.Handlers
 {
-    /// <summary>Creates the handler for a filter.</summary>
-    public interface IFilterHandlerFactory
-    {
-        IFilterHandler Create(MonitoredSearch filter);
-    }
-
     /// <summary>
     /// Gives every filter a <see cref="PluginFilterHandler"/> around a new instance of the handler class of its
     /// <see cref="MonitoredSearch.Assembly"/>. The class is created with the service's services, so its constructor may

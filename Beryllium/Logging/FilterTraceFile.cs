@@ -1,7 +1,5 @@
 using Beryllium.Options;
 
-using Microsoft.Extensions.Configuration;
-
 namespace Beryllium.Logging
 {
     /// <summary>

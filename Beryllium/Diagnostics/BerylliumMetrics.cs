@@ -87,21 +87,21 @@ namespace Beryllium.Diagnostics
             this._ownsMeter = ownsMeter;
             this._time = time;
 
-            this._meter.CreateObservableGauge("beryllium.stream.connected", () => this._session is { Connected: true } ? 1 : 0, "{stream}",
+            _ = this._meter.CreateObservableGauge("beryllium.stream.connected", () => this._session is { Connected: true } ? 1 : 0, "{stream}",
                 "1 while an eDirectory event stream is open, 0 while reconnecting or stopped.");
-            this._meter.CreateObservableGauge("beryllium.stream.idle", ObserveIdle, "s",
+            _ = this._meter.CreateObservableGauge("beryllium.stream.idle", ObserveIdle, "s",
                 "Time since the last event was read (or since the stream opened), while a stream is open.");
             this._events = this._meter.CreateCounter<long>("beryllium.stream.events", "{event}", "eDirectory events read from the stream.");
             this._sessions = this._meter.CreateCounter<long>("beryllium.stream.sessions", "{session}", "Event streams opened (the first, then one per reconnect).");
             this._failures = this._meter.CreateCounter<long>("beryllium.stream.failures", "{session}", "Sessions that ended with an error; each is followed by a reconnect.");
 
-            this._meter.CreateObservableUpDownCounter("beryllium.check.queue.depth", ObserveCheckQueues, "{event}",
+            _ = this._meter.CreateObservableUpDownCounter("beryllium.check.queue.depth", ObserveCheckQueues, "{event}",
                 "Events waiting for the filter check, per checker.");
-            this._meter.CreateObservableUpDownCounter("beryllium.delivery.queue.depth", ObserveDeliveryQueues, "{event}",
+            _ = this._meter.CreateObservableUpDownCounter("beryllium.delivery.queue.depth", ObserveDeliveryQueues, "{event}",
                 "Events waiting in memory for delivery, per filter.");
-            this._meter.CreateObservableUpDownCounter("beryllium.spool.pending", () => ObserveSpool(poison: false), "{event}",
+            _ = this._meter.CreateObservableUpDownCounter("beryllium.spool.pending", () => ObserveSpool(poison: false), "{event}",
                 "Events kept in pending.db until delivered, per filter.");
-            this._meter.CreateObservableUpDownCounter("beryllium.spool.poison", () => ObserveSpool(poison: true), "{event}",
+            _ = this._meter.CreateObservableUpDownCounter("beryllium.spool.poison", () => ObserveSpool(poison: true), "{event}",
                 "Events set aside in the poison_events table of pending.db, per filter.");
 
             this._handlerDuration = this._meter.CreateHistogram("beryllium.handler.duration", "s",
@@ -113,7 +113,7 @@ namespace Beryllium.Diagnostics
                 "Time from reading an event to delivering it, per filter.", tags: null,
                 advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = LagBuckets });
 
-            this._meter.CreateObservableUpDownCounter("beryllium.ldap.pool.connections", ObservePool, "{connection}",
+            _ = this._meter.CreateObservableUpDownCounter("beryllium.ldap.pool.connections", ObservePool, "{connection}",
                 "Open write-back LDAP connections, per account and state (busy, idle).");
             this._poolReconnects = this._meter.CreateCounter<long>("beryllium.ldap.pool.reconnects", "{connection}",
                 "Pooled LDAP connections found broken and replaced, per account and reason.");
@@ -176,12 +176,9 @@ namespace Beryllium.Diagnostics
 
         private IEnumerable<Measurement<double>> ObserveIdle()
         {
-            if (this._session is not { Connected: true })
-            {
-                return [];
-            }
-
-            return [new Measurement<double>(Stopwatch.GetElapsedTime(Volatile.Read(ref this._lastActivity)).TotalSeconds)];
+            return this._session is not { Connected: true }
+                ? []
+                : [new Measurement<double>(Stopwatch.GetElapsedTime(Volatile.Read(ref this._lastActivity)).TotalSeconds)];
         }
 
         private IEnumerable<Measurement<int>> ObserveCheckQueues()
@@ -248,12 +245,9 @@ namespace Beryllium.Diagnostics
                 }
                 counts = spool.Counts;
             }
-            if (counts is null)
-            {
-                return [];
-            }
-
-            return [.. spool.Filters.Concat(counts.Keys).Distinct(StringComparer.Ordinal).Select(f => new Measurement<int>(poison ? counts.GetValueOrDefault(f).Poison : counts.GetValueOrDefault(f).Pending, Filter(f)))];
+            return counts is null
+                ? []
+                : [.. spool.Filters.Concat(counts.Keys).Distinct(StringComparer.Ordinal).Select(f => new Measurement<int>(poison ? counts.GetValueOrDefault(f).Poison : counts.GetValueOrDefault(f).Pending, Filter(f)))];
         }
 
         // ---- Delivery to the handlers ----

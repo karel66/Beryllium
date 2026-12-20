@@ -143,7 +143,7 @@ namespace Beryllium.Handlers
                             }
                             else
                             {
-                                attributes.Add(ToLdap(attribute.Name, attribute.Values));
+                                _ = attributes.Add(ToLdap(attribute.Name, attribute.Values));
                             }
                         }
                         await connection.AddAsync(new LdapEntry(add.Dn, attributes), ct);
@@ -227,15 +227,15 @@ namespace Beryllium.Handlers
                             exact.AddRange(m.Values.Where(v => !Contains(exact, v)));
                             break;
                         case ModificationKind.Delete when exact is not null:
-                            exact.RemoveAll(v => Contains(m.Values, v));
+                            _ = exact.RemoveAll(v => Contains(m.Values, v));
                             break;
                         case ModificationKind.Add:
                             present.AddRange(m.Values);
-                            absent.RemoveAll(v => Contains(m.Values, v));
+                            _ = absent.RemoveAll(v => Contains(m.Values, v));
                             break;
                         default:
                             absent.AddRange(m.Values);
-                            present.RemoveAll(v => Contains(m.Values, v));
+                            _ = present.RemoveAll(v => Contains(m.Values, v));
                             break;
                     }
                 }
