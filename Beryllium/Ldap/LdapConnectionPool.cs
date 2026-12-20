@@ -35,6 +35,9 @@ namespace Beryllium.Ldap
         /// <summary>How many values the attribute of the entry has; 0 when it has none.</summary>
         Task<int> CountValuesAsync(string dn, string attribute, CancellationToken cancellationToken);
 
+        /// <summary>A base read of the entry's <paramref name="attributes"/> (for handlers); null when there is no such entry.</summary>
+        Task<LdapEntry?> ReadAsync(string dn, string[] attributes, CancellationToken cancellationToken);
+
         /// <summary>Reads the root DSE, to see that an idle connection still works.</summary>
         Task PingAsync(CancellationToken cancellationToken);
     }
@@ -518,6 +521,13 @@ namespace Beryllium.Ldap
                 return count;
             }
 
+            public async Task<LdapEntry?> ReadAsync(string dn, string[] attributes, CancellationToken cancellationToken)
+            {
+                LdapEntry? entry = null;
+                await this.LimitAsync(async ct => entry = await inner.ReadAsync(dn, attributes, ct), "read", cancellationToken);
+                return entry;
+            }
+
             public Task PingAsync(CancellationToken cancellationToken) => this.LimitAsync(inner.PingAsync, "read", cancellationToken);
 
             /// <summary>Not the pool's connection to close: the pool does that.</summary>
@@ -584,6 +594,18 @@ namespace Beryllium.Ldap
             {
                 LdapEntry entry = await connection.ReadAsync(dn, [attribute], this._search, cancellationToken);
                 return entry.GetAttributeSet().TryGetValue(attribute, out LdapAttribute? values) ? values.Size() : 0;
+            }
+
+            public async Task<LdapEntry?> ReadAsync(string dn, string[] attributes, CancellationToken cancellationToken)
+            {
+                try
+                {
+                    return await connection.ReadAsync(dn, attributes, this._search, cancellationToken);
+                }
+                catch (LdapException ex) when (ex.ResultCode == LdapException.NoSuchObject)
+                {
+                    return null;
+                }
             }
 
             public Task PingAsync(CancellationToken cancellationToken) => connection.ReadAsync("", ["vendorVersion"], this._search, cancellationToken);

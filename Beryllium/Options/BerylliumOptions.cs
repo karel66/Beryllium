@@ -262,14 +262,15 @@ namespace Beryllium.Options
         /// filter and workers of the filter at <paramref name="index"/>. A filter that does not parse would fail the check
         /// of every event, so it stops the service instead.
         /// </summary>
-        public IEnumerable<string> Problems(int index, HandlerAssemblyLoader loader, string handlersPath, IServiceProviderIsService? services = null)
+        public IEnumerable<string> Problems(int index, HandlerAssemblyLoader loader, string handlersPath, IServiceProviderIsService? services = null,
+            bool canRead = true)
         {
             string at = $"{BerylliumOptions.SectionName}:Filters:{index}";
             if (loader.Problem(handlersPath, this.Assembly) is { } why)
             {
                 yield return $"{at}:Assembly (filter \"{this.Name}\"): {why}";
             }
-            else if (services is not null && HandlerConstructor.Problem(loader.Resolve(handlersPath, this.Assembly), services) is { } constructor)
+            else if (services is not null && HandlerConstructor.Problem(loader.Resolve(handlersPath, this.Assembly), services, canRead) is { } constructor)
             {
                 yield return $"{at}:Assembly (filter \"{this.Name}\"): {constructor}";
             }
@@ -345,7 +346,7 @@ namespace Beryllium.Options
             {
                 problems.Add($"{BerylliumOptions.SectionName}:Handlers: {handlers}");
             }
-            problems.AddRange(options.Filters.SelectMany((f, i) => f.Problems(i, this._loader, options.Handlers.Path, services)));
+            problems.AddRange(options.Filters.SelectMany((f, i) => f.Problems(i, this._loader, options.Handlers.Path, services, options.CanWriteBack)));
             if (options.Metrics.Problem() is { } metrics)
             {
                 problems.Add($"{BerylliumOptions.SectionName}:Metrics: {metrics}");

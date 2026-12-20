@@ -278,6 +278,8 @@ namespace Beryllium.Tests
 
             public Task<int> CountValuesAsync(string dn, string attribute, CancellationToken cancellationToken) => Task.FromResult(0);
 
+            public Task<LdapEntry?> ReadAsync(string dn, string[] attributes, CancellationToken cancellationToken) => Task.FromResult<LdapEntry?>(null);
+
             public Task PingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
             public void Dispose() => release.Wait();
@@ -353,6 +355,8 @@ namespace Beryllium.Tests
             public Task<bool> HasValueAsync(string dn, string attribute, byte[] value, CancellationToken cancellationToken) => Task.FromResult(true);
 
             public Task<int> CountValuesAsync(string dn, string attribute, CancellationToken cancellationToken) => Task.FromResult(0);
+
+            public Task<LdapEntry?> ReadAsync(string dn, string[] attributes, CancellationToken cancellationToken) => Task.FromResult<LdapEntry?>(null);
 
             public Task PingAsync(CancellationToken cancellationToken) => answer;
 

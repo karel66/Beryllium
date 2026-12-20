@@ -18,10 +18,20 @@ namespace Beryllium.Handlers
     /// </summary>
     internal static class HandlerConstructor
     {
-        /// <summary>Why no constructor of <paramref name="type"/> can be called with <paramref name="services"/>, or null.</summary>
-        public static string? Problem(Type type, IServiceProviderIsService services)
+        /// <summary>
+        /// Why no constructor of <paramref name="type"/> can be called with <paramref name="services"/>, or null. With
+        /// <paramref name="canRead"/> false (no WriterAccount password), a constructor that takes
+        /// <see cref="IDirectoryReader"/> is refused too, even with a default value: every read would fail, so the
+        /// service stops at startup rather than dropping or holding up changes later.
+        /// </summary>
+        public static string? Problem(Type type, IServiceProviderIsService services, bool canRead = true)
         {
-            _ = Choose(type, services, out string? problem);
+            ConstructorInfo? constructor = Choose(type, services, out string? problem);
+            if (constructor is not null && !canRead && constructor.GetParameters().Any(static p => p.ParameterType == typeof(IDirectoryReader)))
+            {
+                return $"{type.FullName} takes IDirectoryReader, which reads as {Options.BerylliumOptions.SectionName}:WriterAccount; " +
+                    "set the WriterAccount's User and Password.";
+            }
             return problem;
         }
 
@@ -53,7 +63,7 @@ namespace Beryllium.Handlers
                 problem = candidates.Length == 0
                     ? $"{type.FullName} has no public constructor."
                     : $"no constructor of {type.FullName} can be called: the service has no {string.Join(", ", missing)}. A handler's " +
-                        "constructor may take IConfigurationSection (the filter's settings), ILogger<T>, TimeProvider and IConfiguration.";
+                        "constructor may take IConfigurationSection (the filter's settings), ILogger<T>, TimeProvider, IConfiguration and IDirectoryReader.";
                 return null;
             }
             if (usable.Length > 1 && usable[1].GetParameters().Length == usable[0].GetParameters().Length)

@@ -234,7 +234,8 @@ namespace Beryllium.Monitoring
 
             try
             {
-                await this._handler.HandleAsync(directoryChange, ct);
+                SpoolCheckpoint? checkpoint = this._spool is { } spool && e.Sequence > 0 ? new SpoolCheckpoint(this, spool, e) : null;
+                await this._handler.HandleAsync(directoryChange, checkpoint, ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
@@ -245,5 +246,65 @@ namespace Beryllium.Monitoring
         }
 
         public void Dispose() => this._queue.Writer.TryComplete();
+
+        /// <summary>An event's write-back kept in its pending.db row (see <see cref="PendingEvent.Records"/>).</summary>
+        private sealed class SpoolCheckpoint : IWriteBackCheckpoint
+        {
+            private readonly FilterWorker _worker;
+            private readonly EventSpool _spool;
+            private PendingEvent _event;
+
+            public SpoolCheckpoint(FilterWorker worker, EventSpool spool, PendingEvent e)
+            {
+                this._worker = worker;
+                this._spool = spool;
+                this._event = e;
+                if (e.Records is not { Count: > 0 } saved)
+                {
+                    return;
+                }
+
+                try
+                {
+                    this.Records = [.. saved.Select(static r => r.ToRecord())];
+                    this.Done = Math.Clamp(e.RecordsDone, 0, saved.Count);
+                }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+                {
+                    worker._logger.LogError(ex, "[{Filter}] The records saved for {Type} on {Dn} cannot be read; the handler gets the event again",
+                        worker._filter.Name, e.TypeName, e.Change.Dn);
+                }
+            }
+
+            public IReadOnlyList<ChangeRecord>? Records { get; }
+
+            public int Done { get; }
+
+            public async Task SaveAsync(IReadOnlyList<ChangeRecord> records)
+            {
+                PendingEvent saved = this._event with { Records = [.. records.Select(SavedRecord.From)], RecordsDone = 0 };
+                try
+                {
+                    await this._spool.UpdateAsync(saved);
+                    this._event = saved;
+                }
+                catch (Exception ex)
+                {
+                    this._worker._logger.LogWarning(ex, "[{Filter}] Cannot save the records for {Type} on {Dn} before writing them back; " +
+                        "after a restart the handler gets the event again", this._worker._filter.Name, this._event.TypeName, this._event.Change.Dn);
+                }
+            }
+
+            public void Waiting(int done)
+            {
+                if (this._event.Records is null)
+                {
+                    return; // not saved: nothing to go on from
+                }
+
+                this._event = this._event with { RecordsDone = done };
+                this._spool.Update(this._event);
+            }
+        }
     }
 }

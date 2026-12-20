@@ -1,3 +1,4 @@
+using Beryllium.API;
 using Beryllium.Diagnostics;
 using Beryllium.Handlers;
 using Beryllium.Ldap;
@@ -84,6 +85,7 @@ namespace Beryllium
 
             services.AddSingleton<LdapConnectionFactory>();
             services.AddSingleton<LdapConnectionPool>(); // the WriterAccount's write-back connections, closed at exit
+            services.AddSingleton<IDirectoryReader, DirectoryReader>(); // handlers' reads, over the same pool
             services.AddSingleton(sp => sp.GetRequiredService<IOptions<BerylliumOptions>>().Value);
             services.AddSingleton<EventMonitor>();
             services.AddHostedService(static sp => sp.GetRequiredService<EventMonitor>()); // runs until the service stops

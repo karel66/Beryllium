@@ -15,9 +15,11 @@ namespace Beryllium.Handlers
     /// <item>The server is down or busy (connection lost twice, connect error, no answer in time, busy, unavailable): tried
     /// again from the first record not yet applied, waiting 1 second, then twice as long each time up to
     /// <see cref="HandlersOptions.MaxRetryDelaySeconds"/>, randomized by ±25 %, for as long as it takes. The event stays
-    /// pending meanwhile and is not handed to the handler again (unless the service stops first).</item>
+    /// pending meanwhile and is not handed to the handler again. Before each wait the caller hears how many records are
+    /// done, so a restart during the wait goes on from there (see <see cref="IWriteBackCheckpoint"/>).</item>
     /// <item>A record that was sent but whose answer was lost may already be applied, and so may any record of an event
-    /// handed over again after a stop (<see cref="DirectoryChangeEvent.Replayed"/>). Tried again, its result counts as
+    /// read back after a stop (<see cref="DirectoryChangeEvent.Replayed"/>), whether its write-back resumes or its handler
+    /// is called again. Tried again, its result counts as
     /// done when it says so: entry already exists for an add, no such object for a delete, for a modify a value already
     /// there or missing with every modification found to hold, and for a rename the old DN gone with the new one present.</item>
     /// <item>A refused bind (wrong or expired password, locked account) is not tried again: the records not yet applied
@@ -46,10 +48,12 @@ namespace Beryllium.Handlers
         /// Applies <paramref name="records"/> for <paramref name="filter"/>, as the writer account. Returns when every record is
         /// applied or failed for good; throws only when stopped.
         /// </summary>
+        /// <param name="start">The first record to apply: those before it were done before a restart.</param>
+        /// <param name="waiting">Called before each wait for the server, with the number of records done.</param>
         public async Task ApplyAsync(MonitoredSearch filter, DirectoryChangeEvent change, IReadOnlyList<ChangeRecord> records,
-            Func<TimeSpan, CancellationToken, Task> delay, CancellationToken cancellationToken)
+            Func<TimeSpan, CancellationToken, Task> delay, CancellationToken cancellationToken, int start = 0, Action<int>? waiting = null)
         {
-            int next = 0, started = -1, failed = 0;
+            int next = start, started = -1, failed = 0;
             TimeSpan backoff = Backoff.First;
             for (int attempt = 1; ; attempt++)
             {
@@ -83,9 +87,10 @@ namespace Beryllium.Handlers
                     }, cancellationToken);
 
                     logger.Log(failed == 0 ? LogLevel.Information : LogLevel.Warning,
-                        "[{Filter}] Wrote back {Applied} of {Count} record(s) for {ChangeType} {Dn} as {Account}{Failed}{Attempt}",
-                        filter.Name, records.Count - failed, records.Count, change.ChangeType, change.Dn, pool.AccountDn,
-                        failed == 0 ? "" : $"; {failed} failed", attempt > 1 ? $" on attempt {attempt}" : "");
+                        "[{Filter}] Wrote back {Applied} of {Count} record(s) for {ChangeType} {Dn} as {Account}{Failed}{Attempt}{Resumed}",
+                        filter.Name, records.Count - start - failed, records.Count - start, change.ChangeType, change.Dn, pool.AccountDn,
+                        failed == 0 ? "" : $"; {failed} failed", attempt > 1 ? $" on attempt {attempt}" : "",
+                        start > 0 ? $" (the {start} before them were done before a restart)" : "");
                     return;
                 }
                 catch (Exception ex) when (IsTransient(ex) && !cancellationToken.IsCancellationRequested)
@@ -97,6 +102,7 @@ namespace Beryllium.Handlers
                         "{Done} of {Count} record(s) done; trying again from there in {Wait}.",
                         filter.Name, change.ChangeType, change.Dn, pool.AccountDn, Describe(next + 1, records[next]), attempt, Describe(ex),
                         next, records.Count, wait);
+                    waiting?.Invoke(next);
                     await delay(wait, cancellationToken);
                 }
                 catch (LdapException ex) when (!cancellationToken.IsCancellationRequested)
@@ -109,7 +115,7 @@ namespace Beryllium.Handlers
                     logger.LogError("[{Filter}] Write-back for {ChangeType} {Dn} ({DeliveryId}) as {Account} cannot bind: {Error}. " +
                         "{Done} of {Count} record(s) applied; the other {Left} are not, and are not tried again.",
                         filter.Name, change.ChangeType, change.Dn, change.DeliveryId, pool.AccountDn, Describe(ex),
-                        next - failed, records.Count, records.Count - next);
+                        next - start - failed, records.Count - start, records.Count - next);
                     return;
                 }
             }

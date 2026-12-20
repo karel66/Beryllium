@@ -11,6 +11,13 @@ namespace Beryllium.Handlers
     {
         Task HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken);
 
+        /// <summary>
+        /// Like <see cref="HandleAsync(DirectoryChangeEvent, CancellationToken)"/>, with the event's write-back checkpoint
+        /// (null when the event is not kept on disk). Handlers that write nothing back need not implement it.
+        /// </summary>
+        Task HandleAsync(DirectoryChangeEvent change, IWriteBackCheckpoint? checkpoint, CancellationToken cancellationToken) =>
+            this.HandleAsync(change, cancellationToken);
+
         /// <summary>What the log calls the handler: the class that does the work, not a wrapper around it.</summary>
         string Name => this.GetType().Name;
     }

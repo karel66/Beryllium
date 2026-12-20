@@ -25,7 +25,10 @@ namespace Beryllium.Handlers
     /// does not stop the filter.</item>
     /// </list>
     /// When the service stops during a call or a wait, the event stays pending and is handed over again later, so a
-    /// handler may get an event twice; <see cref="DirectoryChangeEvent.DeliveryId"/> lets it recognise repeats.
+    /// handler may get an event twice; <see cref="DirectoryChangeEvent.DeliveryId"/> lets it recognise repeats. Once the
+    /// handler has returned records, they are saved with the event before they are written back
+    /// (<see cref="IWriteBackCheckpoint"/>), so a stop during the write-back finishes it after the restart without calling
+    /// the handler again; records that set a password attribute are not saved, since password values never go to disk.
     /// </summary>
     public sealed class PluginFilterHandler : IFilterHandler, IAsyncDisposable
     {
@@ -37,6 +40,7 @@ namespace Beryllium.Handlers
         private readonly BerylliumMetrics? _metrics;
         private readonly RetryGate _gate;
         private readonly WriteBack? _writeBack;
+        private readonly HashSet<string> _passwordAttributes;
 
         /// <summary>The plugin's class, which the log names (this class only wraps it).</summary>
         public string Name => this._handler.GetType().FullName ?? this._handler.GetType().Name;
@@ -50,6 +54,7 @@ namespace Beryllium.Handlers
             this._metrics = metrics;
             TimeSpan maxDelay = TimeSpan.FromSeconds(Math.Max(1, options.Handlers.MaxRetryDelaySeconds));
             this._gate = new RetryGate(maxDelay);
+            this._passwordAttributes = new HashSet<string>(options.EffectivePasswordAttributes, StringComparer.OrdinalIgnoreCase);
             if (pool is { CanWrite: true })
             {
                 this._writeBack = new WriteBack(pool, logger, metrics, maxDelay);
@@ -68,11 +73,23 @@ namespace Beryllium.Handlers
         /// <summary>The filter's circuit breaker, shared by its workers (tests set its clock and randomness).</summary>
         internal RetryGate Gate => this._gate;
 
-        public async Task HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken)
+        public Task HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken) =>
+            this.HandleAsync(change, null, cancellationToken);
+
+        public async Task HandleAsync(DirectoryChangeEvent change, IWriteBackCheckpoint? checkpoint, CancellationToken cancellationToken)
         {
             // Everything logged while the change is handled, the handler's own lines included, names the filter, so the
             // filter's trace file (MonitoredSearch.TraceFile) gets it. The handler's lines carry no filter name otherwise.
             using IDisposable? scope = this._logger.BeginScope(new Dictionary<string, object> { [FileLogging.FilterProperty] = this._filter.Name });
+            if (checkpoint?.Records is { } saved)
+            {
+                this._logger.LogInformation("[{Filter}] Writing back the {Count} record(s) saved for {ChangeType} {Dn} ({DeliveryId}) before the restart, " +
+                    "from record {Next}; the handler is not called again", this._filter.Name, saved.Count, change.ChangeType, change.Dn,
+                    change.DeliveryId, checkpoint.Done + 1);
+                await this.ApplyAsync(change, saved, checkpoint.Done, checkpoint, cancellationToken);
+                return;
+            }
+
             this._logger.LogInformation(
                 "[{Filter}] {ChangeType} ({EventType}) {Dn}{PreviousDn}{Details} by {Perpetrator} at {ChangeTime:u} (event {EventId})",
                 change.SearchName,
@@ -140,7 +157,7 @@ namespace Beryllium.Handlers
 
                 // Outside the call: nothing that happens while writing back (waiting for eDirectory, a stop) can be taken
                 // for a failed call and hand the event over again.
-                await this.WriteBackAsync(change, response, cancellationToken);
+                await this.WriteBackAsync(change, response, checkpoint, cancellationToken);
                 return;
             }
         }
@@ -157,15 +174,55 @@ namespace Beryllium.Handlers
         /// <summary>
         /// Writes back the records the handler returned. Nothing happens for null or a response without records. Records
         /// are applied only when the WriterAccount has a password; otherwise none is, and the error says why (the event
-        /// itself is delivered either way).
+        /// itself is delivered either way). They are saved with the event first (see <see cref="IWriteBackCheckpoint"/>).
         /// </summary>
-        private async Task WriteBackAsync(DirectoryChangeEvent change, HandlerResponse? response, CancellationToken cancellationToken)
+        private async Task WriteBackAsync(DirectoryChangeEvent change, HandlerResponse? response, IWriteBackCheckpoint? checkpoint,
+            CancellationToken cancellationToken)
         {
             if (response is null || response.Records.Count == 0)
             {
                 return;
             }
 
+            if (checkpoint is not null && this._writeBack is not null)
+            {
+                if (this.SetsPassword(response.Records))
+                {
+                    this._logger.LogDebug("[{Filter}] The records for {ChangeType} {Dn} set a password attribute, so they are not saved; " +
+                        "after a restart during their write-back the handler gets the event again", this._filter.Name, change.ChangeType, change.Dn);
+                }
+                else
+                {
+                    await checkpoint.SaveAsync(response.Records);
+                }
+            }
+
+            await this.ApplyAsync(change, response.Records, 0, checkpoint, cancellationToken);
+        }
+
+        /// <summary>Whether a record writes a password attribute (<see cref="BerylliumOptions.PasswordAttributes"/>), with or without options (userPassword;binary).</summary>
+        private bool SetsPassword(IReadOnlyList<ChangeRecord> records)
+        {
+            foreach (ChangeRecord record in records)
+            {
+                IEnumerable<string> names = record switch
+                {
+                    AddEntry add => add.Attributes.Select(static a => a.Name),
+                    ModifyEntry modify => modify.Modifications.Select(static m => m.Attribute),
+                    _ => [],
+                };
+                if (names.Any(n => this._passwordAttributes.Contains(n.Split(';')[0])))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Applies records from <paramref name="start"/> on, as the WriterAccount, when it has a password.</summary>
+        private async Task ApplyAsync(DirectoryChangeEvent change, IReadOnlyList<ChangeRecord> records, int start,
+            IWriteBackCheckpoint? checkpoint, CancellationToken cancellationToken)
+        {
             if (this._writeBack is null)
             {
                 this.Refuse(change, "no-password", $"no {BerylliumOptions.SectionName}:WriterAccount with a Password is set to write with; " +
@@ -175,7 +232,8 @@ namespace Beryllium.Handlers
 
             try
             {
-                await this._writeBack.ApplyAsync(this._filter, change, response.Records, this.Delay, cancellationToken);
+                await this._writeBack.ApplyAsync(this._filter, change, records, this.Delay, cancellationToken, start,
+                    checkpoint is null ? null : checkpoint.Waiting);
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {

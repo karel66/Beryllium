@@ -209,6 +209,35 @@ namespace Beryllium.Tests
 
         public Task<bool> ExistsAsync(string dn, CancellationToken cancellationToken) => Task.FromResult(directory.Has(dn));
 
+        /// <summary>
+        /// The entry's values as <see cref="FakeLdap.SetValues"/> gave them, of the attributes named (all for "*", none
+        /// for "1.1"); null for no such entry. Scripted as "read DN", so a test can make it fail.
+        /// </summary>
+        public async Task<LdapEntry?> ReadAsync(string dn, string[] attributes, CancellationToken cancellationToken)
+        {
+            LdapEntry? entry = null;
+            await directory.Run($"read {dn}", () =>
+            {
+                if (!directory.Has(dn))
+                {
+                    return;
+                }
+                LdapAttributeSet set = [];
+                if (directory.Values.TryGetValue(DN.Normalize(dn), out Dictionary<string, List<string>>? values))
+                {
+                    foreach ((string name, List<string> given) in values)
+                    {
+                        if (attributes.Contains("*") || attributes.Contains(name, StringComparer.OrdinalIgnoreCase))
+                        {
+                            set.Add(new LdapAttribute(name, [.. given]));
+                        }
+                    }
+                }
+                entry = new LdapEntry(dn, set);
+            });
+            return entry;
+        }
+
         public Task PingAsync(CancellationToken cancellationToken)
         {
             this.Pings++;

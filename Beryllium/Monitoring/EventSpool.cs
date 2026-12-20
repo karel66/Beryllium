@@ -37,6 +37,18 @@ namespace Beryllium.Monitoring
         /// </summary>
         public bool Checked { get; init; }
 
+        /// <summary>
+        /// The records the handler returned, saved before they are written back, so that a restart in the middle of the
+        /// write-back finishes it without calling the handler again. Null until then, and for records that set a password
+        /// attribute (password values are never written to disk).
+        /// </summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<SavedRecord>? Records { get; init; }
+
+        /// <summary>How many of <see cref="Records"/> were done when the write-back last had to wait for the server.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int RecordsDone { get; init; }
+
         /// <summary>Position in the spool (its row number); 0 when the event is not on disk.</summary>
         [JsonIgnore]
         public long Sequence { get; init; }
@@ -117,6 +129,14 @@ namespace Beryllium.Monitoring
 
         /// <summary>Waits until everything saved, updated or removed so far is committed.</summary>
         public void Flush() => this._store.Flush();
+
+        /// <summary>Rewrites an event already on disk, keeping its place, and waits until it is committed (throws what the commit threw).</summary>
+        public Task UpdateAsync(PendingEvent e)
+        {
+            TaskCompletionSource done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Update(e, _ => done.TrySetResult(), ex => done.TrySetException(ex));
+            return done.Task;
+        }
 
         /// <summary>Rewrites an event already on disk, keeping its place. Does not wait for the disk.</summary>
         public PendingEvent Update(PendingEvent e)
