@@ -185,5 +185,22 @@ namespace Beryllium.Tests
 
             Assert.Equal($"Beryllium:{account} is a value; an account is a section with User and Password.", failure);
         }
+
+        [Fact]
+        public void The_assembly_and_handler_settings_bind_from_configuration()
+        {
+            BerylliumOptions options = new();
+            new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Beryllium:Filters:0:Name"] = "users",
+                ["Beryllium:Filters:0:Assembly"] = "Acme.Handlers",
+                ["Beryllium:Handlers:MaxRetryDelaySeconds"] = "60",
+            }).Build().GetSection(BerylliumOptions.SectionName).Bind(options);
+
+            FilterOptions filter = Assert.Single(options.Filters);
+            Assert.Equal(60, options.Handlers.MaxRetryDelaySeconds);
+            Assert.Equal("Handlers", options.Handlers.Path);
+            Assert.Equal("users → Acme.Handlers", filter.ToString());
+        }
     }
 }

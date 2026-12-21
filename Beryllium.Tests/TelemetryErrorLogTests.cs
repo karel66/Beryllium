@@ -24,25 +24,11 @@ namespace Beryllium.Tests
             public void MetricInstrumentIgnored(string instrument) => WriteEvent(3, instrument);
         }
 
-        private sealed class ListLogger : ILogger
-        {
-            public List<(LogLevel Level, string Message)> Lines { get; } = [];
-            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-            public bool IsEnabled(LogLevel logLevel) => true;
-            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-            {
-                lock (this.Lines)
-                {
-                    this.Lines.Add((logLevel, formatter(state, exception)));
-                }
-            }
-        }
-
         [Fact]
         public void Export_errors_are_logged_once_per_quiet_time_with_the_repeats()
         {
             using TestSource source = new();
-            ListLogger logger = new();
+            RecordingLogger<TelemetryErrorLog> logger = new();
             FakeTimeProvider time = new();
             using TelemetryErrorLog log = new(logger, time, TestSource.SourceName);
 

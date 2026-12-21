@@ -31,26 +31,6 @@ namespace Beryllium.Tests
             return new LdapConnectionPool(options, connect ?? this._directory.ConnectAsync, this._time, logger ?? NullLogger.Instance, metrics);
         }
 
-        /// <summary>Counts the errors logged; callers of the pool log from several threads.</summary>
-        private sealed class ErrorCounter : ILogger
-        {
-            private int _errors;
-
-            public int Errors => Volatile.Read(ref this._errors);
-
-            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-            {
-                if (logLevel == LogLevel.Error)
-                {
-                    _ = Interlocked.Increment(ref this._errors);
-                }
-            }
-        }
-
         private static FilterOptions Filter(string name, int workers = 1) => new()
         {
             Name = name,
@@ -103,7 +83,7 @@ namespace Beryllium.Tests
             Assert.Equal(LdapException.LdapTimeout, ex.ResultCode);
             Assert.True(LdapConnectionPool.IsConnectionError(ex));
             Assert.All(this._directory.Opened, static c => Assert.True(c.WaitClosed()));
-            Assert.Equal((A1, 0, 0), pool.Snapshot());
+            Assert.Equal((Account: A1, Busy: 0, Idle: 0), pool.Snapshot());
         }
 
         [Fact]
@@ -131,7 +111,7 @@ namespace Beryllium.Tests
         public async Task Until_a_bind_has_worked_callers_bind_one_at_a_time_so_a_wrong_password_is_tried_once()
         {
             int binds = 0;
-            ErrorCounter log = new();
+            RecordingLogger<LdapConnectionPool> log = new();
             TaskCompletionSource answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
             using LdapConnectionPool pool = this.Create(workers: 4, connect: async (_, _) =>
             {
@@ -150,7 +130,8 @@ namespace Beryllium.Tests
                 Assert.Equal(LdapException.InvalidCredentials, ex.ResultCode);
             }
             Assert.Equal(1, binds);
-            Assert.Equal(1, log.Errors); // the callers told of the pause neither report a refused bind nor start the pause again
+            // the callers told of the pause neither report a refused bind nor start the pause again
+            Assert.Single(log.Lines, static l => l.Level == LogLevel.Error);
         }
 
         [Fact]
@@ -222,7 +203,7 @@ namespace Beryllium.Tests
 
             LdapException ex = await Assert.ThrowsAsync<LdapException>(() => run.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
             Assert.Equal(LdapException.LdapTimeout, ex.ResultCode);
-            Assert.Equal((A1, 0, 0), pool.Snapshot());
+            Assert.Equal((Account: A1, Busy: 0, Idle: 0), pool.Snapshot());
 
             FakeLdapConnection late = new(this._directory);
             answer.SetResult(late); // the bind answers after all: that connection is closed, not leaked
@@ -410,7 +391,7 @@ namespace Beryllium.Tests
 
             Assert.Equal(1, this._directory.Connects);
             Assert.Single(used.Distinct());
-            Assert.Equal((A1, 0, 1), pool.Snapshot());
+            Assert.Equal((Account: A1, Busy: 0, Idle: 1), pool.Snapshot());
         }
 
         [Fact]
@@ -455,7 +436,7 @@ namespace Beryllium.Tests
             Task second = pool.ExecuteAsync((_, _) => { secondRan = true; return Task.CompletedTask; }, CancellationToken.None);
             await Task.Delay(50, TestContext.Current.CancellationToken);
             Assert.False(secondRan);
-            Assert.Equal((A1, 1, 0), pool.Snapshot());
+            Assert.Equal((Account: A1, Busy: 1, Idle: 0), pool.Snapshot());
 
             release.SetResult();
             await Task.WhenAll(first, second);
@@ -496,7 +477,7 @@ namespace Beryllium.Tests
             Assert.Equal(resultCode, ex.ResultCode);
             Assert.Equal(2, runs);
             Assert.All(this._directory.Opened, static c => Assert.True(c.WaitClosed()));
-            Assert.Equal((A1, 0, 0), pool.Snapshot());
+            Assert.Equal((Account: A1, Busy: 0, Idle: 0), pool.Snapshot());
         }
 
         [Fact]

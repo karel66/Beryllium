@@ -95,15 +95,8 @@ namespace Beryllium.Tests.Integration
         /// <summary>Checks preconditions, runs the monitor around <paramref name="body"/> and always clears the attribute again.</summary>
         private static async Task RunLiveAsync(Func<LiveContext, Task> body)
         {
-            IConfigurationRoot config = new ConfigurationBuilder()
-                .SetBasePath(AppContext.BaseDirectory)
-                .AddJsonFile("appsettings.json", optional: true)
-                .AddJsonFile("appsettings.Development.json", optional: true)
-                .AddUserSecrets<TelephoneNumberIntegrationTests>(optional: true)
-                .AddEnvironmentVariables()
-                .Build();
-
-            IConfigurationSection test = config.GetSection("IntegrationTest");
+            IConfigurationRoot config = LiveDirectory.Configuration();
+            IConfigurationSection test = config.GetSection(LiveDirectory.Section);
             Assert.SkipUnless(test.GetValue<bool>("Enabled"),
                 "Writes to a live eDirectory. Set IntegrationTest__Enabled=true to run it.");
 
@@ -113,9 +106,7 @@ namespace Beryllium.Tests.Integration
             string otherValue = test["OtherValue"] ?? "+372 0000 0001";
             CancellationToken ct = TestContext.Current.CancellationToken;
 
-            BerylliumOptions options = new();
-            config.GetSection(BerylliumOptions.SectionName).Bind(options);
-            options.PersistPendingEvents = false; // a test run must not leave or replay events in the service's folder
+            BerylliumOptions options = LiveDirectory.ServiceOptions(config);
 
             Assert.True(
                 options.Filters.Any(f => DN.IsInScope(entryDn, f.BaseDn, f.Scope)
@@ -125,15 +116,15 @@ namespace Beryllium.Tests.Integration
             LdapConnectionFactory factory = new(options, NullLogger<LdapConnectionFactory>.Instance);
             CapturingHandler handler = new();
             EventMonitor monitor = new(options, factory,
-                new SingleHandlerFactory(handler),
+                new DelegateHandlerFactory(handler),
                 NullLogger<EventMonitor>.Instance);
 
-            using LdapConnection writer = await factory.CreateBoundConnectionAsync(ct);
-            LdapEntry before = await writer.ReadAsync(entryDn, [attribute], ct);
+            using LdapConnection admin = await factory.CreateBoundConnectionAsync(ct);
+            LdapEntry before = await admin.ReadAsync(entryDn, [attribute], ct);
             Assert.False(before.Contains(attribute),
                 $"{attribute} on {entryDn} already has a value; the test only runs on an empty attribute so it cannot overwrite data.");
 
-            LiveContext live = new(writer, handler, options, entryDn, attribute, value, otherValue, ct);
+            LiveContext live = new(admin, handler, options, entryDn, attribute, value, otherValue, ct);
             using CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
             Task run = monitor.RunAsync(stop.Token);
             try
@@ -145,7 +136,7 @@ namespace Beryllium.Tests.Integration
             {
                 if (live.Modified)
                 {
-                    try { await writer.ModifyAsync(entryDn, new LdapModification(LdapModification.Delete, new LdapAttribute(attribute)), CancellationToken.None); }
+                    try { await admin.ModifyAsync(entryDn, new LdapModification(LdapModification.Delete, new LdapAttribute(attribute)), CancellationToken.None); }
                     catch (LdapException) { /* already gone */ }
                 }
 
@@ -155,7 +146,7 @@ namespace Beryllium.Tests.Integration
         }
 
         private sealed class LiveContext(
-            LdapConnection writer, CapturingHandler handler, BerylliumOptions options,
+            LdapConnection admin, CapturingHandler handler, BerylliumOptions options,
             string entryDn, string attribute, string value, string otherValue, CancellationToken ct)
         {
             public CapturingHandler Handler { get; } = handler;
@@ -172,12 +163,12 @@ namespace Beryllium.Tests.Integration
             public async Task ReplaceAsync(string newValue)
             {
                 this.Modified = true;
-                await writer.ModifyAsync(this.EntryDn, new LdapModification(LdapModification.Replace, new LdapAttribute(this.Attribute, newValue)), this.Ct);
+                await admin.ModifyAsync(this.EntryDn, new LdapModification(LdapModification.Replace, new LdapAttribute(this.Attribute, newValue)), this.Ct);
             }
 
             public async Task ClearAsync()
             {
-                await writer.ModifyAsync(this.EntryDn, new LdapModification(LdapModification.Delete, new LdapAttribute(this.Attribute)), this.Ct);
+                await admin.ModifyAsync(this.EntryDn, new LdapModification(LdapModification.Delete, new LdapAttribute(this.Attribute)), this.Ct);
                 this.Modified = false;
             }
         }

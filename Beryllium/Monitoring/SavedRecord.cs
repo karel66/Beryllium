@@ -63,7 +63,4 @@ namespace Beryllium.Monitoring
         private static List<SavedAttribute> Required(List<SavedAttribute>? attributes) =>
             attributes ?? throw new NotSupportedException("A saved record has no attributes.");
     }
-
-    /// <summary>An attribute of a saved add, or (with <see cref="Kind"/>) a modification of a saved modify.</summary>
-    internal sealed record SavedAttribute(string Name, List<byte[]> Values, ModificationKind? Kind = null);
 }

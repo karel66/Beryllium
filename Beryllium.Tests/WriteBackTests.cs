@@ -33,8 +33,8 @@ namespace Beryllium.Tests
 
         private static readonly string[] ScriptApplied =
         [
-            "modify cn=jane,ou=users,o=org replace:title=1",
-            "add cn=staff,ou=groups,o=org objectClass=1,member=1",
+            "modify cn=jane,ou=users,o=org replace:title[1]",
+            "add cn=staff,ou=groups,o=org objectClass[1],member[1]",
             "rename cn=jane,ou=users,o=org to cn=jane.doe,ou=users,o=org",
         ];
 
@@ -165,14 +165,15 @@ namespace Beryllium.Tests
             this._directory.Script = static op => op.StartsWith("add ", StringComparison.Ordinal)
                 ? (FakeLdap.Error(LdapException.InsufficientAccessRights), false)
                 : (null, false);
-            RecordingLogger logger = new();
+            RecordingLogger<PluginFilterHandler> logger = new();
             PluginFilterHandler handler = this.Create(Response, logger: logger);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
-            Assert.Contains(logger.Lines, static l => l.Contains("record 2 (cn=staff,ou=groups,o=org, add)", StringComparison.Ordinal));
-            Assert.DoesNotContain(logger.Lines, static l => l.Contains("Engineer", StringComparison.Ordinal) || l.Contains("jane.doe", StringComparison.Ordinal));
-            Assert.DoesNotContain(logger.Lines, static l => l.Contains("groupOfNames", StringComparison.Ordinal));
+            List<string> lines = [.. logger.Lines.Select(static l => l.Message + l.Exception)];
+            Assert.Contains(lines, static l => l.Contains("record 2 (cn=staff,ou=groups,o=org, add)", StringComparison.Ordinal));
+            Assert.DoesNotContain(lines, static l => l.Contains("Engineer", StringComparison.Ordinal) || l.Contains("jane.doe", StringComparison.Ordinal));
+            Assert.DoesNotContain(lines, static l => l.Contains("groupOfNames", StringComparison.Ordinal));
         }
 
         [Theory]
@@ -187,10 +188,7 @@ namespace Beryllium.Tests
         [Fact]
         public async Task A_record_whose_answer_was_lost_counts_as_done_when_found_applied()
         {
-            bool lost = false;
-            this._directory.Script = op => op.StartsWith("add ", StringComparison.Ordinal) && !lost
-                ? (lost = true, (FakeLdap.Error(LdapException.ServerDown), true)).Item2
-                : (null, false);
+            this._directory.FailOnce("add ", LdapException.ServerDown, afterApply: true);
             PluginFilterHandler handler = this.Create(Response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
@@ -205,11 +203,8 @@ namespace Beryllium.Tests
         public async Task A_modify_tried_again_that_conflicts_counts_as_done_only_when_all_of_it_holds()
         {
             this._directory.SetValues(Jane, "member", "a");
-            bool lost = false;
             // The first try never reaches the server; tried again, adding "a" fails, so eDirectory adds neither value.
-            this._directory.Script = op => op.StartsWith("modify ", StringComparison.Ordinal) && !lost
-                ? (lost = true, (FakeLdap.Error(LdapException.ServerDown), false)).Item2
-                : (null, false);
+            this._directory.FailOnce("modify ", LdapException.ServerDown, afterApply: false);
             PluginFilterHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane, [AttributeModification.Add("member", "a", "b")])));
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
@@ -224,10 +219,7 @@ namespace Beryllium.Tests
         {
             this._directory.SetValues(Jane, "member", "a");
             this._directory.SetValues(Jane, "title", "Engineer");
-            bool lost = false;
-            this._directory.Script = op => op.StartsWith("modify ", StringComparison.Ordinal) && !lost
-                ? (lost = true, (FakeLdap.Error(LdapException.ServerDown), true)).Item2
-                : (null, false);
+            this._directory.FailOnce("modify ", LdapException.ServerDown, afterApply: true);
             PluginFilterHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane,
                 [AttributeModification.Add("member", "b"), AttributeModification.Delete("title", "Engineer"), AttributeModification.Replace("mail", "j@x")])));
 
@@ -243,11 +235,8 @@ namespace Beryllium.Tests
         {
             this._directory.SetValues(Jane, "member", "x");
             this._directory.SetValues(Jane, "title", "Engineer");
-            bool lost = false;
             // Applied, but the answer is lost; tried again, deleting "Engineer" fails because it is gone.
-            this._directory.Script = op => op.StartsWith("modify ", StringComparison.Ordinal) && !lost
-                ? (lost = true, (FakeLdap.Error(LdapException.ServerDown), true)).Item2
-                : (null, false);
+            this._directory.FailOnce("modify ", LdapException.ServerDown, afterApply: true);
             PluginFilterHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane,
             [
                 AttributeModification.Replace("member", "a"),
@@ -269,11 +258,8 @@ namespace Beryllium.Tests
         {
             this._directory.SetValues(Jane, "member", "x");
             this._directory.SetValues(Jane, "title", "Engineer");
-            bool lost = false;
             // The first try never reaches the server, and something else removed the title meanwhile.
-            this._directory.Script = op => op.StartsWith("modify ", StringComparison.Ordinal) && !lost
-                ? (lost = true, (FakeLdap.Error(LdapException.ServerDown), false)).Item2
-                : (null, false);
+            this._directory.FailOnce("modify ", LdapException.ServerDown, afterApply: false);
             PluginFilterHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane,
                 [AttributeModification.Delete("member"), AttributeModification.Add("member", "b"), AttributeModification.Delete("title", "Engineer")])));
             this._directory.SetValues(Jane, "title");
@@ -304,10 +290,7 @@ namespace Beryllium.Tests
         [Fact]
         public async Task A_rename_whose_answer_was_lost_counts_as_done_when_the_entry_moved()
         {
-            bool lost = false;
-            this._directory.Script = op => op.StartsWith("rename ", StringComparison.Ordinal) && !lost
-                ? (lost = true, (FakeLdap.Error(LdapException.ServerDown), true)).Item2
-                : (null, false);
+            this._directory.FailOnce("rename ", LdapException.ServerDown, afterApply: true);
             PluginFilterHandler handler = this.Create(Response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
@@ -431,7 +414,7 @@ namespace Beryllium.Tests
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
-            Assert.Equal(["add cn=staff,ou=groups,o=org objectClass=3,cn=1,member=1"], this._directory.Applied);
+            Assert.Equal(["add cn=staff,ou=groups,o=org objectClass[3],cn[1],member[1]"], this._directory.Applied);
         }
 
         [Fact]
@@ -449,24 +432,6 @@ namespace Beryllium.Tests
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handler.HandleAsync(Change, stop.Token));
 
             Assert.Empty(this._directory.Applied);
-        }
-
-        private sealed class RecordingLogger : ILogger<PluginFilterHandler>
-        {
-            public List<string> Lines { get; } = [];
-
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-            {
-                lock (this.Lines)
-                {
-                    this.Lines.Add(formatter(state, exception) + exception);
-                }
-            }
         }
     }
 }

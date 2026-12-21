@@ -7,7 +7,6 @@ using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
 
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 
 using Novell.Directory.Ldap;
@@ -25,32 +24,20 @@ namespace Beryllium.Tests.Integration
     [Collection(LiveDirectory.Collection)]
     public sealed class DirectoryReaderIntegrationTests
     {
-        private static readonly TimeSpan ReadyTimeout = TimeSpan.FromSeconds(60);
         private static readonly TimeSpan ChangeTimeout = TimeSpan.FromSeconds(30);
 
         [Fact]
         public async Task A_handler_reads_the_new_entry_and_another_one_when_its_CreateEntry_change_arrives()
         {
-            IConfiguration config = new ConfigurationBuilder()
-                .SetBasePath(AppContext.BaseDirectory)
-                .AddJsonFile("appsettings.json", optional: true)
-                .AddJsonFile("appsettings.Development.json", optional: true)
-                .AddUserSecrets<DirectoryReaderIntegrationTests>(optional: true)
-                .AddEnvironmentVariables()
-                .Build();
-            IConfigurationSection test = config.GetSection("IntegrationTest");
-            Assert.SkipUnless(test.GetValue<bool>("Enabled") && test.GetValue<bool>("CreateObjects"),
-                "Creates and deletes objects in a live eDirectory. Set IntegrationTest__Enabled=true and IntegrationTest__CreateObjects=true to run it.");
+            await using LiveContainer live = LiveContainer.Prepare();
 
             CancellationToken ct = TestContext.Current.CancellationToken;
             ITestOutputHelper? output = TestContext.Current.TestOutputHelper;
-            string root = $"ou=beryllium-test-{Guid.NewGuid().ToString("N")[..8]},{test["TempParentDn"] ?? "o=org"}";
+            string root = live.Root;
             string user = $"cn=jane,{root}", group = $"cn=staff,{root}";
             string password = "Tst!" + Convert.ToHexString(RandomNumberGenerator.GetBytes(10)).ToLowerInvariant() + "Q7";
 
-            BerylliumOptions options = new();
-            config.GetSection(BerylliumOptions.SectionName).Bind(options);
-            options.PersistPendingEvents = false; // a test run must not leave or replay events in the service's folder
+            BerylliumOptions options = live.Options;
             Credentials? account = options.WriterAccount;
             Assert.True(account is { Dn: not null, Password: not null } && !DN.Comparer.Equals(account.Dn, options.Credentials?.Dn),
                 "Needs Beryllium:WriterAccount with a User other than Beryllium:Credentials and a Password.");
@@ -66,9 +53,8 @@ namespace Beryllium.Tests.Integration
             };
             options.Filters = [filter];
 
-            LdapConnectionFactory factory = new(options, NullLogger<LdapConnectionFactory>.Instance);
             using BerylliumMetrics metrics = new();
-            using LdapConnectionPool pool = new(options, factory, TimeProvider.System,
+            using LdapConnectionPool pool = new(options, live.Factory, TimeProvider.System,
                 new TestOutputLogger<LdapConnectionPool>(output), metrics);
             DirectoryReader reader = new(pool, options);
             TaskCompletionSource<Reads> done = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -93,71 +79,50 @@ namespace Beryllium.Tests.Integration
                 return null;
             });
             PluginFilterHandler handler = new(filter, scripted, options, new TestOutputLogger<PluginFilterHandler>(output), metrics, pool);
-            EventMonitor monitor = new(options, factory, new SingleHandlerFactory(handler), NullLogger<EventMonitor>.Instance);
+            EventMonitor monitor = new(options, live.Factory, new DelegateHandlerFactory(handler), NullLogger<EventMonitor>.Instance);
 
-            using LdapConnection admin = await factory.CreateBoundConnectionAsync(ct);
-            using CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            Task? run = null;
-            try
+            await live.CreateAsync(ct);
+            LdapConnection admin = live.Admin;
+            await using IAsyncDisposable running = await LiveContainer.StartAsync(monitor, ct);
+
+            // The group first, so it exists when the user's CreateEntry is handled (it may not list the user yet).
+            await admin.AddAsync(new LdapEntry(group, [new LdapAttribute("objectClass", "groupOfNames"), new LdapAttribute("cn", "staff")]), ct);
+            await admin.AddAsync(new LdapEntry(user,
+            [
+                new LdapAttribute("objectClass", "inetOrgPerson"),
+                new LdapAttribute("cn", "jane"),
+                new LdapAttribute("sn", "Doe"),
+                new LdapAttribute("mail", "jane@beryllium.test"),
+                new LdapAttribute("telephoneNumber", ["+372 555 0100", "+372 555 0101"]),
+                new LdapAttribute("userPassword", password),
+            ]), ct);
+            await admin.ModifyAsync(group, new LdapModification(LdapModification.Add, new LdapAttribute("member", user)), ct);
+
+            Reads reads = await done.Task.WaitAsync(ChangeTimeout, ct);
+            output?.WriteLine($"All attributes at CreateEntry: {string.Join(", ", reads.All!.Attributes.Keys.Order(StringComparer.OrdinalIgnoreCase))}");
+
+            // Everything the entry was created with is there when its CreateEntry change is handled.
+            Assert.NotNull(reads.All);
+            Assert.True(DN.Comparer.Equals(user, reads.All.Dn));
+            Assert.Equal("Doe", reads.All.GetString("sn"));
+            Assert.Equal("jane@beryllium.test", reads.All.GetString("mail"));
+            Assert.Equal(["+372 555 0100", "+372 555 0101"], reads.All.GetStrings("telephoneNumber").Order(StringComparer.Ordinal));
+            Assert.False(reads.All.Has("GUID")); // operational: only when named
+
+            // GUID, named, comes as 16 bytes; the password does not come, named or not.
+            Assert.Equal(16, Assert.Single(reads.Named!.GetBytes("GUID")).Length);
+            Assert.Equal("Doe", reads.Named.GetString("sn"));
+            foreach (DirectoryEntry entry in new[] { reads.All, reads.Named })
             {
-                await admin.AddAsync(new LdapEntry(root, [new LdapAttribute("objectClass", "organizationalUnit"), new LdapAttribute("ou", DN.FirstRdn(root)[3..])]), ct);
-                run = monitor.RunAsync(stop.Token);
-                await monitor.Ready.WaitAsync(ReadyTimeout, ct);
-
-                // The group first, so it exists when the user's CreateEntry is handled (it may not list the user yet).
-                await admin.AddAsync(new LdapEntry(group, [new LdapAttribute("objectClass", "groupOfNames"), new LdapAttribute("cn", "staff")]), ct);
-                await admin.AddAsync(new LdapEntry(user,
-                [
-                    new LdapAttribute("objectClass", "inetOrgPerson"),
-                    new LdapAttribute("cn", "jane"),
-                    new LdapAttribute("sn", "Doe"),
-                    new LdapAttribute("mail", "jane@beryllium.test"),
-                    new LdapAttribute("telephoneNumber", ["+372 555 0100", "+372 555 0101"]),
-                    new LdapAttribute("userPassword", password),
-                ]), ct);
-                await admin.ModifyAsync(group, new LdapModification(LdapModification.Add, new LdapAttribute("member", user)), ct);
-
-                Reads reads = await done.Task.WaitAsync(ChangeTimeout, ct);
-                output?.WriteLine($"All attributes at CreateEntry: {string.Join(", ", reads.All!.Attributes.Keys.Order(StringComparer.OrdinalIgnoreCase))}");
-
-                // Everything the entry was created with is there when its CreateEntry change is handled.
-                Assert.NotNull(reads.All);
-                Assert.True(DN.Comparer.Equals(user, reads.All.Dn));
-                Assert.Equal("Doe", reads.All.GetString("sn"));
-                Assert.Equal("jane@beryllium.test", reads.All.GetString("mail"));
-                Assert.Equal(["+372 555 0100", "+372 555 0101"], reads.All.GetStrings("telephoneNumber").Order(StringComparer.Ordinal));
-                Assert.False(reads.All.Has("GUID")); // operational: only when named
-
-                // GUID, named, comes as 16 bytes; the password does not come, named or not.
-                Assert.Equal(16, Assert.Single(reads.Named!.GetBytes("GUID")).Length);
-                Assert.Equal("Doe", reads.Named.GetString("sn"));
-                foreach (DirectoryEntry entry in new[] { reads.All, reads.Named })
-                {
-                    Assert.DoesNotContain(entry.Attributes.Keys, static k => k.StartsWith("userPassword", StringComparison.OrdinalIgnoreCase));
-                    Assert.DoesNotContain(entry.Attributes.Values.SelectMany(static v => v), v => System.Text.Encoding.UTF8.GetString(v).Contains(password, StringComparison.Ordinal));
-                }
-
-                // Another entry, a missing one, and a DN the server refuses.
-                Assert.NotNull(reads.Group);
-                Assert.Null(reads.Missing);
-                DirectoryReadException refused = Assert.IsType<DirectoryReadException>(reads.BadDn);
-                output?.WriteLine($"Bad DN: {refused.ResultCode} {refused.Message}");
+                Assert.DoesNotContain(entry.Attributes.Keys, static k => k.StartsWith("userPassword", StringComparison.OrdinalIgnoreCase));
+                Assert.DoesNotContain(entry.Attributes.Values.SelectMany(static v => v), v => System.Text.Encoding.UTF8.GetString(v).Contains(password, StringComparison.Ordinal));
             }
-            finally
-            {
-                await stop.CancelAsync();
-                if (run is not null)
-                {
-                    try
-                    {
-                        await run;
-                    }
-                    catch (OperationCanceledException)
-                    {
-                    }
-                }
-                await LiveDirectory.DeleteTreeAsync(admin, root, output);
-            }
+
+            // Another entry, a missing one, and a DN the server refuses.
+            Assert.NotNull(reads.Group);
+            Assert.Null(reads.Missing);
+            DirectoryReadException refused = Assert.IsType<DirectoryReadException>(reads.BadDn);
+            output?.WriteLine($"Bad DN: {refused.ResultCode} {refused.Message}");
         }
 
         private static async Task<Exception?> Record(Func<Task> read)

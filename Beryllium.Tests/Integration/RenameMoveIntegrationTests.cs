@@ -4,7 +4,6 @@ using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
 
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 
 using Novell.Directory.Ldap;
@@ -22,37 +21,23 @@ namespace Beryllium.Tests.Integration
     [Collection(LiveDirectory.Collection)]
     public sealed class RenameMoveIntegrationTests
     {
-        private static readonly TimeSpan ReadyTimeout = TimeSpan.FromSeconds(60);
         private static readonly TimeSpan EventTimeout = TimeSpan.FromSeconds(15);
 
         [Fact]
         public async Task Create_rename_move_and_delete_are_reported_live()
         {
-            IConfigurationRoot config = new ConfigurationBuilder()
-                .SetBasePath(AppContext.BaseDirectory)
-                .AddJsonFile("appsettings.json", optional: true)
-                .AddJsonFile("appsettings.Development.json", optional: true)
-                .AddUserSecrets<RenameMoveIntegrationTests>(optional: true)
-                .AddEnvironmentVariables()
-                .Build();
-
-            IConfigurationSection test = config.GetSection("IntegrationTest");
-            Assert.SkipUnless(test.GetValue<bool>("Enabled") && test.GetValue<bool>("CreateObjects"),
-                "Creates and deletes objects in a live eDirectory. Set IntegrationTest__Enabled=true and IntegrationTest__CreateObjects=true to run it.");
+            await using LiveContainer live = LiveContainer.Prepare();
 
             CancellationToken ct = TestContext.Current.CancellationToken;
             ITestOutputHelper? output = TestContext.Current.TestOutputHelper;
 
-            string parent = test["TempParentDn"] ?? "o=org";
-            string root = $"ou=beryllium-test-{Guid.NewGuid().ToString("N")[..8]},{parent}";
+            string root = live.Root;
             string ouA = $"ou=a,{root}", ouB = $"ou=b,{root}";
             string created = $"cn=item,{ouA}";
             string renamed = $"cn=item-renamed,{ouA}";
             string moved = $"cn=item-renamed,{ouB}";
 
-            BerylliumOptions options = new();
-            config.GetSection(BerylliumOptions.SectionName).Bind(options);
-            options.PersistPendingEvents = false; // a test run must not leave or replay events in the service's folder
+            BerylliumOptions options = live.Options;
             options.Filters =
             [
                 new FilterOptions
@@ -64,69 +49,53 @@ namespace Beryllium.Tests.Integration
                 },
             ];
 
-            LdapConnectionFactory factory = new(options, NullLogger<LdapConnectionFactory>.Instance);
             CapturingHandler handler = new();
-            EventMonitor monitor = new(options, factory,
-                new SingleHandlerFactory(handler),
+            EventMonitor monitor = new(options, live.Factory,
+                new DelegateHandlerFactory(handler),
                 NullLogger<EventMonitor>.Instance);
 
-            using LdapConnection writer = await factory.CreateBoundConnectionAsync(ct);
-            using CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            Task? run = null;
-            try
-            {
-                // Containers exist before the monitor starts, so its baseline is empty.
-                await AddAsync(writer, root, "organizationalUnit", ct);
-                await AddAsync(writer, ouA, "organizationalUnit", ct);
-                await AddAsync(writer, ouB, "organizationalUnit", ct);
+            await live.CreateAsync(ct);
+            LdapConnection admin = live.Admin;
 
-                run = monitor.RunAsync(stop.Token);
-                await monitor.Ready.WaitAsync(ReadyTimeout, ct);
+            // Containers exist before the monitor starts, so its baseline is empty.
+            await AddAsync(admin, ouA, "organizationalUnit", ct);
+            await AddAsync(admin, ouB, "organizationalUnit", ct);
 
-                // Create
-                await AddAsync(writer, created, "organizationalRole", ct);
-                DirectoryChangeEvent add = await handler.WaitForAsync(e => e.ChangeType == DirectoryChangeType.Add && Same(e.Dn, created), EventTimeout, ct);
-                Report(output, "create", add);
-                await Task.Delay(TimeSpan.FromSeconds(1.5), ct);
+            await using IAsyncDisposable running = await LiveContainer.StartAsync(monitor, ct);
 
-                // Rename (same container)
-                await writer.RenameAsync(created, "cn=item-renamed", true, ct);
-                DirectoryChangeEvent rename = await handler.WaitForAsync(e => e.ChangeType == DirectoryChangeType.ModDn && Same(e.Dn, renamed), EventTimeout, ct);
-                Report(output, "rename", rename);
-                Assert.Equal(created, rename.PreviousDn, DN.Comparer);
-                Assert.Equal("RenameEntry", rename.EventType);
-                await Task.Delay(TimeSpan.FromSeconds(1.5), ct);
+            // Create
+            await AddAsync(admin, created, "organizationalRole", ct);
+            DirectoryChangeEvent add = await handler.WaitForAsync(e => e.ChangeType == DirectoryChangeType.Add && Same(e.Dn, created), EventTimeout, ct);
+            Report(output, "create", add);
+            await Task.Delay(TimeSpan.FromSeconds(1.5), ct);
 
-                // Move (same RDN, other container)
-                await writer.RenameAsync(renamed, "cn=item-renamed", ouB, true, ct);
-                DirectoryChangeEvent move = await handler.WaitForAsync(e => e.ChangeType == DirectoryChangeType.ModDn && Same(e.Dn, moved), EventTimeout, ct);
-                Report(output, "move", move);
-                Assert.Equal(renamed, move.PreviousDn, DN.Comparer);
-                Assert.Equal("MoveSourceEntry", move.EventType);
-                await Task.Delay(TimeSpan.FromSeconds(1.5), ct);
+            // Rename (same container)
+            await admin.RenameAsync(created, "cn=item-renamed", true, ct);
+            DirectoryChangeEvent rename = await handler.WaitForAsync(e => e.ChangeType == DirectoryChangeType.ModDn && Same(e.Dn, renamed), EventTimeout, ct);
+            Report(output, "rename", rename);
+            Assert.Equal(created, rename.PreviousDn, DN.Comparer);
+            Assert.Equal("RenameEntry", rename.EventType);
+            await Task.Delay(TimeSpan.FromSeconds(1.5), ct);
 
-                // Delete
-                await LiveDirectory.DeleteAsync(writer, moved, ct);
-                DirectoryChangeEvent delete = await handler.WaitForAsync(e => e.ChangeType == DirectoryChangeType.Delete && Same(e.Dn, moved), EventTimeout, ct);
-                Report(output, "delete", delete);
+            // Move (same RDN, other container)
+            await admin.RenameAsync(renamed, "cn=item-renamed", ouB, true, ct);
+            DirectoryChangeEvent move = await handler.WaitForAsync(e => e.ChangeType == DirectoryChangeType.ModDn && Same(e.Dn, moved), EventTimeout, ct);
+            Report(output, "move", move);
+            Assert.Equal(renamed, move.PreviousDn, DN.Comparer);
+            Assert.Equal("MoveSourceEntry", move.EventType);
+            await Task.Delay(TimeSpan.FromSeconds(1.5), ct);
 
-                Assert.Equal("CreateEntry", add.EventType);
-                Assert.Equal("DeleteEntry", delete.EventType);
+            // Delete
+            await LiveDirectory.DeleteAsync(admin, moved, ct);
+            DirectoryChangeEvent delete = await handler.WaitForAsync(e => e.ChangeType == DirectoryChangeType.Delete && Same(e.Dn, moved), EventTimeout, ct);
+            Report(output, "delete", delete);
 
-                // A move must not also show up as a delete of the old DN or an add of the new one.
-                Assert.DoesNotContain(handler.Received, e => e.ChangeType == DirectoryChangeType.Delete && Same(e.Dn, renamed));
-                Assert.DoesNotContain(handler.Received, e => e.ChangeType == DirectoryChangeType.Add && Same(e.Dn, moved));
-            }
-            finally
-            {
-                await stop.CancelAsync();
-                if (run is not null)
-                {
-                    try { await run; } catch (OperationCanceledException) { }
-                }
+            Assert.Equal("CreateEntry", add.EventType);
+            Assert.Equal("DeleteEntry", delete.EventType);
 
-                await LiveDirectory.DeleteTreeAsync(writer, root, output);
-            }
+            // A move must not also show up as a delete of the old DN or an add of the new one.
+            Assert.DoesNotContain(handler.Received, e => e.ChangeType == DirectoryChangeType.Delete && Same(e.Dn, renamed));
+            Assert.DoesNotContain(handler.Received, e => e.ChangeType == DirectoryChangeType.Add && Same(e.Dn, moved));
         }
 
         private static bool Same(string a, string b) => DN.Comparer.Equals(a, b);

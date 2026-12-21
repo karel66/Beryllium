@@ -206,7 +206,12 @@ namespace Beryllium.Tests
             using (SerilogLoggerFactory factory = new(logger))
             {
                 FilterOptions filter = new() { Name = "users", BaseDn = "ou=users,o=org" };
-                LoggingHandler plugin = new(factory.CreateLogger<LoggingHandler>());
+                Microsoft.Extensions.Logging.ILogger own = factory.CreateLogger("Plugin");
+                ScriptedHandler plugin = new((_, _) =>
+                {
+                    own.LogInformation("the handler's own line");
+                    return Task.FromResult<HandlerResponse?>(null);
+                });
                 await using PluginFilterHandler handler = new(filter, plugin, new BerylliumOptions { Filters = [filter] },
                     factory.CreateLogger<PluginFilterHandler>());
                 DirectoryChangeEvent change = new("users", DirectoryChangeType.Modify, "cn=jane,ou=users,o=org", null, DateTimeOffset.UnixEpoch, [])
@@ -318,15 +323,6 @@ namespace Beryllium.Tests
 
             Assert.Equal([new FilterTraceFile(0, "users", "users.log"), new FilterTraceFile(2, "roles", "roles.log")],
                 FilterTraceFile.From(configuration));
-        }
-
-        private sealed class LoggingHandler(ILogger<LoggingHandler> logger) : IDirectoryChangeHandler
-        {
-            public Task<HandlerResponse?> HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken)
-            {
-                logger.LogInformation("the handler's own line");
-                return Task.FromResult<HandlerResponse?>(null);
-            }
         }
     }
 }

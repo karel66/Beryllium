@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 
 using Beryllium.API;
-using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
@@ -111,7 +110,7 @@ namespace Beryllium.Tests
         public void Handled_events_leave_the_spool()
         {
             EventSpool spool = Spool();
-            RecordingHandler handler = new();
+            CapturingHandler handler = new();
             using CancellationTokenSource session = new();
             using FilterWorker worker = new(AllUsers, handler, NullLogger.Instance, session, spool: spool);
             worker.Start();
@@ -120,8 +119,8 @@ namespace Beryllium.Tests
             worker.Complete();
 
             Assert.True(worker.Completion.Within(TimeSpan.FromSeconds(10)));
-            Assert.Equal(2, handler.Changes.Count);
-            Assert.All(handler.Changes, c => Assert.False(c.Replayed));
+            Assert.Equal(2, handler.Received.Count);
+            Assert.All(handler.Received, c => Assert.False(c.Replayed));
             Assert.Equal(0, spool.Count);
         }
 
@@ -143,7 +142,7 @@ namespace Beryllium.Tests
             Assert.Equal(2, spool.Count);
             List<Guid> savedIds = [.. spool.Load().Select(e => e.DeliveryId)];
 
-            RecordingHandler handler = new();
+            CapturingHandler handler = new();
             using CancellationTokenSource next = new();
             using FilterWorker nextWorker = new(AllUsers, handler, NullLogger.Instance, next, spool: spool);
             Assert.Equal(2, nextWorker.RestorePending(spool));
@@ -152,14 +151,14 @@ namespace Beryllium.Tests
             nextWorker.Complete();
 
             Assert.True(nextWorker.Completion.Within(TimeSpan.FromSeconds(10)));
-            Assert.Equal(["a@x", "b@x", "c@x"], handler.Changes.Select(c => c.AttributeChanges.Single().AddedValues.Single()));
-            Assert.Equal([true, true, false], handler.Changes.Select(c => c.Replayed));
+            Assert.Equal(["a@x", "b@x", "c@x"], handler.Received.Select(c => c.AttributeChanges.Single().AddedValues.Single()));
+            Assert.Equal([true, true, false], handler.Received.Select(c => c.Replayed));
             // A replayed change keeps the id it was queued with; every change has its own.
-            Assert.Equal(savedIds, handler.Changes.Take(2).Select(c => c.DeliveryId));
-            Assert.Equal(3, handler.Changes.Select(c => c.DeliveryId).Where(id => id != Guid.Empty).Distinct().Count());
+            Assert.Equal(savedIds, handler.Received.Take(2).Select(c => c.DeliveryId));
+            Assert.Equal(3, handler.Received.Select(c => c.DeliveryId).Where(id => id != Guid.Empty).Distinct().Count());
             Assert.Equal(new DateTimeOffset(1_700_000_000 * TimeSpan.TicksPerSecond + DateTimeOffset.UnixEpoch.Ticks, TimeSpan.Zero),
-                handler.Changes[0].EventTime);
-            Assert.Equal("cn=admin,o=x", handler.Changes[0].Perpetrator);
+                handler.Received[0].EventTime);
+            Assert.Equal("cn=admin,o=x", handler.Received[0].Perpetrator);
             Assert.Equal(0, spool.Count);
         }
 
@@ -239,8 +238,8 @@ namespace Beryllium.Tests
 
             Assert.Equal(["u@x"], users.Load().Select(e => e.Change.Attribute!.AddedValues.Single()));
             Assert.Equal(2, groups.Count);
-            Assert.Equal((1, 0), store.Counts()["users"]);
-            Assert.Equal((2, 0), store.Counts()["groups"]);
+            Assert.Equal((Pending: 1, Poison: 0), store.Counts()["users"]);
+            Assert.Equal((Pending: 2, Poison: 0), store.Counts()["groups"]);
         }
 
         [Fact]
@@ -262,7 +261,7 @@ namespace Beryllium.Tests
             reopened.Dispose();
             Assert.Equal(2, Rows("SELECT COUNT(*) FROM poison_events"));
             Assert.Equal(1, Rows("SELECT COUNT(*) FROM poison_events WHERE reason = 'test reason' AND body LIKE '%a@x%'"));
-            Assert.Equal((1, 2), SpoolStore.CountsOf(this._dir)![""]); // c@x still pending
+            Assert.Equal((Pending: 1, Poison: 2), SpoolStore.CountsOf(this._dir)![""]); // c@x still pending
         }
 
         [Fact]
@@ -281,7 +280,7 @@ namespace Beryllium.Tests
             long walLength = new FileInfo(wal).Length;
             Assert.True(walLength > 0);
 
-            Assert.Equal((1, 0), SpoolStore.CountsOf(copy)![""]);
+            Assert.Equal((Pending: 1, Poison: 0), SpoolStore.CountsOf(copy)![""]);
 
             // A read-write reader would fold the WAL into pending.db as it closed (the last connection checkpoints).
             Assert.Equal(walLength, new FileInfo(wal).Length);
@@ -292,7 +291,7 @@ namespace Beryllium.Tests
         {
             EventSpool spool = Spool();
             spool.Add(Pending("a@x"));
-            Assert.Equal((1, 0), SpoolStore.CountsOf(this._dir)![""]);
+            Assert.Equal((Pending: 1, Poison: 0), SpoolStore.CountsOf(this._dir)![""]);
             Assert.Null(SpoolStore.CountsOf(Path.Combine(this._dir, "none")));
         }
 
@@ -392,28 +391,6 @@ namespace Beryllium.Tests
             Assert.Equal(Path.Combine(AppContext.BaseDirectory, "pending"), options.EffectivePendingEventsDirectory);
             Assert.True(new BerylliumOptions().PersistPendingEvents);
             Assert.EndsWith(Path.Combine("Beryllium", "PendingEvents"), new BerylliumOptions().EffectivePendingEventsDirectory);
-        }
-
-        private sealed class RecordingHandler : IFilterHandler
-        {
-            public List<DirectoryChangeEvent> Changes { get; } = [];
-
-            public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct)
-            {
-                this.Changes.Add(change);
-                return Task.CompletedTask;
-            }
-        }
-
-        private sealed class BlockingHandler : IFilterHandler
-        {
-            public ManualResetEventSlim Entered { get; } = new();
-
-            public async Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct)
-            {
-                this.Entered.Set();
-                await Task.Delay(Timeout.Infinite, ct);
-            }
         }
     }
 }

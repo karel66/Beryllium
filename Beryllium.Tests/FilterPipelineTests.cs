@@ -38,20 +38,15 @@ namespace Beryllium.Tests
         {
             // Lines are routed to the filter's trace file by the filter name; "users #2" matches no filter.
             using CancellationTokenSource session = new();
-            FilterTagLogger logger = new();
-            using FilterWorker worker = new(Users, new NoopHandler(), logger, session, lane: 1, lanes: 2);
+            RecordingLogger<EventMonitor> logger = new();
+            using FilterWorker worker = new(Users, new DelegateHandler(), logger, session, lane: 1, lanes: 2);
             worker.Complete();
 
             worker.Post(ValueEvent("cn=a,ou=users,o=x", "1"), Mail("cn=a,ou=users,o=x", "1"));
 
-            (_, string message, object? filter) = Assert.Single(logger.Lines, l => l.Level == Microsoft.Extensions.Logging.LogLevel.Warning);
-            Assert.Contains("dropped", message);
-            Assert.Equal(Users.Name, filter);
-        }
-
-        private sealed class NoopHandler : IFilterHandler
-        {
-            public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct) => Task.CompletedTask;
+            LogLine line = Assert.Single(logger.Lines, l => l.Level == Microsoft.Extensions.Logging.LogLevel.Warning);
+            Assert.Contains("dropped", line.Message);
+            Assert.Equal(Users.Name, line.Filter);
         }
 
         private static FilterPipeline Pipeline(IFilterHandler handler, CancellationTokenSource session, EventSpool? spool = null) =>
@@ -155,7 +150,7 @@ namespace Beryllium.Tests
             {
                 // Saved by a session whose workers never ran.
                 using CancellationTokenSource first = new();
-                FilterPipeline pipeline = Pipeline(new DelegateHandler((_, _) => Task.CompletedTask), first, spool);
+                FilterPipeline pipeline = Pipeline(new DelegateHandler(), first, spool);
                 pipeline.Post(ValueEvent(a, "1"), Mail(a, "1"));
                 pipeline.Post(ValueEvent(b, "1"), Mail(b, "1"));
                 pipeline.Post(ValueEvent(a, "2"), Mail(a, "2"));
@@ -213,11 +208,6 @@ namespace Beryllium.Tests
             while ((seen = Volatile.Read(ref target)) < value && Interlocked.CompareExchange(ref target, value, seen) != seen)
             {
             }
-        }
-
-        private sealed class DelegateHandler(Func<DirectoryChangeEvent, CancellationToken, Task> handle) : IFilterHandler
-        {
-            public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct) => handle(change, ct);
         }
     }
 }

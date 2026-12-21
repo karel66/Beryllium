@@ -5,7 +5,6 @@ using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
 
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 
 using Novell.Directory.Ldap;
@@ -23,31 +22,19 @@ namespace Beryllium.Tests.Integration
     [Collection(LiveDirectory.Collection)]
     public sealed class GroupMembershipIntegrationTests
     {
-        private static readonly TimeSpan ReadyTimeout = TimeSpan.FromSeconds(60);
         private static readonly TimeSpan WriteBackTimeout = TimeSpan.FromSeconds(20);
 
         [Fact]
         public async Task Groups_follow_the_users_groupMembership()
         {
-            IConfiguration config = new ConfigurationBuilder()
-                .SetBasePath(AppContext.BaseDirectory)
-                .AddJsonFile("appsettings.json", optional: true)
-                .AddJsonFile("appsettings.Development.json", optional: true)
-                .AddUserSecrets<GroupMembershipIntegrationTests>(optional: true)
-                .AddEnvironmentVariables()
-                .Build();
-            IConfigurationSection test = config.GetSection("IntegrationTest");
-            Assert.SkipUnless(test.GetValue<bool>("Enabled") && test.GetValue<bool>("CreateObjects"),
-                "Creates and deletes objects in a live eDirectory. Set IntegrationTest__Enabled=true and IntegrationTest__CreateObjects=true to run it.");
+            await using LiveContainer live = LiveContainer.Prepare();
 
             CancellationToken ct = TestContext.Current.CancellationToken;
             ITestOutputHelper? output = TestContext.Current.TestOutputHelper;
-            string root = $"ou=beryllium-test-{Guid.NewGuid().ToString("N")[..8]},{test["TempParentDn"] ?? "o=org"}";
+            string root = live.Root;
             string user = $"cn=jane,{root}", staff = $"cn=staff,{root}", admins = $"cn=admins,{root}";
 
-            BerylliumOptions options = new();
-            config.GetSection(BerylliumOptions.SectionName).Bind(options);
-            options.PersistPendingEvents = false; // a test run must not leave or replay events in the service's folder
+            BerylliumOptions options = live.Options;
             Credentials? account = options.WriterAccount;
             Assert.True(account is { Dn: not null, Password: not null } && !DN.Comparer.Equals(account.Dn, options.Credentials?.Dn),
                 "Needs Beryllium:WriterAccount with a User other than Beryllium:Credentials and a Password.");
@@ -64,28 +51,24 @@ namespace Beryllium.Tests.Integration
             };
             options.Filters = [filter];
 
-            LdapConnectionFactory factory = new(options, NullLogger<LdapConnectionFactory>.Instance);
             using BerylliumMetrics metrics = new();
             using MetricCapture capture = new(metrics);
-            using LdapConnectionPool pool = new(options, factory, TimeProvider.System,
+            using LdapConnectionPool pool = new(options, live.Factory, TimeProvider.System,
                 new TestOutputLogger<LdapConnectionPool>(output), metrics);
             GroupMembershipResponder responder = new();
             PluginFilterHandler handler = new(filter, responder, options, new TestOutputLogger<PluginFilterHandler>(output), metrics, pool);
-            EventMonitor monitor = new(options, factory, new SingleHandlerFactory(handler), NullLogger<EventMonitor>.Instance);
+            EventMonitor monitor = new(options, live.Factory, new DelegateHandlerFactory(handler), NullLogger<EventMonitor>.Instance);
 
-            using LdapConnection admin = await factory.CreateBoundConnectionAsync(ct);
-            using CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            Task? run = null;
+            await live.CreateAsync(ct);
+            LdapConnection admin = live.Admin;
+            await AddAsync(admin, user, ct, ("objectClass", "inetOrgPerson"), ("sn", "Doe"));
+            await AddAsync(admin, staff, ct, ("objectClass", "groupOfNames"));
+            await AddAsync(admin, admins, ct, ("objectClass", "groupOfNames"));
+
+            await using IAsyncDisposable running = await LiveContainer.StartAsync(monitor, ct);
+
             try
             {
-                await AddAsync(admin, root, ct, ("objectClass", "organizationalUnit"));
-                await AddAsync(admin, user, ct, ("objectClass", "inetOrgPerson"), ("sn", "Doe"));
-                await AddAsync(admin, staff, ct, ("objectClass", "groupOfNames"));
-                await AddAsync(admin, admins, ct, ("objectClass", "groupOfNames"));
-
-                run = monitor.RunAsync(stop.Token);
-                await monitor.Ready.WaitAsync(ReadyTimeout, ct);
-
                 // Joining two groups: each AddValue is its own event and its own response.
                 await ModifyAsync(admin, user, ct, new LdapModification(LdapModification.Add,
                     new LdapAttribute(GroupMembershipResponder.Attribute, [staff, admins])));
@@ -106,17 +89,6 @@ namespace Beryllium.Tests.Integration
             }
             finally
             {
-                await stop.CancelAsync();
-                if (run is not null)
-                {
-                    try
-                    {
-                        await run;
-                    }
-                    catch (OperationCanceledException)
-                    {
-                    }
-                }
                 foreach (HandlerResponse response in responder.Responses)
                 {
                     foreach (ChangeRecord record in response.Records)
@@ -124,7 +96,6 @@ namespace Beryllium.Tests.Integration
                         output?.WriteLine("Answered:\n" + record);
                     }
                 }
-                await LiveDirectory.DeleteTreeAsync(admin, root, output);
             }
         }
 

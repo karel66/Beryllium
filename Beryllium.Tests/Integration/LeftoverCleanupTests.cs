@@ -19,24 +19,16 @@ namespace Beryllium.Tests.Integration
         [Fact]
         public async Task Delete_leftover_test_containers()
         {
-            IConfigurationRoot config = new ConfigurationBuilder()
-                .SetBasePath(AppContext.BaseDirectory)
-                .AddJsonFile("appsettings.json", optional: true)
-                .AddJsonFile("appsettings.Development.json", optional: true)
-                .AddUserSecrets<LeftoverCleanupTests>(optional: true)
-                .AddEnvironmentVariables()
-                .Build();
-
-            IConfigurationSection test = config.GetSection("IntegrationTest");
+            IConfigurationRoot config = LiveDirectory.Configuration();
+            IConfigurationSection test = config.GetSection(LiveDirectory.Section);
             Assert.SkipUnless(test.GetValue<bool>("CleanupLeftovers"),
                 "Deletes leftover ou=beryllium-test-* containers. Set IntegrationTest__CleanupLeftovers=true to run it.");
 
             CancellationToken ct = TestContext.Current.CancellationToken;
             ITestOutputHelper? output = TestContext.Current.TestOutputHelper;
-            string parent = test["TempParentDn"] ?? "o=org";
+            string parent = LiveDirectory.TempParent(config);
 
-            BerylliumOptions options = new();
-            config.GetSection(BerylliumOptions.SectionName).Bind(options);
+            BerylliumOptions options = LiveDirectory.ServiceOptions(config);
             LdapConnectionFactory factory = new(options, NullLogger<LdapConnectionFactory>.Instance);
             using LdapConnection connection = await factory.CreateBoundConnectionAsync(ct);
 

@@ -12,11 +12,4 @@ namespace Beryllium.Diagnostics
         /// <summary>Events waiting now. May throw <see cref="ObjectDisposedException"/> once the queue is gone.</summary>
         int Pending { get; }
     }
-
-    /// <summary>A connection pool whose connections <see cref="BerylliumMetrics"/> reports, tagged with its account.</summary>
-    internal interface IPoolGauge
-    {
-        /// <summary>Open connections, busy and idle; null when the pool has no account.</summary>
-        (string Account, int Busy, int Idle)? Snapshot();
-    }
 }

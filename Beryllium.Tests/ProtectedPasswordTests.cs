@@ -90,7 +90,7 @@ namespace Beryllium.Tests
 
         [Theory]
         [InlineData("not-a-thumbprint", "neither a certificate file nor a certificate thumbprint")]
-        [InlineData("‎00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff 00 11 22 33", "No certificate with thumbprint 00112233445566778899aabbccddeeff00112233")]
+        [InlineData("\u200E00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff 00 11 22 33", "No certificate with thumbprint 00112233445566778899aabbccddeeff00112233")]
         public void An_unknown_certificate_name_is_reported(string name, string message)
         {
             InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => ProtectedPassword.LoadCertificate(name));
@@ -148,6 +148,30 @@ namespace Beryllium.Tests
 
             Assert.Equal(2, Program.RunProtect(["--other"], new StringReader("s3cr3t\n"), new StringWriter(), error, interactive: false, empty));
             Assert.Contains("Unknown argument \"--other\"", error.ToString());
+        }
+
+        [Fact]
+        public void A_protected_password_decrypts_only_to_itself()
+        {
+            string value = ProtectedPassword.Protect("pä$$ wörd", [TestCertificates.Default]);
+            Assert.NotEqual(value, ProtectedPassword.Protect("pä$$ wörd", [TestCertificates.Default])); // a new content key every time
+            Assert.Equal("pä$$ wörd", ProtectedPassword.Unprotect(value));
+            Assert.Throws<InvalidOperationException>(() => ProtectedPassword.Unprotect("pä$$ wörd"));
+        }
+
+        [Fact]
+        public void The_protect_command_writes_a_value_that_decrypts_to_the_password()
+        {
+            StringWriter output = new();
+            StringWriter error = new();
+
+            int exit = Program.Protect(new StringReader("s3cr3t\n"), output, error, interactive: false, [TestCertificates.Default]);
+
+            Assert.Equal(0, exit);
+            string value = output.ToString().Trim();
+            Assert.DoesNotContain("s3cr3t", value);
+            Assert.Equal("s3cr3t", ProtectedPassword.Unprotect(value));
+            Assert.Equal(1, Program.Protect(new StringReader(""), new StringWriter(), error, interactive: false, [TestCertificates.Default]));
         }
     }
 }

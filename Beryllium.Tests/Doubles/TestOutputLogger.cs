@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Logging;
 
-namespace Beryllium.Tests.Integration
+namespace Beryllium.Tests.Doubles
 {
     /// <summary>Writes log lines to the xUnit test output, so live tests show the monitor's own log (including raw events at Debug).</summary>
     internal sealed class TestOutputLogger<T>(ITestOutputHelper? output, LogLevel minimum = LogLevel.Debug) : ILogger<T>

@@ -38,6 +38,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="Beryllium.Tests.Doubles" />
   </ItemGroup>
 
   <ItemGroup>

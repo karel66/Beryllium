@@ -8,7 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 
-using static Beryllium.Tests.ScriptedHandler;
+using static Beryllium.Tests.Doubles.ScriptedHandler;
 
 namespace Beryllium.Tests
 {
@@ -392,21 +392,12 @@ namespace Beryllium.Tests
         [Fact]
         public async Task Disposing_disposes_the_filters_handler()
         {
-            DisposableHandler plugin = new();
+            DisposablePlugin plugin = new();
             (PluginFilterHandler handler, _) = Create(plugin);
 
             await handler.DisposeAsync();
 
             Assert.True(plugin.Disposed);
-        }
-
-        private sealed class DisposableHandler : IDirectoryChangeHandler, IDisposable
-        {
-            public bool Disposed { get; private set; }
-
-            public Task<HandlerResponse?> HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken) => Task.FromResult<HandlerResponse?>(null);
-
-            public void Dispose() => this.Disposed = true;
         }
 
         [Fact]

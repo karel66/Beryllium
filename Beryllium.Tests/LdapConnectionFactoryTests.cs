@@ -151,5 +151,16 @@ namespace Beryllium.Tests
             Assert.Equal(LdapException.LdapTimeout, ex.ResultCode);
             Assert.Contains("StartTLS", ex.LdapErrorMessage);
         }
+
+        [Fact]
+        public async Task A_DN_without_a_password_is_never_bound_anonymously()
+        {
+            BerylliumOptions options = new() { Host = "localhost" };
+            LdapConnectionFactory factory = new(options, NullLogger<LdapConnectionFactory>.Instance);
+
+            InvalidOperationException ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                factory.CreateBoundConnectionAsync("cn=a1,ou=accounts,o=x", "", TestContext.Current.CancellationToken));
+            Assert.Contains("No password configured for cn=a1,ou=accounts,o=x", ex.Message);
+        }
     }
 }

@@ -36,7 +36,7 @@ namespace Beryllium.Tests
         public void A_worker_that_never_started_joins_at_once()
         {
             using CancellationTokenSource session = new();
-            using FilterWorker worker = new(AllUsers, new ThrowingHandler(), NullLogger.Instance, session);
+            using FilterWorker worker = new(AllUsers, new DelegateHandler(), NullLogger.Instance, session);
             worker.Complete();
             Assert.True(worker.Completion.Within(TimeSpan.Zero));
             Assert.False(worker.IsAlive);
@@ -46,7 +46,8 @@ namespace Beryllium.Tests
         public void A_handler_timeout_is_logged_and_the_worker_carries_on()
         {
             using CancellationTokenSource session = new();
-            ThrowingHandler handler = new();
+            Queue<Exception> failures = new([new TaskCanceledException("its own timeout")]);
+            DelegateHandler handler = new((_, _) => failures.TryDequeue(out Exception? failure) ? throw failure : Task.CompletedTask);
             using FilterWorker worker = new(AllUsers, handler, NullLogger.Instance, session);
             EdirEvent e = new((int)EdirEventType.AddValue, 1, EdirEventDataType.ValueEventData, Entry: "cn=a,ou=users,o=x");
             worker.Start();
@@ -100,14 +101,6 @@ namespace Beryllium.Tests
                 }
                 return change.Dn.StartsWith("cn=bad", StringComparison.Ordinal) ? throw new IOException("down") : Task.CompletedTask;
             }
-        }
-
-        private sealed class ThrowingHandler : Beryllium.Handlers.IFilterHandler
-        {
-            public int Calls;
-
-            public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct) =>
-                ++this.Calls == 1 ? throw new TaskCanceledException("HTTP request timed out") : Task.CompletedTask;
         }
     }
 }

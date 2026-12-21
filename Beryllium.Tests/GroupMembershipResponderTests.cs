@@ -126,7 +126,7 @@ namespace Beryllium.Tests
                 new AttributeChange("groupMembership", AttributeChangeKind.Removed, [], [Admins]),
                 new AttributeChange("groupMembership", AttributeChangeKind.Added, [Staff], [])), TestContext.Current.CancellationToken);
 
-            Assert.Equal([$"modify {Admins} delete:member=1", $"modify {Staff} add:member=1"], this._directory.Applied);
+            Assert.Equal([$"modify {Admins} delete:member[1]", $"modify {Staff} add:member[1]"], this._directory.Applied);
             Assert.Single(responder.Responses);
         }
 

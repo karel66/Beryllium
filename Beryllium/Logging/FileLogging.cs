@@ -115,10 +115,10 @@ namespace Beryllium.Logging
                     throw new InvalidOperationException($"{trace.Setting}: {path} is the main log file; give the filter a file of its own.");
                 }
 
-                (FilterTraceFile other, _) = resolved.Find(r => string.Equals(r.Path, path, StringComparison.OrdinalIgnoreCase));
-                if (other is not null)
+                int sameFile = resolved.FindIndex(r => string.Equals(r.Path, path, StringComparison.OrdinalIgnoreCase));
+                if (sameFile >= 0)
                 {
-                    throw new InvalidOperationException($"{trace.Setting}: {path} is already the trace file of filter \"{other.FilterName}\"; each filter needs a file of its own.");
+                    throw new InvalidOperationException($"{trace.Setting}: {path} is already the trace file of filter \"{resolved[sameFile].Trace.FilterName}\"; each filter needs a file of its own.");
                 }
 
                 try

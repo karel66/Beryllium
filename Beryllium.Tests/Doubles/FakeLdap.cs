@@ -1,10 +1,9 @@
 using Beryllium.Ldap;
-using Beryllium.Monitoring;
 using Beryllium.Options;
 
 using Novell.Directory.Ldap;
 
-namespace Beryllium.Tests
+namespace Beryllium.Tests.Doubles
 {
     /// <summary>
     /// A directory for the pool and write-back tests: entries by DN, a log of the operations every connection made, and
@@ -14,7 +13,7 @@ namespace Beryllium.Tests
     {
         public HashSet<string> Entries { get; } = new(StringComparer.Ordinal);
 
-        /// <summary>Operations applied, e.g. "add cn=x,o=org", "modify cn=x,o=org replace:title", "rename cn=x,o=org to cn=y,o=org".</summary>
+        /// <summary>Operations applied, e.g. "add cn=x,o=org objectClass[1]", "modify cn=x,o=org replace:title[1]" (with the number of values), "rename cn=x,o=org to cn=y,o=org".</summary>
         public List<string> Applied { get; } = [];
 
         public List<FakeLdapConnection> Opened { get; } = [];
@@ -44,6 +43,25 @@ namespace Beryllium.Tests
 
         /// <summary>For an operation about to run: an error to throw, and whether the operation is applied first.</summary>
         public Func<string, (Exception? Error, bool AfterApply)> Script { get; set; } = static _ => (null, false);
+
+        /// <summary>
+        /// Sets <see cref="Script"/> so that the first operation starting with <paramref name="prefix"/> fails with
+        /// <paramref name="resultCode"/>: before it is applied, or with <paramref name="afterApply"/> once it is (its answer
+        /// is lost). Every other operation works, the same one tried again included.
+        /// </summary>
+        public void FailOnce(string prefix, int resultCode, bool afterApply)
+        {
+            bool failed = false;
+            this.Script = operation =>
+            {
+                if (failed || !operation.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    return (null, false);
+                }
+                failed = true;
+                return (Error(resultCode), afterApply);
+            };
+        }
 
         /// <summary>
         /// Operations that never get an answer (the task never completes, whatever the token), like a server that takes
@@ -118,7 +136,7 @@ namespace Beryllium.Tests
 
         public Task AddAsync(LdapEntry entry, CancellationToken cancellationToken)
         {
-            string names = string.Join(",", entry.GetAttributeSet().Select(static a => $"{a.Value.Name}={a.Value.Size()}"));
+            string names = string.Join(",", entry.GetAttributeSet().Select(static a => $"{a.Value.Name}[{a.Value.Size()}]"));
             return directory.Run($"add {entry.Dn} {names}", () =>
             {
                 if (!directory.Entries.Add(DN.Normalize(entry.Dn)))
@@ -141,7 +159,7 @@ namespace Beryllium.Tests
 
         public Task ModifyAsync(string dn, LdapModification[] modifications, CancellationToken cancellationToken)
         {
-            string parts = string.Join(" ", modifications.Select(static m => $"{Kind(m.Op)}:{m.Attribute.Name}={m.Attribute.Size()}"));
+            string parts = string.Join(" ", modifications.Select(static m => $"{Kind(m.Op)}:{m.Attribute.Name}[{m.Attribute.Size()}]"));
             return directory.Run($"modify {dn} {parts}", () =>
             {
                 if (!directory.Has(dn))

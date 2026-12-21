@@ -86,21 +86,6 @@ namespace Beryllium.Tests
             }
         }
 
-        private sealed class GatedHandler : IFilterHandler
-        {
-            public readonly ManualResetEventSlim Open = new(false);
-            public readonly ManualResetEventSlim Entered = new(false);
-            public readonly ConcurrentQueue<DirectoryChangeEvent> Handled = new();
-
-            public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct)
-            {
-                this.Entered.Set();
-                this.Open.Wait(ct);
-                this.Handled.Enqueue(change);
-                return Task.CompletedTask;
-            }
-        }
-
         private static PendingEvent Deleted(string dn) =>
             PendingEvent.From(ValueEvent(dn, "-") with { EventType = (int)EdirEventType.DeleteEntry },
                 new ClassifiedEvent(DirectoryChangeType.Delete, dn, null, null), DateTimeOffset.UtcNow);
@@ -221,7 +206,7 @@ namespace Beryllium.Tests
             FilterPipeline users = Unstarted(Users, session);
             FilterPipeline sameFilter = Unstarted(new FilterOptions { Name = "same", BaseDn = "o=x", LdapFilter = Users.LdapFilter }, session);
             int searches = 0;
-            FilterTagLogger logger = new();
+            RecordingLogger<EventMonitor> logger = new();
             using FilterChecker checker = new(null, null, logger, session)
             {
                 CheckOverride = (_, _, _) =>

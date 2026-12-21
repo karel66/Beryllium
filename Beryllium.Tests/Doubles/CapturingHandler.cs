@@ -3,7 +3,7 @@ using System.Threading.Channels;
 using Beryllium.API;
 using Beryllium.Handlers;
 
-namespace Beryllium.Tests.Integration
+namespace Beryllium.Tests.Doubles
 {
     /// <summary>Collects every change the monitor reports, so a test can wait for a specific one.</summary>
     internal sealed class CapturingHandler : IFilterHandler

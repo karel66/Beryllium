@@ -1,13 +1,13 @@
 using Microsoft.Extensions.Logging;
 
-namespace Beryllium.Tests
+namespace Beryllium.Tests.Doubles
 {
-    /// <summary>Keeps every line with the filter it is tagged with (the <c>Filter</c> property, which routes it to the filter's trace file).</summary>
-    internal sealed class FilterTagLogger : ILogger<Monitoring.EventMonitor>
+    /// <summary>Keeps every line logged, and passes it on to <paramref name="next"/>, if any. It may be used from several threads.</summary>
+    internal sealed class RecordingLogger<T>(ILogger<T>? next = null) : ILogger<T>
     {
-        private readonly List<(LogLevel Level, string Message, object? Filter)> _lines = [];
+        private readonly List<LogLine> _lines = [];
 
-        public List<(LogLevel Level, string Message, object? Filter)> Lines
+        public List<LogLine> Lines
         {
             get
             {
@@ -29,8 +29,9 @@ namespace Beryllium.Tests
                 : null;
             lock (this._lines)
             {
-                this._lines.Add((logLevel, formatter(state, exception), filter));
+                this._lines.Add(new LogLine(logLevel, formatter(state, exception), filter, exception));
             }
+            next?.Log(logLevel, eventId, state, exception, formatter);
         }
     }
 }

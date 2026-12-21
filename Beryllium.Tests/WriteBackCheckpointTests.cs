@@ -137,8 +137,8 @@ namespace Beryllium.Tests
             Assert.Equal(1, this._calls);
             Assert.Equal(
                 [
-                    "modify cn=jane,ou=users,o=org replace:title=1", // once: the restart goes on from the add
-                    "add cn=staff,ou=groups,o=org objectClass=1,member=1",
+                    "modify cn=jane,ou=users,o=org replace:title[1]", // once: the restart goes on from the add
+                    "add cn=staff,ou=groups,o=org objectClass[1],member[1]",
                     "rename cn=jane,ou=users,o=org to cn=jane.doe,ou=users,o=org",
                 ], this._directory.Applied);
         }
@@ -170,8 +170,8 @@ namespace Beryllium.Tests
             Assert.Equal(1, this._calls);
             Assert.Equal(
                 [
-                    "modify cn=jane,ou=users,o=org replace:title=1", // once each: the restart goes on from the rename
-                    "add cn=staff,ou=groups,o=org objectClass=1,member=1",
+                    "modify cn=jane,ou=users,o=org replace:title[1]", // once each: the restart goes on from the rename
+                    "add cn=staff,ou=groups,o=org objectClass[1],member[1]",
                     "rename cn=jane,ou=users,o=org to cn=jane.doe,ou=users,o=org",
                 ], this._directory.Applied);
         }

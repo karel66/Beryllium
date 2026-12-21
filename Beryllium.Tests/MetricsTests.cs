@@ -1,6 +1,5 @@
 using Beryllium.API;
 using Beryllium.Diagnostics;
-using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
@@ -154,7 +153,7 @@ namespace Beryllium.Tests
         public void Queue_depths_and_stream_state_follow_the_session()
         {
             using CancellationTokenSource session = new();
-            NoHandler handler = new();
+            DelegateHandler handler = new();
             using FilterWorker worker = new(Users, handler, NullLogger.Instance, session);
             FilterPipeline pipeline = new(Users, [worker], spool: null);
             using FilterChecker checker = new(null, null, NullLogger.Instance, session);
@@ -301,11 +300,6 @@ namespace Beryllium.Tests
         {
             MetricsOptions metrics = new() { OtlpEndpoint = endpoint, OtlpProtocol = protocol };
             Assert.Equal(new Uri(expected), metrics.EffectiveEndpoint());
-        }
-
-        private sealed class NoHandler : IFilterHandler
-        {
-            public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct) => Task.CompletedTask;
         }
     }
 }

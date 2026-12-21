@@ -1,11 +1,13 @@
 using Beryllium.Ldap;
-using Beryllium.Monitoring;
+using Beryllium.Options;
+
+using Microsoft.Extensions.Configuration;
 
 using Novell.Directory.Ldap;
 
 namespace Beryllium.Tests.Integration
 {
-    /// <summary>Helpers for live tests that create objects.</summary>
+    /// <summary>What the live tests share: the settings they run with, and deleting what they created.</summary>
     internal static class LiveDirectory
     {
         /// <summary>
@@ -13,6 +15,36 @@ namespace Beryllium.Tests.Integration
         /// cleanup must never see (and delete) the container of a test that is still running.
         /// </summary>
         public const string Collection = "Live directory";
+
+        /// <summary>The configuration section with the live tests' own settings.</summary>
+        public const string Section = "IntegrationTest";
+
+        /// <summary>The service's appsettings.json, then its Development settings, user secrets and environment variables.</summary>
+        public static IConfigurationRoot Configuration()
+        {
+            return new ConfigurationBuilder()
+                .SetBasePath(AppContext.BaseDirectory)
+                .AddJsonFile("appsettings.json", optional: true)
+                .AddJsonFile("appsettings.Development.json", optional: true)
+                .AddUserSecrets(typeof(LiveDirectory).Assembly, optional: true)
+                .AddEnvironmentVariables()
+                .Build();
+        }
+
+        /// <summary>The service's settings, without its spool: a test run must not leave or replay events in the service's folder.</summary>
+        public static BerylliumOptions ServiceOptions(IConfiguration config)
+        {
+            BerylliumOptions options = new();
+            config.GetSection(BerylliumOptions.SectionName).Bind(options);
+            options.PersistPendingEvents = false;
+            return options;
+        }
+
+        /// <summary>The entry the temporary containers are created under.</summary>
+        public static string TempParent(IConfiguration config)
+        {
+            return config.GetSection(Section)["TempParentDn"] ?? "o=org";
+        }
 
         /// <summary>
         /// Deletes an entry, retrying while eDirectory answers Busy (51). eDirectory finishes a move in the
