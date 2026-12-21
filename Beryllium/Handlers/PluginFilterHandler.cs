@@ -277,7 +277,37 @@ namespace Beryllium.Handlers
         }
 
         private static string Join(IReadOnlyList<string> values) =>
-            "[" + string.Join(", ", values.Select(v => v.Length > MaxValueLength ? v[..MaxValueLength] + "…" : v)) + "]";
+            "[" + string.Join(", ", values.Select(static v => ForLog(v.Length > MaxValueLength ? v[..MaxValueLength] + "…" : v))) + "]";
+
+        /// <summary>
+        /// A value as it goes into a log line: anyone who can change an attribute in a filter's scope chooses its value, and
+        /// the log writes message text as it is, so a line break in a value would start a line that looks like the
+        /// service's own. CR and LF become <c>\r</c> and <c>\n</c>, other line breaks and control characters (but tab)
+        /// <c>\uXXXX</c>, and a backslash is doubled, so the escapes cannot be mistaken for the value's own text.
+        /// </summary>
+        internal static string ForLog(string value)
+        {
+            if (!value.Any(static c => c == '\\' || NeedsEscape(c)))
+            {
+                return value;
+            }
+
+            StringBuilder text = new(value.Length + 8);
+            foreach (char c in value)
+            {
+                _ = c switch
+                {
+                    '\\' => text.Append(@"\\"),
+                    '\r' => text.Append(@"\r"),
+                    '\n' => text.Append(@"\n"),
+                    _ when NeedsEscape(c) => text.Append(@"\u").Append(((int)c).ToString("x4", System.Globalization.CultureInfo.InvariantCulture)),
+                    _ => text.Append(c),
+                };
+            }
+            return text.ToString();
+        }
+
+        private static bool NeedsEscape(char c) => (char.IsControl(c) && c != '\t') || c is '\u2028' or '\u2029';
 
         /// <summary>Disposes the filter's handler, if it is disposable.</summary>
         public async ValueTask DisposeAsync()
