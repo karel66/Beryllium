@@ -8,10 +8,10 @@ namespace Beryllium.Logging
     /// read straight from the configuration; <paramref name="Index"/> is the filter's place in Beryllium:Filters, which
     /// the error messages name.
     /// </summary>
-    public sealed record FilterTraceFile(int Index, string Filter, string Path)
+    public sealed record FilterTraceFile(int Index, string FilterName, string Path)
     {
         /// <summary>The setting this trace file came from, as error messages name it.</summary>
-        public string Setting => $"{BerylliumOptions.SectionName}:Filters:{this.Index}:TraceFile (filter \"{this.Filter}\")";
+        public string Setting => $"{BerylliumOptions.SectionName}:Filters:{this.Index}:TraceFile (filter \"{this.FilterName}\")";
 
         /// <summary>The filters that name a trace file, in the order of Beryllium:Filters. Filters without a name are left to the settings validation.</summary>
         public static List<FilterTraceFile> From(IConfiguration configuration)

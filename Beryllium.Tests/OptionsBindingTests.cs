@@ -52,7 +52,19 @@ namespace Beryllium.Tests
             MonitoredSearch filter = Assert.Single(options.Filters);
             Assert.Equal(SearchScope.OneLevel, filter.Scope);
             Assert.Equal(ChangeTypes.Add | ChangeTypes.Modify | ChangeTypes.PasswordChange, filter.ChangeTypes);
-            Assert.Equal("(objectClass=*)", filter.Filter);
+            Assert.Equal("(objectClass=*)", filter.LdapFilter);
+        }
+
+        [Fact]
+        public void The_Filter_setting_binds_to_LdapFilter()
+        {
+            BerylliumOptions options = Bind(new()
+            {
+                ["Beryllium:Filters:0:Name"] = "users",
+                ["Beryllium:Filters:0:Filter"] = "(objectClass=inetOrgPerson)",
+            });
+
+            Assert.Equal("(objectClass=inetOrgPerson)", Assert.Single(options.Filters).LdapFilter);
         }
 
         [Theory]

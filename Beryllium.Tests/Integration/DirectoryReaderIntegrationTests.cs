@@ -61,7 +61,7 @@ namespace Beryllium.Tests.Integration
                 Name = "users",
                 BaseDn = root,
                 Scope = SearchScope.Subtree,
-                Filter = "(objectClass=inetOrgPerson)",
+                LdapFilter = "(objectClass=inetOrgPerson)",
                 Assembly = TestPlugin.Name,
             };
             options.Filters = [filter];

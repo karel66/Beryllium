@@ -2,104 +2,11 @@ using System.Collections.Concurrent;
 
 using Beryllium.API;
 using Beryllium.Diagnostics;
-using Beryllium.Ldap;
 
 using Novell.Directory.Ldap;
 
 namespace Beryllium.Monitoring
 {
-    /// <summary>Outcome of checking an entry against a filter's LDAP filter.</summary>
-    internal enum FilterCheck
-    {
-        /// <summary>The entry matches (or the filter matches everything).</summary>
-        Match,
-        /// <summary>The entry exists and does not match.</summary>
-        NoMatch,
-        /// <summary>No entry at that DN any more: deleted, renamed or moved since the event.</summary>
-        Gone,
-        /// <summary>The entry cannot be checked (no rights, referral, ...), or the change is a delete.</summary>
-        Unreadable,
-    }
-
-    /// <summary>An event waiting for the filter check of one filter.</summary>
-    internal sealed record CheckItem(FilterGroup Group, PendingEvent Event)
-    {
-        /// <summary>Place in the order events reached the check stage, so leftovers of all checkers are saved in that order.</summary>
-        public long Order { get; init; }
-
-        /// <summary>A rename checked on another checker than its new DN's: completed once it is delivered or discarded.</summary>
-        public TaskCompletionSource? Done { get; init; }
-
-        /// <summary>
-        /// Not an event but a place held on the new DN's checker for a rename checked on <see cref="Holder"/>: the
-        /// entry's later events wait here until <see cref="Hold"/> completes.
-        /// </summary>
-        public Task? Hold { get; init; }
-
-        /// <summary>The checker that has the rename <see cref="Hold"/> waits for.</summary>
-        public FilterChecker? Holder { get; init; }
-    }
-
-    /// <summary>
-    /// The first stage of the pipeline: <see cref="FilterChecker"/> threads shared by all filters. Each event goes to the
-    /// thread chosen by its entry's DN, so an entry's events are checked in event order, whatever the filter. A rename or
-    /// move whose old and new DN fall to different threads is checked on the old DN's thread, after the entry's earlier
-    /// events, while the new DN's thread holds its place: the entry's later events wait there until the rename is
-    /// delivered. (Otherwise a modify of the old DN and the rename that follows it could overtake each other, even with one
-    /// delivery worker.)
-    /// </summary>
-    internal sealed class CheckStage
-    {
-        private readonly FilterChecker[] _checkers;
-        private long _order;
-
-        public CheckStage(IReadOnlyList<FilterChecker> checkers)
-        {
-            if (checkers.Count == 0)
-            {
-                throw new ArgumentException("At least one filter checker is needed.", nameof(checkers));
-            }
-
-            this._checkers = [.. checkers];
-        }
-
-        public IReadOnlyList<FilterChecker> Checkers => this._checkers;
-
-        /// <summary>Queues a new event for the filter check. Waits while the checker's queue is full. Called by one thread.</summary>
-        public void Post(FilterGroup group, PendingEvent e) => Queue(group, e, static (c, item) => c.Post(item));
-
-        /// <summary>
-        /// Queues an event read back from disk, ahead of new ones; one that passed its check before goes on without a new
-        /// one, but in its place. Call before the checkers start.
-        /// </summary>
-        public void Restore(FilterGroup group, PendingEvent e) => Queue(group, e, static (c, item) => c.Restore(item));
-
-        private void Queue(FilterGroup group, PendingEvent e, Action<FilterChecker, CheckItem> add)
-        {
-            CheckItem item = new(group, e) { Order = Interlocked.Increment(ref this._order) };
-            FilterChecker checker = CheckerOf(e.Change.Dn);
-            if (e.Change.PreviousDn is { } previous && CheckerOf(previous) is FilterChecker old && old != checker)
-            {
-                // The new DN's checker holds the place first, so none of the entry's later events gets past it.
-                TaskCompletionSource done = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                add(checker, item with { Hold = done.Task, Holder = old });
-                add(old, item with { Done = done });
-                return;
-            }
-
-            add(checker, item);
-        }
-
-        /// <summary>
-        /// The leftovers of all checkers (<see cref="FilterChecker.TakeLeftovers"/>) in the order the events arrived, so
-        /// they are saved, and read back, in that order.
-        /// </summary>
-        public static List<CheckItem> InOrder(IEnumerable<List<CheckItem>> leftovers) =>
-            [.. leftovers.SelectMany(static l => l).OrderBy(static i => i.Order)];
-
-        private FilterChecker CheckerOf(string dn) => this._checkers[FilterGroup.LaneOf(dn, this._checkers.Length)];
-    }
-
     /// <summary>
     /// Checks events against their filter's LDAP filter as they arrive, on a dedicated thread with one LDAP connection,
     /// and hands those that pass to the filter's delivery workers (<see cref="FilterGroup.Deliver"/>). Checking on
@@ -135,7 +42,6 @@ namespace Beryllium.Monitoring
         private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
         // Used by the checker thread only.
         private readonly Dictionary<string, (FilterCheck Check, string? Unreadable)> _lastChecks = new(StringComparer.Ordinal); // LDAP filter → outcome, and why the entry could not be read
-        private string? _unreadable; // why the last search could not read the entry
         private ClassifiedEvent? _lastChange;
         private volatile LdapConnection? _reader;
         private volatile bool _started;
@@ -170,7 +76,7 @@ namespace Beryllium.Monitoring
                 ServerTimeLimit = 0,
             };
             this._queue = new BlockingCollection<CheckItem>(capacity);
-            this._thread = new Thread(Run) { IsBackground = true, Name = $"Filter check {this.Name}" };
+            this._thread = new Thread(RunThread) { IsBackground = true, Name = $"Filter check {this.Name}" };
         }
 
         /// <summary>Replaces the LDAP search (tests): the outcome of checking a change against a filter.</summary>
@@ -278,11 +184,11 @@ namespace Beryllium.Monitoring
             return left;
         }
 
-        private void Run()
+        private void RunThread()
         {
             try
             {
-                RunChecks();
+                CheckQueue();
             }
             finally
             {
@@ -290,14 +196,14 @@ namespace Beryllium.Monitoring
             }
         }
 
-        private void RunChecks()
+        private void CheckQueue()
         {
             CancellationToken ct = this._session.Token;
             try
             {
                 while (!ct.IsCancellationRequested && !this._halted && this._restored.TryDequeue(out CheckItem? restored))
                 {
-                    Check(restored, ct);
+                    CheckInTurn(restored, ct);
                 }
 
                 if (this._halted)
@@ -307,7 +213,7 @@ namespace Beryllium.Monitoring
 
                 foreach (CheckItem item in this._queue.GetConsumingEnumerable(ct))
                 {
-                    Check(item, ct);
+                    CheckInTurn(item, ct);
                     if (this._halted)
                     {
                         return;
@@ -339,7 +245,11 @@ namespace Beryllium.Monitoring
             }
         }
 
-        private void Check(CheckItem item, CancellationToken ct)
+        /// <summary>
+        /// Checks an event when its turn comes: an event whose place is held for a rename checked on another checker waits
+        /// for that check first.
+        /// </summary>
+        private void CheckInTurn(CheckItem item, CancellationToken ct)
         {
             this._current = item; // kept if the check does not finish, for TakeLeftovers
             if (item.Hold is { } hold)
@@ -357,7 +267,7 @@ namespace Beryllium.Monitoring
             }
             else
             {
-                CheckAsync(item, ct).GetAwaiter().GetResult();
+                CheckAndRouteAsync(item, ct).GetAwaiter().GetResult();
                 _ = (item.Done?.TrySetResult());
             }
             this._current = null;
@@ -400,9 +310,10 @@ namespace Beryllium.Monitoring
             this._current = null;
         }
 
-        private async Task CheckAsync(CheckItem item, CancellationToken ct)
+        /// <summary>Checks an event and hands it to its filter's workers, or discards it when it does not pass.</summary>
+        private async Task CheckAndRouteAsync(CheckItem item, CancellationToken ct)
         {
-            (FilterGroup? group, PendingEvent? e) = item;
+            (FilterGroup group, PendingEvent e) = item;
             if (e.Checked && e.Sequence > 0)
             {
                 group.Deliver(e); // passed its check before it was saved: not checked again
@@ -412,7 +323,7 @@ namespace Beryllium.Monitoring
             ClassifiedEvent change = e.Change;
             FilterCheck check = change.ChangeType == DirectoryChangeType.Delete ? FilterCheck.Unreadable
                 : e.AfterDelete ? FilterCheck.Gone
-                : await CheckOnceAsync(group, change, ct);
+                : await CheckSharedAsync(group, change, ct);
             if (!ShouldReport(change, check))
             {
                 this._logger.LogDebug("[{Filter}] {ChangeType} on {Dn} skipped: {Check} ({LdapFilter})",
@@ -430,7 +341,7 @@ namespace Beryllium.Monitoring
         /// makes it match or not. An entry that cannot be read is logged for each filter, shared answer or not, so each
         /// filter's trace file says why its change was reported on scope alone.
         /// </summary>
-        private async Task<FilterCheck> CheckOnceAsync(FilterGroup group, ClassifiedEvent change, CancellationToken ct)
+        private async Task<FilterCheck> CheckSharedAsync(FilterGroup group, ClassifiedEvent change, CancellationToken ct)
         {
             if (!ReferenceEquals(change, this._lastChange))
             {
@@ -443,12 +354,12 @@ namespace Beryllium.Monitoring
                 return known.Check;
             }
 
-            this._unreadable = null;
-            FilterCheck check = this.CheckOverride is { } checkOverride ? await checkOverride(group, change, ct)
-                : await CheckFilterAsync(group, change, ct);
-            this._lastChecks[group.LdapFilter] = (check, this._unreadable);
-            WarnIfUnreadable(group, change.Dn, check, this._unreadable);
-            return check;
+            (FilterCheck Check, string? Unreadable) outcome = this.CheckOverride is { } checkOverride
+                ? (await checkOverride(group, change, ct), null)
+                : await SearchWithReconnectAsync(group, change, ct);
+            this._lastChecks[group.LdapFilter] = outcome;
+            WarnIfUnreadable(group, change.Dn, outcome.Check, outcome.Unreadable);
+            return outcome.Check;
         }
 
         private void WarnIfUnreadable(FilterGroup group, string dn, FilterCheck check, string? reason)
@@ -527,18 +438,23 @@ namespace Beryllium.Monitoring
             LdapException.LdapTimeout,
         ];
 
-        private async Task<FilterCheck> CheckFilterAsync(FilterGroup group, ClassifiedEvent change, CancellationToken ct)
+        /// <summary>
+        /// Searches the entry with the filter, reconnecting once when the connection is lost. Also returns why the entry
+        /// could not be read, for <see cref="FilterCheck.Unreadable"/>.
+        /// </summary>
+        private async Task<(FilterCheck Check, string? Unreadable)> SearchWithReconnectAsync(FilterGroup group, ClassifiedEvent change,
+            CancellationToken ct)
         {
             if (this._reader is null)
             {
-                return FilterCheck.Match;
+                return (FilterCheck.Match, null);
             }
 
             // A filter that matches everything only needs to know whether a value event's entry still exists
             // (see ShouldReport); other changes are taken as they are.
             if (group.MatchAll && change.ChangeType is not (DirectoryChangeType.Modify or DirectoryChangeType.Other))
             {
-                return FilterCheck.Match;
+                return (FilterCheck.Match, null);
             }
 
             if (!this._reader.Connected && this._connect is not null)
@@ -581,7 +497,7 @@ namespace Beryllium.Monitoring
             }
         }
 
-        private async Task<FilterCheck> SearchAsync(FilterGroup group, string dn, CancellationToken ct)
+        private async Task<(FilterCheck Check, string? Unreadable)> SearchAsync(FilterGroup group, string dn, CancellationToken ct)
         {
             try
             {
@@ -595,17 +511,16 @@ namespace Beryllium.Monitoring
                     try { _ = await results.NextAsync(ct); found = true; }
                     catch (LdapReferralException) { /* continuation reference, not an entry */ }
                 }
-                return found ? FilterCheck.Match : FilterCheck.NoMatch;
+                return (found ? FilterCheck.Match : FilterCheck.NoMatch, null);
             }
             catch (LdapException ex) when (ex.ResultCode is LdapException.NoSuchObject or LdapException.InvalidDnSyntax)
             {
-                return FilterCheck.Gone;
+                return (FilterCheck.Gone, null);
             }
             catch (LdapException ex) when (EntryLevelErrors.Contains(ex.ResultCode))
             {
-                // Logged by CheckOnceAsync, for each filter that shares this search.
-                this._unreadable = $"LDAP result {ex.ResultCode}: {ex.LdapErrorMessage ?? ex.Message}";
-                return FilterCheck.Unreadable;
+                // Logged by CheckSharedAsync, for each filter that shares this search.
+                return (FilterCheck.Unreadable, $"LDAP result {ex.ResultCode}: {ex.LdapErrorMessage ?? ex.Message}");
             }
         }
 

@@ -259,17 +259,17 @@ namespace Beryllium.Monitoring
             this._logger.LogInformation("Events not handled yet are kept in {Path}", store.DatabasePath);
 
             HashSet<string> configured = this._options.Filters.Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
-            foreach ((string filter, (int pending, int poison)) in store.Counts())
+            foreach ((string filterName, (int pending, int poison)) in store.Counts())
             {
-                if (!configured.Contains(filter) && pending > 0)
+                if (!configured.Contains(filterName) && pending > 0)
                 {
                     this._logger.LogWarning("{Count} events of filter \"{Filter}\", which is no longer configured, are kept in {Path} and not handled",
-                        pending, filter, store.DatabasePath);
+                        pending, filterName, store.DatabasePath);
                 }
 
                 if (poison > 0)
                 {
-                    this._logger.LogWarning("[{Filter}] {Count} events are set aside in the poison_events table of {Path}", filter, poison, store.DatabasePath);
+                    this._logger.LogWarning("[{Filter}] {Count} events are set aside in the poison_events table of {Path}", filterName, poison, store.DatabasePath);
                 }
             }
             return store;
@@ -290,7 +290,7 @@ namespace Beryllium.Monitoring
                 stream = await this.StartStream(channel.Writer, ct);
                 DateTimeOffset streamOpenedAt = this._time.GetUtcNow();
 
-                void endSession() { try { readerStop.Cancel(); } catch (ObjectDisposedException) { } }
+                void EndSession() { try { readerStop.Cancel(); } catch (ObjectDisposedException) { } }
 
                 // Filter checks: shared by all filters, one LDAP connection each.
                 int checkerCount = Math.Clamp(this._options.FilterCheckWorkers, 1, MonitoredSearch.MaxWorkers);
@@ -299,7 +299,7 @@ namespace Beryllium.Monitoring
                 {
                     LdapConnection? reader = await this.ConnectReader(ct);
                     checkers.Add(new FilterChecker(reader, reader is null ? null : async token => (await this.ConnectReader(token))!,
-                        this._logger, checkStop, checkTimeout, endSession, lane, checkerCount)
+                        this._logger, checkStop, checkTimeout, EndSession, lane, checkerCount)
                     { CheckOverride = this.CheckOverride });
                 }
                 checks = new CheckStage(checkers);

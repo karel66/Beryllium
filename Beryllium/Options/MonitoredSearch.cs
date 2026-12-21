@@ -5,7 +5,7 @@ namespace Beryllium.Options
 {
     /// <summary>
     /// A subtree to report on. eDirectory events are server-wide; only events for entries under
-    /// <see cref="BaseDn"/> (per <see cref="Scope"/>) that match <see cref="Filter"/> are reported.
+    /// <see cref="BaseDn"/> (per <see cref="Scope"/>) that match <see cref="LdapFilter"/> are reported.
     /// </summary>
     public sealed class MonitoredSearch
     {
@@ -21,9 +21,11 @@ namespace Beryllium.Options
 
         /// <summary>
         /// LDAP filter an entry must match. Checked per event with a base search on the entry (skipped for
-        /// "(objectClass=*)"); deletes and entries that can no longer be read are reported on scope alone.
+        /// "(objectClass=*)"); deletes and entries that can no longer be read are reported on scope alone. Its setting is
+        /// <c>Filter</c>; the property says which kind of filter it is, since "filter" is also the whole entry.
         /// </summary>
-        public string Filter { get; set; } = "(objectClass=*)";
+        [ConfigurationKeyName("Filter")]
+        public string LdapFilter { get; set; } = "(objectClass=*)";
 
         /// <summary>Attributes to monitor. Empty = all user attributes.</summary>
         public List<string> Attributes { get; set; } = [];
@@ -88,7 +90,7 @@ namespace Beryllium.Options
                 yield return $"{at}:BaseDn (filter \"{this.Name}\"): \"{this.BaseDn}\" is not an LDAP DN (ou=unit,o=org).";
             }
 
-            if (FilterProblem(this.Filter) is { } filter)
+            if (FilterProblem(this.LdapFilter) is { } filter)
             {
                 yield return $"{at}:Filter (filter \"{this.Name}\"): {filter}";
             }
@@ -102,21 +104,21 @@ namespace Beryllium.Options
         public override string ToString() => $"{this.Name} → {this.Assembly}";
 
         /// <summary>Why an LDAP filter does not parse (as the filter check would send it), or null. Empty matches everything.</summary>
-        internal static string? FilterProblem(string? filter)
+        internal static string? FilterProblem(string? ldapFilter)
         {
-            if (string.IsNullOrWhiteSpace(filter))
+            if (string.IsNullOrWhiteSpace(ldapFilter))
             {
                 return null;
             }
 
             try
             {
-                _ = new Novell.Directory.Ldap.Rfc2251.RfcFilter(filter);
+                _ = new Novell.Directory.Ldap.Rfc2251.RfcFilter(ldapFilter);
                 return null;
             }
             catch (Novell.Directory.Ldap.LdapException ex)
             {
-                return $"\"{filter}\" is not a valid LDAP filter: {ex.LdapErrorMessage ?? ex.Message}";
+                return $"\"{ldapFilter}\" is not a valid LDAP filter: {ex.LdapErrorMessage ?? ex.Message}";
             }
         }
     }

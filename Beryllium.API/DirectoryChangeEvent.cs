@@ -5,9 +5,10 @@ namespace Beryllium.API
     /// these (for example a replace gives one Removed change per old value, one for the attribute and one
     /// Added change per new value).
     /// </summary>
+    /// <param name="FilterName">The <c>Name</c> of the filter that reports the change.</param>
     /// <param name="DetectedAt">When the service received the event.</param>
     public sealed record DirectoryChangeEvent(
-        string SearchName,
+        string FilterName,
         DirectoryChangeType ChangeType,
         string Dn,
         string? PreviousDn,

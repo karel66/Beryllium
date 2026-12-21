@@ -95,7 +95,7 @@ namespace Beryllium.Handlers
 
             this._logger.LogInformation(
                 "[{Filter}] {ChangeType} ({EventType}) {Dn}{PreviousDn}{Details} by {Perpetrator} at {ChangeTime:u} (event {EventId})",
-                change.SearchName,
+                change.FilterName,
                 change.ChangeType,
                 change.EventType,
                 change.Dn,

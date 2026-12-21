@@ -19,16 +19,16 @@ namespace Beryllium.Monitoring
 
         private readonly MonitoredSearch _filter;
         private readonly HashSet<string>? _monitored; // null: every attribute
-        private readonly FilterWorker[] _lanes;
+        private readonly FilterWorker[] _workers;
         private readonly ILogger _logger;
         private bool _spoolFailing;
 
-        /// <param name="lanes">The filter's workers, lane 0 first; all share the filter, handler and spool.</param>
-        public FilterGroup(MonitoredSearch filter, IReadOnlyList<FilterWorker> lanes, EventSpool? spool, ILogger? logger = null)
+        /// <param name="workers">The filter's workers, lane 0 first; all share the filter, handler and spool.</param>
+        public FilterGroup(MonitoredSearch filter, IReadOnlyList<FilterWorker> workers, EventSpool? spool, ILogger? logger = null)
         {
-            if (lanes.Count == 0)
+            if (workers.Count == 0)
             {
-                throw new ArgumentException("A filter needs at least one worker.", nameof(lanes));
+                throw new ArgumentException("A filter needs at least one worker.", nameof(workers));
             }
 
             this.Name = filter.Name;
@@ -36,9 +36,9 @@ namespace Beryllium.Monitoring
             this._monitored = filter.Attributes.Count == 0 || filter.Attributes.Contains("*")
                 ? null
                 : new HashSet<string>(filter.Attributes, StringComparer.OrdinalIgnoreCase);
-            this.MatchAll = string.IsNullOrWhiteSpace(filter.Filter) || filter.Filter.Trim().Equals(MatchAllFilter, StringComparison.OrdinalIgnoreCase);
-            this.LdapFilter = this.MatchAll ? MatchAllFilter : filter.Filter;
-            this._lanes = [.. lanes];
+            this.MatchAll = string.IsNullOrWhiteSpace(filter.LdapFilter) || filter.LdapFilter.Trim().Equals(MatchAllFilter, StringComparison.OrdinalIgnoreCase);
+            this.LdapFilter = this.MatchAll ? MatchAllFilter : filter.LdapFilter;
+            this._workers = [.. workers];
             this.Spool = spool;
             this._logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
         }
@@ -53,10 +53,10 @@ namespace Beryllium.Monitoring
 
         public EventSpool? Spool { get; }
 
-        public IReadOnlyList<FilterWorker> Lanes => this._lanes;
+        public IReadOnlyList<FilterWorker> Workers => this._workers;
 
-        /// <summary>Events waiting in memory for delivery, in all lanes.</summary>
-        public int Pending => this._lanes.Sum(static l => l.Pending);
+        /// <summary>Events waiting in memory for delivery, in all workers.</summary>
+        public int Pending => this._workers.Sum(static w => w.Pending);
 
         /// <summary>Cheap checks done on the reader side: base DN and scope, change type and attribute.</summary>
         public bool Accepts(ClassifiedEvent change) =>
@@ -76,7 +76,7 @@ namespace Beryllium.Monitoring
         };
 
         /// <summary>An event passed the filter check: saved (as checked) and queued on its entry's lane.</summary>
-        public void Deliver(PendingEvent e) => this._lanes[LaneOf(e.Change.Dn, this._lanes.Length)].Post(e);
+        public void Deliver(PendingEvent e) => this._workers[LaneOf(e.Change.Dn, this._workers.Length)].Post(e);
 
         /// <summary>An event did not pass the filter check: forgotten (its file deleted if it was read back from disk).</summary>
         public void Discard(PendingEvent e) => this.Spool?.Remove(e);
@@ -163,9 +163,9 @@ namespace Beryllium.Monitoring
         /// The lane for an entry: a hash of its normalized DN that is the same in every run (FNV-1a), so events replayed
         /// after a restart go to the same lane as the entry's new ones.
         /// </summary>
-        internal static int LaneOf(string dn, int lanes)
+        internal static int LaneOf(string dn, int count)
         {
-            if (lanes <= 1)
+            if (count <= 1)
             {
                 return 0;
             }
@@ -175,7 +175,7 @@ namespace Beryllium.Monitoring
             {
                 hash = (hash ^ c) * 16777619;
             }
-            return (int)(hash % (uint)lanes);
+            return (int)(hash % (uint)count);
         }
     }
 }

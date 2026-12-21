@@ -72,7 +72,7 @@ namespace Beryllium.Monitoring
             }
             if (e.Sequence > 0 && e.Checked)
             {
-                this._spool.After(e, Enqueue);
+                this._spool.AfterCommitted(e, Enqueue);
             }
             else if (e.Sequence == 0)
             {
@@ -110,7 +110,7 @@ namespace Beryllium.Monitoring
 
         private void Enqueue(PendingEvent e)
         {
-            if (Write(e))
+            if (TryQueue(e))
             {
                 return;
             }
@@ -127,7 +127,7 @@ namespace Beryllium.Monitoring
 
         public int Pending => Volatile.Read(ref this._pending);
 
-        private bool Write(PendingEvent e)
+        private bool TryQueue(PendingEvent e)
         {
             _ = Interlocked.Increment(ref this._pending);
             if (this._queue.Writer.TryWrite(e))
@@ -187,11 +187,11 @@ namespace Beryllium.Monitoring
 
         private async Task ProcessAsync(PendingEvent e, CancellationToken ct)
         {
-            ClassifiedEvent change = e.Change;
+            ClassifiedEvent classified = e.Change;
             DateTimeOffset detectedAt = e.ReceivedAt;
-            DirectoryChangeEvent directoryChange = new(
-                this._filter.Name, change.ChangeType, change.Dn, change.PreviousDn, detectedAt,
-                change.Attribute is null ? [] : [change.Attribute])
+            DirectoryChangeEvent change = new(
+                this._filter.Name, classified.ChangeType, classified.Dn, classified.PreviousDn, detectedAt,
+                classified.Attribute is null ? [] : [classified.Attribute])
             {
                 EventType = e.TypeName,
                 DeliveryId = e.DeliveryId,
@@ -207,13 +207,13 @@ namespace Beryllium.Monitoring
             try
             {
                 SpoolCheckpoint? checkpoint = this._spool is { } spool && e.Sequence > 0 ? new SpoolCheckpoint(this, spool, e) : null;
-                await this._handler.HandleAsync(directoryChange, checkpoint, ct);
+                await this._handler.HandleAsync(change, checkpoint, ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 // Includes a handler's own timeouts (TaskCanceledException): only the service stopping stops the worker.
                 this._logger.LogError(ex, "[{Filter}] {Handler} failed for {ChangeType} {Dn}",
-                    this._filter.Name, this._handler.Name, directoryChange.ChangeType, directoryChange.Dn);
+                    this._filter.Name, this._handler.Name, change.ChangeType, change.Dn);
             }
         }
 

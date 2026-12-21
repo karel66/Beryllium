@@ -62,7 +62,7 @@ namespace Beryllium.Tests.Integration
                     Name = "password-test",
                     BaseDn = root,
                     Scope = SearchScope.Subtree,
-                    Filter = "(objectClass=inetOrgPerson)",
+                    LdapFilter = "(objectClass=inetOrgPerson)",
                 },
             ];
 

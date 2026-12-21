@@ -26,26 +26,25 @@ namespace Beryllium.Ldap
         /// <summary>Connects, binds and registers for events. Returns once the server accepted the request.</summary>
         public async Task StartAsync(ChannelWriter<EdirEvent> writer, CancellationToken ct)
         {
-            BerylliumOptions o = this._options;
             this._connection = await this._connectionFactory.CreateBoundConnectionAsync(ct);
 
-            int[] eventTypes = [.. o.EffectiveEventTypes.Select(t => (int)t).Distinct()];
+            int[] eventTypes = [.. this._options.EffectiveEventTypes.Select(t => (int)t).Distinct()];
             LdapExtendedOperation request = new(
                 EdirEvents.MonitorEventsRequestOid,
                 EdirEvents.EncodeMonitorRequest(eventTypes, EdirEventResultType.Success));
 
             LdapResponseQueue queue = await LdapConnectionFactory.Limited(
                 () => this._connection.ExtendedOperationAsync(request, null, null, ct),
-                this._connection, TimeSpan.FromSeconds(Math.Max(1, o.ConnectTimeoutSeconds)), "Monitor Events request", ct, this._time);
+                this._connection, TimeSpan.FromSeconds(Math.Max(1, this._options.ConnectTimeoutSeconds)), "Monitor Events request", ct, this._time);
 
             this._logger.LogInformation("Monitoring eDirectory events on {Host}:{Port}: {Types}",
-                o.Host, o.Port, string.Join(", ", eventTypes.Select(t => new EdirEvent(t, 0, 0).TypeName)));
+                this._options.Host, this._options.Port, string.Join(", ", eventTypes.Select(t => new EdirEvent(t, 0, 0).TypeName)));
 
             // GetResponse() blocks, so read on a dedicated thread.
             this._pumpThread = new Thread(() => Pump(queue, writer)) { IsBackground = true, Name = "eDirectory event stream" };
             this._pumpThread.Start();
 
-            if (o.KeepAliveSeconds > 0)
+            if (this._options.KeepAliveSeconds > 0)
             {
                 this._keepAlive = KeepAliveAsync(writer, this._cts.Token);
             }

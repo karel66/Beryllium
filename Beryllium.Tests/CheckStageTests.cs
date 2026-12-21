@@ -18,7 +18,7 @@ namespace Beryllium.Tests
     /// </summary>
     public sealed class CheckStageTests : IDisposable
     {
-        private static readonly MonitoredSearch Users = new() { Name = "users", BaseDn = "ou=users,o=x", Filter = "(title=x)" };
+        private static readonly MonitoredSearch Users = new() { Name = "users", BaseDn = "ou=users,o=x", LdapFilter = "(title=x)" };
 
         private readonly string _dir = Path.Combine(Path.GetTempPath(), "beryllium-checks-" + Guid.NewGuid().ToString("N"));
 
@@ -66,7 +66,7 @@ namespace Beryllium.Tests
 
             public void Start()
             {
-                this.Group.Lanes[0].Start();
+                this.Group.Workers[0].Start();
                 this.Checker.Start();
             }
 
@@ -74,14 +74,14 @@ namespace Beryllium.Tests
             {
                 this.Checker.Complete();
                 Assert.True(this.Checker.Completion.Within(TimeSpan.FromSeconds(10)));
-                this.Group.Lanes[0].Complete();
-                Assert.True(this.Group.Lanes[0].Completion.Within(TimeSpan.FromSeconds(10)));
+                this.Group.Workers[0].Complete();
+                Assert.True(this.Group.Workers[0].Completion.Within(TimeSpan.FromSeconds(10)));
             }
 
             public void Dispose()
             {
                 this.Checker.Dispose();
-                this.Group.Lanes[0].Dispose();
+                this.Group.Workers[0].Dispose();
                 this.Session.Dispose();
             }
         }
@@ -152,8 +152,8 @@ namespace Beryllium.Tests
             CheckAll(checker, [(group, MailRemoved(dn, "1") with { AfterDelete = true }), (group, MailRemoved(dn, "2"))]);
 
             Assert.Equal(["2"], searched);
-            Assert.Equal(1, group.Lanes[0].Pending); // the removal after the delete is not reported
-            group.Lanes[0].Dispose();
+            Assert.Equal(1, group.Workers[0].Pending); // the removal after the delete is not reported
+            group.Workers[0].Dispose();
         }
 
         [Fact]
@@ -161,15 +161,15 @@ namespace Beryllium.Tests
         {
             using CancellationTokenSource session = new();
             FilterGroup users = Unstarted(Users, session);
-            FilterGroup sameFilter = Unstarted(new MonitoredSearch { Name = "same", BaseDn = "o=x", Filter = Users.Filter }, session);
-            FilterGroup otherFilter = Unstarted(new MonitoredSearch { Name = "other", BaseDn = "o=x", Filter = "(title=y)" }, session);
+            FilterGroup sameFilter = Unstarted(new MonitoredSearch { Name = "same", BaseDn = "o=x", LdapFilter = Users.LdapFilter }, session);
+            FilterGroup otherFilter = Unstarted(new MonitoredSearch { Name = "other", BaseDn = "o=x", LdapFilter = "(title=y)" }, session);
             ConcurrentQueue<string> searched = new();
             using FilterChecker checker = new(null, null, NullLogger.Instance, session)
             {
                 CheckOverride = (group, _, _) =>
                 {
                     searched.Enqueue(group.LdapFilter);
-                    return Task.FromResult(group.LdapFilter == Users.Filter ? FilterCheck.Match : FilterCheck.NoMatch);
+                    return Task.FromResult(group.LdapFilter == Users.LdapFilter ? FilterCheck.Match : FilterCheck.NoMatch);
                 },
             };
             const string dn = "cn=nicole,ou=users,o=x";
@@ -180,13 +180,13 @@ namespace Beryllium.Tests
 
             CheckAll(checker, [.. Each(first), .. Each(second)]);
 
-            Assert.Equal([Users.Filter, "(title=y)", Users.Filter, "(title=y)"], searched); // once per event and filter
-            Assert.Equal(2, users.Lanes[0].Pending);
-            Assert.Equal(2, sameFilter.Lanes[0].Pending);
-            Assert.Equal(0, otherFilter.Lanes[0].Pending);
+            Assert.Equal([Users.LdapFilter, "(title=y)", Users.LdapFilter, "(title=y)"], searched); // once per event and filter
+            Assert.Equal(2, users.Workers[0].Pending);
+            Assert.Equal(2, sameFilter.Workers[0].Pending);
+            Assert.Equal(0, otherFilter.Workers[0].Pending);
             foreach (FilterGroup group in new[] { users, sameFilter, otherFilter })
             {
-                group.Lanes[0].Dispose();
+                group.Workers[0].Dispose();
             }
         }
 
@@ -196,7 +196,7 @@ namespace Beryllium.Tests
             // The search is shared, the warning is not: each filter's trace file says why its change came on scope alone.
             using CancellationTokenSource session = new();
             FilterGroup users = Unstarted(Users, session);
-            FilterGroup sameFilter = Unstarted(new MonitoredSearch { Name = "same", BaseDn = "o=x", Filter = Users.Filter }, session);
+            FilterGroup sameFilter = Unstarted(new MonitoredSearch { Name = "same", BaseDn = "o=x", LdapFilter = Users.LdapFilter }, session);
             int searches = 0;
             FilterTagLogger logger = new();
             using FilterChecker checker = new(null, null, logger, session)
@@ -215,10 +215,10 @@ namespace Beryllium.Tests
             Assert.Equal(["users", "same"], logger.Lines
                 .Where(static l => l.Level == Microsoft.Extensions.Logging.LogLevel.Warning && l.Message.Contains("Cannot read", StringComparison.Ordinal))
                 .Select(static l => l.Filter));
-            Assert.Equal(1, users.Lanes[0].Pending);
-            Assert.Equal(1, sameFilter.Lanes[0].Pending);
-            users.Lanes[0].Dispose();
-            sameFilter.Lanes[0].Dispose();
+            Assert.Equal(1, users.Workers[0].Pending);
+            Assert.Equal(1, sameFilter.Workers[0].Pending);
+            users.Workers[0].Dispose();
+            sameFilter.Workers[0].Dispose();
         }
 
         [Fact]
@@ -357,7 +357,7 @@ namespace Beryllium.Tests
             FilterChecker[] checkers = [.. Enumerable.Range(0, 2).Select(i =>
                 new FilterChecker(null, null, NullLogger.Instance, session, lane: i, lanes: 2) { CheckOverride = Check })];
             CheckStage checks = new(checkers);
-            group.Lanes[0].Start();
+            group.Workers[0].Start();
             foreach (FilterChecker checker in checkers)
             {
                 checker.Start();
@@ -373,8 +373,8 @@ namespace Beryllium.Tests
                 checker.Complete();
                 Assert.True(checker.Completion.Within(TimeSpan.FromSeconds(10)));
             }
-            group.Lanes[0].Complete();
-            Assert.True(group.Lanes[0].Completion.Within(TimeSpan.FromSeconds(10)));
+            group.Workers[0].Complete();
+            Assert.True(group.Workers[0].Completion.Within(TimeSpan.FromSeconds(10)));
 
             Assert.Equal(["before", "rename", "after"],
                 receiver.Handled.Select(c => c.ChangeType == DirectoryChangeType.ModDn ? "rename" : c.AttributeChanges[0].AddedValues[0]));
@@ -382,7 +382,7 @@ namespace Beryllium.Tests
             {
                 checker.Dispose();
             }
-            group.Lanes[0].Dispose();
+            group.Workers[0].Dispose();
         }
 
         [Fact]
@@ -403,7 +403,7 @@ namespace Beryllium.Tests
             checks.Post(group, Mail(old, "before"));
             checks.Post(group, Rename(old, renamed));
             checks.Post(group, Mail(renamed, "after"));
-            group.Lanes[0].Start();
+            group.Workers[0].Start();
             foreach (FilterChecker checker in checkers)
             {
                 checker.Start();
@@ -418,12 +418,12 @@ namespace Beryllium.Tests
             List<CheckItem> left = CheckStage.InOrder(checkers.Select(c => c.TakeLeftovers()));
             Assert.Equal(["before", "rename", "after"],
                 left.Select(i => i.Event.Change.ChangeType == DirectoryChangeType.ModDn ? "rename" : i.Event.Change.Attribute!.AddedValues[0]));
-            group.Lanes[0].Complete();
+            group.Workers[0].Complete();
             foreach (FilterChecker checker in checkers)
             {
                 checker.Dispose();
             }
-            group.Lanes[0].Dispose();
+            group.Workers[0].Dispose();
         }
 
         [Fact]
@@ -442,7 +442,7 @@ namespace Beryllium.Tests
             BerylliumOptions options = new()
             {
                 Host = "ldap.test",
-                Filters = [new MonitoredSearch { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, Filter = filter }],
+                Filters = [new MonitoredSearch { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, LdapFilter = filter }],
             };
 
             string failure = Assert.Single(new SettingsValidator().Validate(null, options).Failures!);
@@ -460,7 +460,7 @@ namespace Beryllium.Tests
             BerylliumOptions options = new()
             {
                 Host = "ldap.test",
-                Filters = [new MonitoredSearch { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, Filter = filter }],
+                Filters = [new MonitoredSearch { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, LdapFilter = filter }],
             };
 
             Assert.True(new SettingsValidator().Validate(null, options).Succeeded);

@@ -76,7 +76,7 @@ namespace Beryllium.Tests
 
         private static void StartAll(FilterGroup group)
         {
-            foreach (FilterWorker lane in group.Lanes)
+            foreach (FilterWorker lane in group.Workers)
             {
                 lane.Start();
             }
@@ -84,12 +84,12 @@ namespace Beryllium.Tests
 
         private static void CompleteAndJoin(FilterGroup group)
         {
-            foreach (FilterWorker lane in group.Lanes)
+            foreach (FilterWorker lane in group.Workers)
             {
                 lane.Complete();
             }
 
-            foreach (FilterWorker lane in group.Lanes)
+            foreach (FilterWorker lane in group.Workers)
             {
                 Assert.True(lane.Completion.Within(TimeSpan.FromSeconds(10)));
             }
@@ -141,7 +141,7 @@ namespace Beryllium.Tests
             Assert.Equal(2, maxInside);
             Assert.Equal(["1", "2", "3", "4", "5"], handled.Where(h => h.Dn == a).Select(h => h.Value));
             Assert.Equal(["1", "2", "3", "4", "5"], handled.Where(h => h.Dn == b).Select(h => h.Value));
-            foreach (FilterWorker lane in group.Lanes)
+            foreach (FilterWorker lane in group.Workers)
             {
                 lane.Dispose();
             }
@@ -159,7 +159,7 @@ namespace Beryllium.Tests
                 group.Post(ValueEvent(a, "1"), Mail(a, "1"));
                 group.Post(ValueEvent(b, "1"), Mail(b, "1"));
                 group.Post(ValueEvent(a, "2"), Mail(a, "2"));
-                foreach (FilterWorker lane in group.Lanes)
+                foreach (FilterWorker lane in group.Workers)
                 {
                     lane.Dispose();
                 }
@@ -176,8 +176,8 @@ namespace Beryllium.Tests
             FilterGroup nextGroup = Group(handler, next, reopened);
             Assert.Equal(3, nextGroup.RestorePending());
             // Each entry's events wait on its own lane.
-            Assert.Equal(2, nextGroup.Lanes[FilterGroup.LaneOf(a, Users.Workers)].Pending);
-            Assert.Equal(1, nextGroup.Lanes[FilterGroup.LaneOf(b, Users.Workers)].Pending);
+            Assert.Equal(2, nextGroup.Workers[FilterGroup.LaneOf(a, Users.Workers)].Pending);
+            Assert.Equal(1, nextGroup.Workers[FilterGroup.LaneOf(b, Users.Workers)].Pending);
             StartAll(nextGroup);
             nextGroup.Post(ValueEvent(a, "3"), Mail(a, "3"));
             CompleteAndJoin(nextGroup);
@@ -185,7 +185,7 @@ namespace Beryllium.Tests
             Assert.Equal(["1", "2", "3"], handled.Where(h => h.Dn == a).Select(h => h.Value));
             Assert.Equal([true, true, false], handled.Where(h => h.Dn == a).Select(h => h.Replayed));
             Assert.Equal(0, reopened.Count);
-            foreach (FilterWorker lane in nextGroup.Lanes)
+            foreach (FilterWorker lane in nextGroup.Workers)
             {
                 lane.Dispose();
             }

@@ -60,7 +60,7 @@ namespace Beryllium.Tests.Integration
                     Name = "rename-move-test",
                     BaseDn = root,
                     Scope = SearchScope.Subtree,
-                    Filter = "(objectClass=organizationalRole)",
+                    LdapFilter = "(objectClass=organizationalRole)",
                 },
             ];
 

@@ -390,7 +390,7 @@ namespace Beryllium.Tests
             {
                 lock (handled)
                 {
-                    handled.Add((change.SearchName, change.Dn));
+                    handled.Add((change.FilterName, change.Dn));
                     if (handled.Count == 2)
                     {
                         bothDone.TrySetResult();
@@ -489,7 +489,7 @@ namespace Beryllium.Tests
                 Filters =
                 [
                     new() { Name = "healthy", BaseDn = "ou=users,o=x" },
-                    new() { Name = "faulty", BaseDn = "ou=users,o=x", Filter = "(objectClass=Person)" },
+                    new() { Name = "faulty", BaseDn = "ou=users,o=x", LdapFilter = "(objectClass=Person)" },
                 ],
             };
             TaskCompletionSource enteredHealthy = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -704,7 +704,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PersistPendingEvents = false,
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", Filter = "(title=x)" }],
+                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", LdapFilter = "(title=x)" }],
             };
             TaskCompletionSource checking = new(TaskCreationOptions.RunContinuationsAsynchronously);
             FilterTagLogger logger = new();
@@ -751,7 +751,7 @@ namespace Beryllium.Tests
                 PendingEventsDirectory = this._dir,
                 ReconnectDelaySeconds = 1,
                 FilterCheckWorkers = 1,
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", Filter = "(title=x)" }],
+                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", LdapFilter = "(title=x)" }],
             };
             TaskCompletionSource afterHandled = new(TaskCreationOptions.RunContinuationsAsynchronously);
             List<(string Dn, DirectoryChangeType Type)> handled = [];

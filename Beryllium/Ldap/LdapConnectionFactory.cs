@@ -43,7 +43,6 @@ namespace Beryllium.Ldap
         /// <summary>A connection bound with the given credentials (null or empty DN: anonymous).</summary>
         public async Task<LdapConnection> CreateBoundConnectionAsync(string? bindDn, string? bindPassword, CancellationToken ct)
         {
-            BerylliumOptions o = this._options;
             bool anonymous = string.IsNullOrWhiteSpace(bindDn);
             // A DN with an empty password is an unauthenticated bind, which LDAP servers accept as anonymous.
             if (!anonymous && string.IsNullOrEmpty(bindPassword))
@@ -51,30 +50,30 @@ namespace Beryllium.Ldap
                 throw new InvalidOperationException($"No password configured for {bindDn}; refusing to bind without one.");
             }
 
-            if (!o.UseSsl && !o.UseStartTls && !anonymous && !o.AllowCleartextBind)
+            if (!this._options.UseSsl && !this._options.UseStartTls && !anonymous && !this._options.AllowCleartextBind)
             {
                 throw new InvalidOperationException(
                     "Refusing to send bind credentials over an unencrypted connection. Enable UseSsl or UseStartTls.");
             }
 
-            if (o.IgnoreCertificateErrors && !this._warnedAboutCertificates)
+            if (this._options.IgnoreCertificateErrors && !this._warnedAboutCertificates)
             {
                 this._warnedAboutCertificates = true;
                 logger.LogWarning("Server certificate validation is DISABLED (IgnoreCertificateErrors=true).");
             }
 
             LdapConnectionOptions connectionOptions = new LdapConnectionOptions().ConfigureRemoteCertificateValidationCallback(ValidateCertificate);
-            if (o.UseSsl)
+            if (this._options.UseSsl)
             {
                 _ = connectionOptions.UseSsl();
             }
 
-            LdapConnection connection = new(connectionOptions) { ConnectionTimeout = o.ConnectTimeoutSeconds * 1000 };
-            TimeSpan limit = TimeSpan.FromSeconds(Math.Max(1, o.ConnectTimeoutSeconds));
+            LdapConnection connection = new(connectionOptions) { ConnectionTimeout = this._options.ConnectTimeoutSeconds * 1000 };
+            TimeSpan limit = TimeSpan.FromSeconds(Math.Max(1, this._options.ConnectTimeoutSeconds));
             try
             {
-                await Limited(() => connection.ConnectAsync(o.Host, o.Port, ct), connection, limit, "connect", ct, this._time);
-                if (!o.UseSsl && o.UseStartTls)
+                await Limited(() => connection.ConnectAsync(this._options.Host, this._options.Port, ct), connection, limit, "connect", ct, this._time);
+                if (!this._options.UseSsl && this._options.UseStartTls)
                 {
                     await Limited(() => connection.StartTlsAsync(ct), connection, limit, "StartTLS", ct, this._time);
                 }
@@ -84,7 +83,7 @@ namespace Beryllium.Ldap
                     await Limited(() => connection.BindAsync(LdapConnection.LdapV3, bindDn, bindPassword ?? "", ct), connection, limit, "bind", ct, this._time);
                 }
 
-                logger.LogDebug("Bound to {Host}:{Port} as {User}", o.Host, o.Port, anonymous ? "(anonymous)" : bindDn);
+                logger.LogDebug("Bound to {Host}:{Port} as {User}", this._options.Host, this._options.Port, anonymous ? "(anonymous)" : bindDn);
                 return connection;
             }
             catch

@@ -203,7 +203,7 @@ namespace Beryllium.Diagnostics
         internal void UntrackFilters() => this._filters = null;
 
         private IEnumerable<Measurement<int>> ObserveDeliveryQueues() =>
-            this._filters is { } filters ? [.. filters.Select(f => new Measurement<int>(f.Pending, Filter(f.Name)))] : [];
+            this._filters is { } filters ? [.. filters.Select(f => new Measurement<int>(f.Pending, FilterTag(f.Name)))] : [];
 
         // ---- Pending-events database ----
 
@@ -247,22 +247,22 @@ namespace Beryllium.Diagnostics
             }
             return counts is null
                 ? []
-                : [.. spool.Filters.Concat(counts.Keys).Distinct(StringComparer.Ordinal).Select(f => new Measurement<int>(poison ? counts.GetValueOrDefault(f).Poison : counts.GetValueOrDefault(f).Pending, Filter(f)))];
+                : [.. spool.Filters.Concat(counts.Keys).Distinct(StringComparer.Ordinal).Select(f => new Measurement<int>(poison ? counts.GetValueOrDefault(f).Poison : counts.GetValueOrDefault(f).Pending, FilterTag(f)))];
         }
 
         // ---- Delivery to the handlers ----
 
         /// <summary>One call of a filter's handler ended.</summary>
-        internal void HandlerEnded(string filter, string outcome, TimeSpan duration) =>
-            this._handlerDuration.Record(duration.TotalSeconds, Filter(filter), new KeyValuePair<string, object?>("outcome", outcome));
+        internal void HandlerEnded(string filterName, string outcome, TimeSpan duration) =>
+            this._handlerDuration.Record(duration.TotalSeconds, FilterTag(filterName), new KeyValuePair<string, object?>("outcome", outcome));
 
-        internal void Retrying(string filter) => this._retries.Add(1, Filter(filter));
+        internal void Retrying(string filterName) => this._retries.Add(1, FilterTag(filterName));
 
-        internal void Dropped(string filter) => this._dropped.Add(1, Filter(filter));
+        internal void Dropped(string filterName) => this._dropped.Add(1, FilterTag(filterName));
 
         /// <summary>An event was delivered; <paramref name="detectedAt"/> is when the service read it.</summary>
-        internal void Delivered(string filter, DateTimeOffset detectedAt) =>
-            this._lag.Record(Math.Max(0, (this._time.GetUtcNow() - detectedAt).TotalSeconds), Filter(filter));
+        internal void Delivered(string filterName, DateTimeOffset detectedAt) =>
+            this._lag.Record(Math.Max(0, (this._time.GetUtcNow() - detectedAt).TotalSeconds), FilterTag(filterName));
 
         // ---- Write-back ----
 
@@ -286,18 +286,18 @@ namespace Beryllium.Diagnostics
         internal void PoolReconnected(string account, string reason) =>
             this._poolReconnects.Add(1, new KeyValuePair<string, object?>("account", account), new KeyValuePair<string, object?>("reason", reason));
 
-        internal void WriteBackRecords(string filter, string changeType, string outcome, int count = 1)
+        internal void WriteBackRecords(string filterName, string changeType, string outcome, int count = 1)
         {
             if (count > 0)
             {
-                this._writeBackRecords.Add(count, Filter(filter), new("change_type", changeType), new("outcome", outcome));
+                this._writeBackRecords.Add(count, FilterTag(filterName), new("change_type", changeType), new("outcome", outcome));
             }
         }
 
-        internal void WriteBackRefused(string filter, string reason) =>
-            this._writeBackRefused.Add(1, Filter(filter), new KeyValuePair<string, object?>("reason", reason));
+        internal void WriteBackRefused(string filterName, string reason) =>
+            this._writeBackRefused.Add(1, FilterTag(filterName), new KeyValuePair<string, object?>("reason", reason));
 
-        private static KeyValuePair<string, object?> Filter(string name) => new("filter", name);
+        private static KeyValuePair<string, object?> FilterTag(string filterName) => new("filter", filterName);
 
         public void Dispose()
         {

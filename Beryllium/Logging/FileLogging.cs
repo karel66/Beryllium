@@ -55,8 +55,8 @@ namespace Beryllium.Logging
 
             foreach ((FilterTraceFile trace, string path) in traceFiles)
             {
-                string filter = trace.Filter;
-                _ = config.WriteTo.Logger(sub => RollingFile(sub.Filter.ByIncludingOnly(e => IsAbout(e, filter)).WriteTo, path, options));
+                string filterName = trace.FilterName;
+                _ = config.WriteTo.Logger(sub => RollingFile(sub.Filter.ByIncludingOnly(e => IsAbout(e, filterName)).WriteTo, path, options));
             }
 
             if (writeToConsole)
@@ -78,10 +78,10 @@ namespace Beryllium.Logging
                 outputTemplate: OutputTemplate);
 
         /// <summary>Filter names are unique ignoring case (the settings validation checks it), so they match that way here too.</summary>
-        private static bool IsAbout(LogEvent e, string filter) =>
+        private static bool IsAbout(LogEvent e, string filterName) =>
             e.Properties.TryGetValue(FilterProperty, out LogEventPropertyValue? value)
             && value is ScalarValue { Value: string name }
-            && string.Equals(name, filter, StringComparison.OrdinalIgnoreCase);
+            && string.Equals(name, filterName, StringComparison.OrdinalIgnoreCase);
 
         private static List<(FilterTraceFile Trace, string Path)> ResolveTraces(IReadOnlyList<FilterTraceFile> traces, string directory, string mainLog)
         {
@@ -107,7 +107,7 @@ namespace Beryllium.Logging
                     || Directory.Exists(path))
                 {
                     throw new InvalidOperationException(
-                        $"{trace.Setting}: \"{trace.Path}\" ({path}) is not a file name; give a file, such as {trace.Filter}.log.");
+                        $"{trace.Setting}: \"{trace.Path}\" ({path}) is not a file name; give a file, such as {trace.FilterName}.log.");
                 }
 
                 if (string.Equals(path, mainLog, StringComparison.OrdinalIgnoreCase))
@@ -118,7 +118,7 @@ namespace Beryllium.Logging
                 (FilterTraceFile other, _) = resolved.Find(r => string.Equals(r.Path, path, StringComparison.OrdinalIgnoreCase));
                 if (other is not null)
                 {
-                    throw new InvalidOperationException($"{trace.Setting}: {path} is already the trace file of filter \"{other.Filter}\"; each filter needs a file of its own.");
+                    throw new InvalidOperationException($"{trace.Setting}: {path} is already the trace file of filter \"{other.FilterName}\"; each filter needs a file of its own.");
                 }
 
                 try
