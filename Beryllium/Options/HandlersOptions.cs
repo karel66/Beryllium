@@ -10,7 +10,7 @@ namespace Beryllium.Options
 
         /// <summary>
         /// Folder of the handler assemblies, relative to the service's folder unless rooted; environment variables are
-        /// expanded. A filter's <see cref="MonitoredSearch.Assembly"/> <c>X</c> is loaded from <c>X\X.dll</c> in it (a folder
+        /// expanded. A filter's <see cref="FilterOptions.Assembly"/> <c>X</c> is loaded from <c>X\X.dll</c> in it (a folder
         /// per handler, with its dependencies), or else from <c>X.dll</c>.
         /// </summary>
         public string Path { get; set; } = "Handlers";
@@ -22,14 +22,17 @@ namespace Beryllium.Options
         /// </summary>
         public int MaxRetryDelaySeconds { get; set; } = 300;
 
-        /// <summary>What is wrong with these settings, or null.</summary>
-        public string? Problem()
+        /// <summary>Why the settings cannot be used; empty when they can.</summary>
+        public IEnumerable<string> Problems()
         {
-            return string.IsNullOrWhiteSpace(this.Path)
-                ? "Path is empty; it names the folder of the handler assemblies."
-                : this.MaxRetryDelaySeconds is < 1 or > MaxMaxRetryDelaySeconds
-                ? $"MaxRetryDelaySeconds {this.MaxRetryDelaySeconds} is not between 1 and {MaxMaxRetryDelaySeconds}."
-                : null;
+            if (string.IsNullOrWhiteSpace(this.Path))
+            {
+                yield return "Path is empty; it names the folder of the handler assemblies.";
+            }
+            if (this.MaxRetryDelaySeconds is < 1 or > MaxMaxRetryDelaySeconds)
+            {
+                yield return $"MaxRetryDelaySeconds {this.MaxRetryDelaySeconds} is not between 1 and {MaxMaxRetryDelaySeconds}.";
+            }
         }
     }
 }

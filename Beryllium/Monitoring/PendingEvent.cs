@@ -64,9 +64,7 @@ namespace Beryllium.Monitoring
         public bool Replayed { get; init; }
 
         [JsonIgnore]
-        public string TypeName => Enum.IsDefined(typeof(EdirEventType), this.EventType)
-            ? ((EdirEventType)this.EventType).ToString()
-            : $"Event{this.EventType}";
+        public string TypeName => EdirEvent.FormatTypeName(this.EventType);
 
         public static PendingEvent From(EdirEvent e, ClassifiedEvent change, DateTimeOffset receivedAt) =>
             new(e.EventType, e.Timestamp, e.Perpetrator, e.ClassId, e.Syntax, change, receivedAt) { DeliveryId = Guid.NewGuid() };

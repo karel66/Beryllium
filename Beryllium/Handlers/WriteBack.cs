@@ -57,10 +57,11 @@ namespace Beryllium.Handlers
         /// Called each time a record is done (applied, or failed for good) and others are left, with the number done. Not
         /// after the last one: the event is then finished.
         /// </param>
-        public async Task ApplyAsync(MonitoredSearch filter, DirectoryChangeEvent change, IReadOnlyList<ChangeRecord> records,
+        public async Task ApplyAsync(FilterOptions filter, DirectoryChangeEvent change, IReadOnlyList<ChangeRecord> records,
             Func<TimeSpan, CancellationToken, Task> delay, CancellationToken cancellationToken, int start = 0, Action<int>? progress = null)
         {
-            int next = start, started = -1, failed = 0;
+            int recordIndex = start; // the first record not done yet, so also how many are done
+            int lastAttemptedIndex = -1, failedCount = 0;
             TimeSpan backoff = Backoff.First;
             for (int attempt = 1; ; attempt++)
             {
@@ -68,39 +69,39 @@ namespace Beryllium.Handlers
                 {
                     await pool.ExecuteAsync(async (connection, ct) =>
                     {
-                        while (next < records.Count)
+                        while (recordIndex < records.Count)
                         {
                             // Sent before without a known result (the connection broke), or the event is handed over again
                             // after a stop, which may have come in the middle of its write-back: it may already be applied.
-                            bool again = started == next || change.Replayed;
-                            started = next;
+                            bool mayAlreadyBeApplied = lastAttemptedIndex == recordIndex || change.Replayed;
+                            lastAttemptedIndex = recordIndex;
                             try
                             {
-                                await ApplyAsync(connection, records[next], again, ct);
-                                metrics?.WriteBackRecords(filter.Name, records[next].ChangeType, "applied");
+                                await ApplyAsync(connection, records[recordIndex], mayAlreadyBeApplied, ct);
+                                metrics?.WriteBackRecords(filter.Name, records[recordIndex].ChangeType, "applied");
                             }
                             catch (LdapException ex) when (!IsTransient(ex) && !ct.IsCancellationRequested)
                             {
                                 // About this record, not the server: the connection is fine, so go on with the next one.
-                                failed++;
-                                metrics?.WriteBackRecords(filter.Name, records[next].ChangeType, "failed");
+                                failedCount++;
+                                metrics?.WriteBackRecords(filter.Name, records[recordIndex].ChangeType, "failed");
                                 logger.LogError("[{Filter}] Write-back for {ChangeType} {Dn} ({DeliveryId}) as {Account}: {Record} failed with {Error}. " +
                                     "Going on with the {Left} record(s) after it.",
-                                    filter.Name, change.ChangeType, change.Dn, change.DeliveryId, pool.AccountDn, Describe(next + 1, records[next]), Describe(ex),
-                                    records.Count - next - 1);
+                                    filter.Name, change.ChangeType, change.Dn, change.DeliveryId, pool.AccountDn, Describe(recordIndex + 1, records[recordIndex]), Describe(ex),
+                                    records.Count - recordIndex - 1);
                             }
-                            next++;
-                            if (next < records.Count)
+                            recordIndex++;
+                            if (recordIndex < records.Count)
                             {
-                                progress?.Invoke(next);
+                                progress?.Invoke(recordIndex);
                             }
                         }
                     }, cancellationToken);
 
-                    logger.Log(failed == 0 ? LogLevel.Information : LogLevel.Warning,
+                    logger.Log(failedCount == 0 ? LogLevel.Information : LogLevel.Warning,
                         "[{Filter}] Wrote back {Applied} of {Count} record(s) for {ChangeType} {Dn} as {Account}{Failed}{Attempt}{Resumed}",
-                        filter.Name, records.Count - start - failed, records.Count - start, change.ChangeType, change.Dn, pool.AccountDn,
-                        failed == 0 ? "" : $"; {failed} failed", attempt > 1 ? $" on attempt {attempt}" : "",
+                        filter.Name, records.Count - start - failedCount, records.Count - start, change.ChangeType, change.Dn, pool.AccountDn,
+                        failedCount == 0 ? "" : $"; {failedCount} failed", attempt > 1 ? $" on attempt {attempt}" : "",
                         start > 0 ? $" (the {start} before them were done before a restart)" : "");
                     return;
                 }
@@ -111,28 +112,28 @@ namespace Beryllium.Handlers
                     logger.Log(attempt == 1 ? LogLevel.Warning : LogLevel.Error,
                         "[{Filter}] Write-back for {ChangeType} {Dn} as {Account} failed at {Record} (attempt {Attempt}): {Error}. " +
                         "{Done} of {Count} record(s) done; trying again from there in {Wait}.",
-                        filter.Name, change.ChangeType, change.Dn, pool.AccountDn, Describe(next + 1, records[next]), attempt, Describe(ex),
-                        next, records.Count, wait);
+                        filter.Name, change.ChangeType, change.Dn, pool.AccountDn, Describe(recordIndex + 1, records[recordIndex]), attempt, Describe(ex),
+                        recordIndex, records.Count, wait);
                     await delay(wait, cancellationToken);
                 }
                 catch (LdapException ex) when (!cancellationToken.IsCancellationRequested)
                 {
                     // Only a connect or bind gets here (record errors are handled above): nothing more can be written now.
-                    for (int i = next; i < records.Count; i++)
+                    for (int i = recordIndex; i < records.Count; i++)
                     {
                         metrics?.WriteBackRecords(filter.Name, records[i].ChangeType, "failed");
                     }
                     logger.LogError("[{Filter}] Write-back for {ChangeType} {Dn} ({DeliveryId}) as {Account} cannot bind: {Error}. " +
-                        "{Done} of {Count} record(s) applied; the other {Left} are not, and are not tried again.",
+                        "{Applied} of {Count} record(s) applied; the other {Left} are not, and are not tried again.",
                         filter.Name, change.ChangeType, change.Dn, change.DeliveryId, pool.AccountDn, Describe(ex),
-                        next - start - failed, records.Count - start, records.Count - next);
+                        recordIndex - start - failedCount, records.Count - start, records.Count - recordIndex);
                     return;
                 }
             }
         }
 
-        /// <summary>Applies one record; <paramref name="again"/> accepts the results that show it was applied before.</summary>
-        internal static async Task ApplyAsync(IPooledLdapConnection connection, ChangeRecord record, bool again, CancellationToken ct)
+        /// <summary>Applies one record; <paramref name="mayAlreadyBeApplied"/> accepts the results that show it was applied before.</summary>
+        internal static async Task ApplyAsync(IPooledLdapConnection connection, ChangeRecord record, bool mayAlreadyBeApplied, CancellationToken ct)
         {
             try
             {
@@ -178,7 +179,7 @@ namespace Beryllium.Handlers
                         throw new InvalidOperationException($"Unknown change record type {record.GetType().Name}.");
                 }
             }
-            catch (LdapException ex) when (again && !LdapConnectionPool.IsConnectionError(ex))
+            catch (LdapException ex) when (mayAlreadyBeApplied && !LdapConnectionPool.IsConnectionError(ex))
             {
                 if (!await AlreadyAppliedAsync(connection, record, ex, ct))
                 {
@@ -220,41 +221,41 @@ namespace Beryllium.Handlers
         /// </summary>
         private static async Task<bool> HoldsAsync(IPooledLdapConnection connection, ModifyEntry modify, CancellationToken ct)
         {
-            foreach (IGrouping<string, AttributeModification> attribute in modify.Modifications.GroupBy(m => m.Attribute, StringComparer.OrdinalIgnoreCase))
+            foreach (IGrouping<string, AttributeModification> modificationsByAttribute in modify.Modifications.GroupBy(static m => m.Attribute, StringComparer.OrdinalIgnoreCase))
             {
                 List<byte[]>? exact = null; // every value, once a replace or a whole delete says what they are
                 List<byte[]> present = [], absent = [];
-                foreach (AttributeModification m in attribute)
+                foreach (AttributeModification modification in modificationsByAttribute)
                 {
-                    switch (m.Kind)
+                    switch (modification.Kind)
                     {
                         case ModificationKind.Replace:
-                            exact = [.. m.Values];
+                            exact = [.. modification.Values];
                             break;
-                        case ModificationKind.Delete when m.Values.Count == 0:
+                        case ModificationKind.Delete when modification.Values.Count == 0:
                             exact = [];
                             break;
                         case ModificationKind.Add when exact is not null:
-                            exact.AddRange(m.Values.Where(v => !Contains(exact, v)));
+                            exact.AddRange(modification.Values.Where(v => !Contains(exact, v)));
                             break;
                         case ModificationKind.Delete when exact is not null:
-                            _ = exact.RemoveAll(v => Contains(m.Values, v));
+                            _ = exact.RemoveAll(v => Contains(modification.Values, v));
                             break;
                         case ModificationKind.Add:
-                            present.AddRange(m.Values);
-                            _ = absent.RemoveAll(v => Contains(m.Values, v));
+                            present.AddRange(modification.Values);
+                            _ = absent.RemoveAll(v => Contains(modification.Values, v));
                             break;
                         default:
-                            absent.AddRange(m.Values);
-                            _ = present.RemoveAll(v => Contains(m.Values, v));
+                            absent.AddRange(modification.Values);
+                            _ = present.RemoveAll(v => Contains(modification.Values, v));
                             break;
                     }
                 }
                 bool holds = exact is not null
-                    ? await CountValuesAsync(connection, modify.Dn, attribute.Key, ct) == exact.Count
-                        && await HasAllAsync(connection, modify.Dn, attribute.Key, exact, ct)
-                    : await HasAllAsync(connection, modify.Dn, attribute.Key, present, ct)
-                        && !await HasAnyAsync(connection, modify.Dn, attribute.Key, absent, ct);
+                    ? await CountValuesAsync(connection, modify.Dn, modificationsByAttribute.Key, ct) == exact.Count
+                        && await HasAllAsync(connection, modify.Dn, modificationsByAttribute.Key, exact, ct)
+                    : await HasAllAsync(connection, modify.Dn, modificationsByAttribute.Key, present, ct)
+                        && !await HasAnyAsync(connection, modify.Dn, modificationsByAttribute.Key, absent, ct);
                 if (!holds)
                 {
                     return false;
@@ -270,8 +271,11 @@ namespace Beryllium.Handlers
         private static async Task<int?> CountValuesAsync(IPooledLdapConnection connection, string dn, string attribute, CancellationToken ct)
         {
             LdapEntry? entry = await connection.ReadAsync(dn, [attribute], ct);
-            return entry is null ? null
-                : entry.GetAttributeSet().TryGetValue(attribute, out LdapAttribute? values) ? values.Size() : 0;
+            if (entry is null)
+            {
+                return null;
+            }
+            return entry.GetAttributeSet().TryGetValue(attribute, out LdapAttribute? values) ? values.Size() : 0;
         }
 
         private static bool Contains(IEnumerable<byte[]> values, byte[] value) => values.Any(v => v.AsSpan().SequenceEqual(value));

@@ -35,10 +35,10 @@ namespace Beryllium.Logging
         public static Logger CreateLogger(FileLoggingOptions options, string baseDirectory, bool writeToConsole,
             IReadOnlyList<FilterTraceFile>? traces = null)
         {
-            List<string> errors = options.Validate();
-            if (errors.Count > 0)
+            List<string> problems = [.. options.Problems()];
+            if (problems.Count > 0)
             {
-                throw new InvalidOperationException(string.Join(" ", errors));
+                throw new InvalidOperationException(string.Join(" ", problems));
             }
 
             string directory = ResolveDirectory(options, baseDirectory);

@@ -49,7 +49,7 @@ namespace Beryllium.Tests
                 ["Beryllium:Filters:0:ChangeTypes"] = "Add, Modify, PasswordChange",
             });
 
-            MonitoredSearch filter = Assert.Single(options.Filters);
+            FilterOptions filter = Assert.Single(options.Filters);
             Assert.Equal(SearchScope.OneLevel, filter.Scope);
             Assert.Equal(ChangeTypes.Add | ChangeTypes.Modify | ChangeTypes.PasswordChange, filter.ChangeTypes);
             Assert.Equal("(objectClass=*)", filter.LdapFilter);

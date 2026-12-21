@@ -27,7 +27,7 @@ namespace Beryllium.Options
         /// <summary>How often metrics are pushed, 1 to <see cref="MaxExportIntervalSeconds"/>.</summary>
         public int ExportIntervalSeconds { get; set; } = 60;
 
-        /// <summary>True for <c>HttpProtobuf</c>, false for <c>Grpc</c> (or a value <see cref="Problem"/> refuses).</summary>
+        /// <summary>True for <c>HttpProtobuf</c>, false for <c>Grpc</c> (or a value <see cref="Problems"/> refuses).</summary>
         public bool UsesHttp => string.Equals(this.OtlpProtocol?.Trim(), "HttpProtobuf", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>The endpoint the exporter is given: for HTTP, with <see cref="HttpMetricsPath"/> when it has no path.</summary>
@@ -37,24 +37,28 @@ namespace Beryllium.Options
             return this.UsesHttp && uri.AbsolutePath == "/" ? new Uri(uri, HttpMetricsPath) : uri;
         }
 
-        /// <summary>Why the settings cannot be used, or null (also when no endpoint is set).</summary>
-        public string? Problem()
+        /// <summary>Why the settings cannot be used; empty when they can, and when no endpoint is set.</summary>
+        public IEnumerable<string> Problems()
         {
             if (string.IsNullOrWhiteSpace(this.OtlpEndpoint))
             {
-                return null;
+                yield break;
             }
 
             if (!Uri.TryCreate(this.OtlpEndpoint.Trim(), UriKind.Absolute, out Uri? uri) || uri.Scheme is not ("http" or "https"))
             {
-                return "OtlpEndpoint must be an absolute http:// or https:// URL.";
+                yield return "OtlpEndpoint must be an absolute http:// or https:// URL.";
             }
 
-            return !this.UsesHttp && !string.Equals(this.OtlpProtocol?.Trim(), "Grpc", StringComparison.OrdinalIgnoreCase)
-                ? $"OtlpProtocol must be Grpc or HttpProtobuf (it is \"{this.OtlpProtocol}\")."
-                : this.ExportIntervalSeconds is < 1 or > MaxExportIntervalSeconds
-                ? $"ExportIntervalSeconds must be between 1 and {MaxExportIntervalSeconds} (it is {this.ExportIntervalSeconds})."
-                : null;
+            if (!this.UsesHttp && !string.Equals(this.OtlpProtocol?.Trim(), "Grpc", StringComparison.OrdinalIgnoreCase))
+            {
+                yield return $"OtlpProtocol must be Grpc or HttpProtobuf (it is \"{this.OtlpProtocol}\").";
+            }
+
+            if (this.ExportIntervalSeconds is < 1 or > MaxExportIntervalSeconds)
+            {
+                yield return $"ExportIntervalSeconds must be between 1 and {MaxExportIntervalSeconds} (it is {this.ExportIntervalSeconds}).";
+            }
         }
     }
 }

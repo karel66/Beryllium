@@ -55,7 +55,7 @@ namespace Beryllium.Tests.Integration
             options.PersistPendingEvents = false; // a test run must not leave or replay events in the service's folder
             options.Filters =
             [
-                new MonitoredSearch
+                new FilterOptions
                 {
                     Name = "rename-move-test",
                     BaseDn = root,

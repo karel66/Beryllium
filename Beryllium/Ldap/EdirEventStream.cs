@@ -38,7 +38,7 @@ namespace Beryllium.Ldap
                 this._connection, TimeSpan.FromSeconds(Math.Max(1, this._options.ConnectTimeoutSeconds)), "Monitor Events request", ct, this._time);
 
             this._logger.LogInformation("Monitoring eDirectory events on {Host}:{Port}: {Types}",
-                this._options.Host, this._options.Port, string.Join(", ", eventTypes.Select(t => new EdirEvent(t, 0, 0).TypeName)));
+                this._options.Host, this._options.Port, string.Join(", ", eventTypes.Select(EdirEvent.FormatTypeName)));
 
             // GetResponse() blocks, so read on a dedicated thread.
             this._pumpThread = new Thread(() => Pump(queue, writer)) { IsBackground = true, Name = "eDirectory event stream" };
@@ -87,7 +87,7 @@ namespace Beryllium.Ldap
                             List<(int EventType, int ResultType)> rejected = EdirEvents.DecodeMonitorResponse(final.Value);
                             string detail = rejected.Count == 0
                                 ? ""
-                                : " Rejected event types: " + string.Join(", ", rejected.Select(r => new EdirEvent(r.EventType, r.ResultType, 0).TypeName)) + ".";
+                                : " Rejected event types: " + string.Join(", ", rejected.Select(r => EdirEvent.FormatTypeName(r.EventType))) + ".";
                             throw new LdapException(
                                 $"eDirectory ended the event stream (result {final.ResultCode}: {final.ErrorMessage}).{detail}",
                                 final.ResultCode, final.ErrorMessage);

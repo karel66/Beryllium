@@ -11,6 +11,12 @@ namespace Beryllium.Ldap
         public const byte Sequence = 0x30;
         public const byte Set = 0x31;
 
+        /// <summary>Bit of a tag that says the content is itself made of BER elements.</summary>
+        public const byte ConstructedBit = 0x20;
+
+        /// <summary>Bits of a tag that hold its number, without its class and <see cref="ConstructedBit"/>.</summary>
+        public const byte TagNumberMask = 0x1F;
+
         private readonly ReadOnlySpan<byte> _data = data;
         private int _pos;
 
@@ -140,13 +146,19 @@ namespace Beryllium.Ldap
         public static byte[] Integer(long value, byte tag = BerReader.Integer)
         {
             List<byte> bytes = [];
-            long v = value;
+            long remaining = value;
+            bool complete;
             do
             {
-                bytes.Insert(0, (byte)(v & 0xFF));
-                v >>= 8;
+                bytes.Insert(0, (byte)(remaining & 0xFF));
+                remaining >>= 8;
+                // Two's complement: done once the rest is only sign bits, and the first byte's top bit already shows that sign.
+                bool readsAsNegative = (bytes[0] & 0x80) != 0;
+                bool restIsPositiveSign = remaining == 0;
+                bool restIsNegativeSign = remaining == -1;
+                complete = (restIsPositiveSign && !readsAsNegative) || (restIsNegativeSign && readsAsNegative);
             }
-            while (!(v == 0 && (bytes[0] & 0x80) == 0) && !(v == -1 && (bytes[0] & 0x80) != 0));
+            while (!complete);
             return Element(tag, bytes.ToArray());
         }
     }

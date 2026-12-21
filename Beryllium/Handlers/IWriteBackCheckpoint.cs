@@ -13,7 +13,7 @@ namespace Beryllium.Handlers
         IReadOnlyList<ChangeRecord>? Records { get; }
 
         /// <summary>How many of <see cref="Records"/> were done (applied, or failed for good) when the write-back stopped.</summary>
-        int Done { get; }
+        int CompletedCount { get; }
 
         /// <summary>
         /// Saves the records the handler returned and waits until they are on disk, before they are written back. Never
@@ -22,11 +22,11 @@ namespace Beryllium.Handlers
         Task SaveAsync(IReadOnlyList<ChangeRecord> records);
 
         /// <summary>
-        /// The first <paramref name="done"/> records are done. Saved without waiting for the disk (the writer thread commits
+        /// The first <paramref name="completedCount"/> records are done. Saved without waiting for the disk (the writer thread commits
         /// it with whatever else is queued, and before closing), so a restart goes on from there: also one that comes while
         /// the next record is under way. Called after every record, so it must be cheap: only the count is written, not
         /// the records.
         /// </summary>
-        void Progress(int done);
+        void RecordProgress(int completedCount);
     }
 }

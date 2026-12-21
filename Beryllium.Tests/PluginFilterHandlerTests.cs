@@ -24,7 +24,7 @@ namespace Beryllium.Tests
             DeliveryId = Guid.Parse("6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b"),
         };
 
-        private static MonitoredSearch Filter(int workers = 1) =>
+        private static FilterOptions Filter(int workers = 1) =>
             new() { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name, Workers = workers };
 
         private static (PluginFilterHandler Handler, List<TimeSpan> Waits) Create(IDirectoryChangeHandler plugin,

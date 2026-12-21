@@ -18,7 +18,7 @@ namespace Beryllium.Tests
     /// </summary>
     public sealed class CheckStageTests : IDisposable
     {
-        private static readonly MonitoredSearch Users = new() { Name = "users", BaseDn = "ou=users,o=x", LdapFilter = "(title=x)" };
+        private static readonly FilterOptions Users = new() { Name = "users", BaseDn = "ou=users,o=x", LdapFilter = "(title=x)" };
 
         private readonly string _dir = Path.Combine(Path.GetTempPath(), "beryllium-checks-" + Guid.NewGuid().ToString("N"));
 
@@ -45,28 +45,28 @@ namespace Beryllium.Tests
         {
             public readonly ConcurrentDictionary<string, bool> Entries = new(StringComparer.OrdinalIgnoreCase);
 
-            public Task<FilterCheck> Check(FilterGroup group, ClassifiedEvent change, CancellationToken ct) =>
-                Task.FromResult(!this.Entries.TryGetValue(change.Dn, out bool matches) ? FilterCheck.Gone
-                    : matches ? FilterCheck.Match : FilterCheck.NoMatch);
+            public Task<FilterCheckResult> Check(FilterPipeline pipeline, ClassifiedEvent change, CancellationToken ct) =>
+                Task.FromResult(!this.Entries.TryGetValue(change.Dn, out bool matches) ? FilterCheckResult.Gone
+                    : matches ? FilterCheckResult.Match : FilterCheckResult.NoMatch);
         }
 
-        private sealed class Pipeline : IDisposable
+        private sealed class Harness : IDisposable
         {
             public readonly CancellationTokenSource Session = new();
-            public readonly FilterGroup Group;
+            public readonly FilterPipeline Pipeline;
             public readonly FilterChecker Checker;
             public readonly CheckStage Checks;
 
-            public Pipeline(IFilterHandler handler, FakeDirectory directory, EventSpool? spool)
+            public Harness(IFilterHandler handler, FakeDirectory directory, EventSpool? spool)
             {
-                this.Group = new FilterGroup(Users, [new FilterWorker(Users, handler, NullLogger.Instance, this.Session, spool)], spool);
+                this.Pipeline = new FilterPipeline(Users, [new FilterWorker(Users, handler, NullLogger.Instance, this.Session, spool)], spool);
                 this.Checker = new FilterChecker(null, null, NullLogger.Instance, this.Session) { CheckOverride = directory.Check };
                 this.Checks = new CheckStage([this.Checker]);
             }
 
             public void Start()
             {
-                this.Group.Workers[0].Start();
+                this.Pipeline.Workers[0].Start();
                 this.Checker.Start();
             }
 
@@ -74,14 +74,14 @@ namespace Beryllium.Tests
             {
                 this.Checker.Complete();
                 Assert.True(this.Checker.Completion.Within(TimeSpan.FromSeconds(10)));
-                this.Group.Workers[0].Complete();
-                Assert.True(this.Group.Workers[0].Completion.Within(TimeSpan.FromSeconds(10)));
+                this.Pipeline.Workers[0].Complete();
+                Assert.True(this.Pipeline.Workers[0].Completion.Within(TimeSpan.FromSeconds(10)));
             }
 
             public void Dispose()
             {
                 this.Checker.Dispose();
-                this.Group.Workers[0].Dispose();
+                this.Pipeline.Workers[0].Dispose();
                 this.Session.Dispose();
             }
         }
@@ -114,17 +114,17 @@ namespace Beryllium.Tests
                 new ClassifiedEvent(DirectoryChangeType.Modify, dn, null, new AttributeChange("mail", AttributeChangeKind.Removed, [], [value])),
                 DateTimeOffset.UtcNow);
 
-        /// <summary>A filter group whose worker is not started, so what passes the check stays queued and can be counted.</summary>
-        private static FilterGroup Unstarted(MonitoredSearch filter, CancellationTokenSource session) =>
+        /// <summary>A filter pipeline whose worker is not started, so what passes the check stays queued and can be counted.</summary>
+        private static FilterPipeline Unstarted(FilterOptions filter, CancellationTokenSource session) =>
             new(filter, [new FilterWorker(filter, new GatedHandler(), NullLogger.Instance, session, null)], null);
 
         /// <summary>Runs the checks of <paramref name="items"/> to the end on <paramref name="checker"/>.</summary>
-        private static void CheckAll(FilterChecker checker, IEnumerable<(FilterGroup Group, PendingEvent Event)> items)
+        private static void CheckAll(FilterChecker checker, IEnumerable<(FilterPipeline Pipeline, PendingEvent Event)> items)
         {
             CheckStage checks = new([checker]);
-            foreach ((FilterGroup group, PendingEvent e) in items)
+            foreach ((FilterPipeline pipeline, PendingEvent e) in items)
             {
-                checks.Post(group, e);
+                checks.Post(pipeline, e);
             }
 
             checker.Start();
@@ -137,45 +137,68 @@ namespace Beryllium.Tests
         public void Value_removals_marked_as_following_a_delete_are_skipped_without_a_search()
         {
             using CancellationTokenSource session = new();
-            FilterGroup group = Unstarted(Users, session);
+            FilterPipeline pipeline = Unstarted(Users, session);
             ConcurrentQueue<string> searched = new();
             using FilterChecker checker = new(null, null, NullLogger.Instance, session)
             {
                 CheckOverride = (_, change, _) =>
                 {
                     searched.Enqueue(change.Attribute!.RemovedValues.Single());
-                    return Task.FromResult(FilterCheck.Match);
+                    return Task.FromResult(FilterCheckResult.Match);
                 },
             };
             const string dn = "cn=nicole,ou=users,o=x";
 
-            CheckAll(checker, [(group, MailRemoved(dn, "1") with { AfterDelete = true }), (group, MailRemoved(dn, "2"))]);
+            CheckAll(checker, [(pipeline, MailRemoved(dn, "1") with { AfterDelete = true }), (pipeline, MailRemoved(dn, "2"))]);
 
             Assert.Equal(["2"], searched);
-            Assert.Equal(1, group.Workers[0].Pending); // the removal after the delete is not reported
-            group.Workers[0].Dispose();
+            Assert.Equal(1, pipeline.Workers[0].Pending); // the removal after the delete is not reported
+            pipeline.Workers[0].Dispose();
+        }
+
+        [Fact]
+        public void A_delete_is_reported_without_a_search()
+        {
+            // Searching would find nothing, or an entry created at the same DN since, whose answer is not about this one.
+            using CancellationTokenSource session = new();
+            FilterPipeline pipeline = Unstarted(Users, session);
+            int searches = 0;
+            using FilterChecker checker = new(null, null, NullLogger.Instance, session)
+            {
+                CheckOverride = (_, _, _) =>
+                {
+                    _ = Interlocked.Increment(ref searches);
+                    return Task.FromResult(FilterCheckResult.NoMatch);
+                },
+            };
+
+            CheckAll(checker, [(pipeline, Deleted("cn=nicole,ou=users,o=x"))]);
+
+            Assert.Equal(0, searches);
+            Assert.Equal(1, pipeline.Workers[0].Pending);
+            pipeline.Workers[0].Dispose();
         }
 
         [Fact]
         public void Filters_with_the_same_ldap_filter_share_one_search_per_event()
         {
             using CancellationTokenSource session = new();
-            FilterGroup users = Unstarted(Users, session);
-            FilterGroup sameFilter = Unstarted(new MonitoredSearch { Name = "same", BaseDn = "o=x", LdapFilter = Users.LdapFilter }, session);
-            FilterGroup otherFilter = Unstarted(new MonitoredSearch { Name = "other", BaseDn = "o=x", LdapFilter = "(title=y)" }, session);
+            FilterPipeline users = Unstarted(Users, session);
+            FilterPipeline sameFilter = Unstarted(new FilterOptions { Name = "same", BaseDn = "o=x", LdapFilter = Users.LdapFilter }, session);
+            FilterPipeline otherFilter = Unstarted(new FilterOptions { Name = "other", BaseDn = "o=x", LdapFilter = "(title=y)" }, session);
             ConcurrentQueue<string> searched = new();
             using FilterChecker checker = new(null, null, NullLogger.Instance, session)
             {
-                CheckOverride = (group, _, _) =>
+                CheckOverride = (pipeline, _, _) =>
                 {
-                    searched.Enqueue(group.LdapFilter);
-                    return Task.FromResult(group.LdapFilter == Users.LdapFilter ? FilterCheck.Match : FilterCheck.NoMatch);
+                    searched.Enqueue(pipeline.LdapFilter);
+                    return Task.FromResult(pipeline.LdapFilter == Users.LdapFilter ? FilterCheckResult.Match : FilterCheckResult.NoMatch);
                 },
             };
             const string dn = "cn=nicole,ou=users,o=x";
             PendingEvent first = Mail(dn, "1");
             PendingEvent second = Mail(dn, "2");
-            IEnumerable<(FilterGroup, PendingEvent)> Each(PendingEvent e) =>
+            IEnumerable<(FilterPipeline, PendingEvent)> Each(PendingEvent e) =>
                 [(users, e with { DeliveryId = Guid.NewGuid() }), (otherFilter, e with { DeliveryId = Guid.NewGuid() }), (sameFilter, e with { DeliveryId = Guid.NewGuid() })];
 
             CheckAll(checker, [.. Each(first), .. Each(second)]);
@@ -184,9 +207,9 @@ namespace Beryllium.Tests
             Assert.Equal(2, users.Workers[0].Pending);
             Assert.Equal(2, sameFilter.Workers[0].Pending);
             Assert.Equal(0, otherFilter.Workers[0].Pending);
-            foreach (FilterGroup group in new[] { users, sameFilter, otherFilter })
+            foreach (FilterPipeline pipeline in new[] { users, sameFilter, otherFilter })
             {
-                group.Workers[0].Dispose();
+                pipeline.Workers[0].Dispose();
             }
         }
 
@@ -195,8 +218,8 @@ namespace Beryllium.Tests
         {
             // The search is shared, the warning is not: each filter's trace file says why its change came on scope alone.
             using CancellationTokenSource session = new();
-            FilterGroup users = Unstarted(Users, session);
-            FilterGroup sameFilter = Unstarted(new MonitoredSearch { Name = "same", BaseDn = "o=x", LdapFilter = Users.LdapFilter }, session);
+            FilterPipeline users = Unstarted(Users, session);
+            FilterPipeline sameFilter = Unstarted(new FilterOptions { Name = "same", BaseDn = "o=x", LdapFilter = Users.LdapFilter }, session);
             int searches = 0;
             FilterTagLogger logger = new();
             using FilterChecker checker = new(null, null, logger, session)
@@ -204,7 +227,7 @@ namespace Beryllium.Tests
                 CheckOverride = (_, _, _) =>
                 {
                     _ = Interlocked.Increment(ref searches);
-                    return Task.FromResult(FilterCheck.Unreadable);
+                    return Task.FromResult(FilterCheckResult.Unreadable);
                 },
             };
             PendingEvent e = Mail("cn=nicole,ou=users,o=x", "1");
@@ -228,17 +251,17 @@ namespace Beryllium.Tests
             const string dn = "cn=nicole,ou=users,o=x";
             directory.Entries[dn] = true;
             GatedHandler receiver = new(); // down until opened
-            using Pipeline pipeline = new(receiver, directory, null);
-            pipeline.Start();
+            using Harness harness = new(receiver, directory, null);
+            harness.Start();
 
-            pipeline.Checks.Post(pipeline.Group, Mail(dn, "1"));
-            pipeline.Checks.Post(pipeline.Group, Mail(dn, "2"));
+            harness.Checks.Post(harness.Pipeline, Mail(dn, "1"));
+            harness.Checks.Post(harness.Pipeline, Mail(dn, "2"));
             Assert.True(receiver.Entered.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
-            Assert.True(SpinWait.SpinUntil(() => pipeline.Checker.Pending == 0, TimeSpan.FromSeconds(5))); // both checked
+            Assert.True(SpinWait.SpinUntil(() => harness.Checker.Pending == 0, TimeSpan.FromSeconds(5))); // both checked
 
             directory.Entries.TryRemove(dn, out _); // deleted while the receiver is still down
             receiver.Open.Set();
-            pipeline.Finish();
+            harness.Finish();
 
             Assert.Equal(["1", "2"], receiver.Handled.Select(c => c.AttributeChanges[0].AddedValues[0]));
         }
@@ -251,11 +274,11 @@ namespace Beryllium.Tests
             directory.Entries["cn=nicole,ou=users,o=x"] = true;
             GatedHandler receiver = new();
             using EventSpool spool = new(this._dir, NullLogger.Instance);
-            using Pipeline pipeline = new(receiver, directory, spool);
-            pipeline.Start();
+            using Harness harness = new(receiver, directory, spool);
+            harness.Start();
 
-            pipeline.Checks.Post(pipeline.Group, Mail("cn=other,ou=users,o=x", "no"));
-            pipeline.Checks.Post(pipeline.Group, Mail("cn=nicole,ou=users,o=x", "yes"));
+            harness.Checks.Post(harness.Pipeline, Mail("cn=other,ou=users,o=x", "no"));
+            harness.Checks.Post(harness.Pipeline, Mail("cn=nicole,ou=users,o=x", "yes"));
             Assert.True(receiver.Entered.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
 
             // The rejected event was never saved: the delivered one is the spool's first row.
@@ -264,7 +287,7 @@ namespace Beryllium.Tests
             Assert.True(saved.Checked);
 
             receiver.Open.Set();
-            pipeline.Finish();
+            harness.Finish();
             Assert.Equal(["yes"], receiver.Handled.Select(c => c.AttributeChanges[0].AddedValues[0]));
             Assert.Equal(0, spool.Count);
         }
@@ -285,11 +308,11 @@ namespace Beryllium.Tests
             GatedHandler receiver = new();
             receiver.Open.Set();
             using EventSpool reopened = new(this._dir, NullLogger.Instance);
-            using Pipeline pipeline = new(receiver, directory, reopened);
-            Assert.Equal(3, pipeline.Group.RestorePending(pipeline.Checks));
-            Assert.Equal(3, pipeline.Checker.Pending); // all in saved order; "cn=checked" is not checked again
-            pipeline.Start();
-            pipeline.Finish();
+            using Harness harness = new(receiver, directory, reopened);
+            Assert.Equal(3, harness.Pipeline.RestorePending(harness.Checks));
+            Assert.Equal(3, harness.Checker.Pending); // all in saved order; "cn=checked" is not checked again
+            harness.Start();
+            harness.Finish();
 
             Assert.Equal(["kept", "checked"], receiver.Handled.Select(c => c.AttributeChanges[0].AddedValues[0])); // as saved
             Assert.All(receiver.Handled, c => Assert.True(c.Replayed));
@@ -311,10 +334,10 @@ namespace Beryllium.Tests
             GatedHandler receiver = new();
             receiver.Open.Set();
             using EventSpool reopened = new(this._dir, NullLogger.Instance);
-            using Pipeline pipeline = new(receiver, directory, reopened);
-            pipeline.Group.RestorePending(pipeline.Checks);
-            pipeline.Start();
-            pipeline.Finish();
+            using Harness harness = new(receiver, directory, reopened);
+            harness.Pipeline.RestorePending(harness.Checks);
+            harness.Start();
+            harness.Finish();
 
             Assert.Equal(["1", "2", "3"], receiver.Handled.Select(c => c.AttributeChanges[0].AddedValues[0]));
         }
@@ -325,7 +348,7 @@ namespace Beryllium.Tests
             for (int i = 0; ; i++)
             {
                 string old = $"cn=old{i},ou=users,o=x", renamed = $"cn=new{i},ou=users,o=x";
-                if (FilterGroup.LaneOf(old, checkers) != FilterGroup.LaneOf(renamed, checkers))
+                if (FilterPipeline.LaneOf(old, checkers) != FilterPipeline.LaneOf(renamed, checkers))
                 {
                     return (old, renamed);
                 }
@@ -345,27 +368,27 @@ namespace Beryllium.Tests
             GatedHandler receiver = new();
             receiver.Open.Set();
             using CancellationTokenSource session = new();
-            FilterGroup group = new(Users, [new FilterWorker(Users, receiver, NullLogger.Instance, session, null)], null);
-            Task<FilterCheck> Check(FilterGroup g, ClassifiedEvent c, CancellationToken ct)
+            FilterPipeline pipeline = new(Users, [new FilterWorker(Users, receiver, NullLogger.Instance, session, null)], null);
+            Task<FilterCheckResult> Check(FilterPipeline g, ClassifiedEvent c, CancellationToken ct)
             {
                 if (c.ChangeType == DirectoryChangeType.Modify && slow.TryGetValue(c.Dn, out ManualResetEventSlim? gate))
                 {
                     gate.Wait(ct);
                 }
-                return Task.FromResult(FilterCheck.Match);
+                return Task.FromResult(FilterCheckResult.Match);
             }
             FilterChecker[] checkers = [.. Enumerable.Range(0, 2).Select(i =>
                 new FilterChecker(null, null, NullLogger.Instance, session, lane: i, lanes: 2) { CheckOverride = Check })];
             CheckStage checks = new(checkers);
-            group.Workers[0].Start();
+            pipeline.Workers[0].Start();
             foreach (FilterChecker checker in checkers)
             {
                 checker.Start();
             }
 
-            checks.Post(group, Mail(old, "before"));
-            checks.Post(group, Rename(old, renamed));
-            checks.Post(group, Mail(renamed, "after"));
+            checks.Post(pipeline, Mail(old, "before"));
+            checks.Post(pipeline, Rename(old, renamed));
+            checks.Post(pipeline, Mail(renamed, "after"));
             Thread.Sleep(200);
             slow[old].Set();
             foreach (FilterChecker checker in checkers)
@@ -373,8 +396,8 @@ namespace Beryllium.Tests
                 checker.Complete();
                 Assert.True(checker.Completion.Within(TimeSpan.FromSeconds(10)));
             }
-            group.Workers[0].Complete();
-            Assert.True(group.Workers[0].Completion.Within(TimeSpan.FromSeconds(10)));
+            pipeline.Workers[0].Complete();
+            Assert.True(pipeline.Workers[0].Completion.Within(TimeSpan.FromSeconds(10)));
 
             Assert.Equal(["before", "rename", "after"],
                 receiver.Handled.Select(c => c.ChangeType == DirectoryChangeType.ModDn ? "rename" : c.AttributeChanges[0].AddedValues[0]));
@@ -382,7 +405,7 @@ namespace Beryllium.Tests
             {
                 checker.Dispose();
             }
-            group.Workers[0].Dispose();
+            pipeline.Workers[0].Dispose();
         }
 
         [Fact]
@@ -392,18 +415,18 @@ namespace Beryllium.Tests
             GatedHandler receiver = new();
             receiver.Open.Set();
             using CancellationTokenSource session = new();
-            FilterGroup group = new(Users, [new FilterWorker(Users, receiver, NullLogger.Instance, session, null)], null);
-            static Task<FilterCheck> Check(FilterGroup g, ClassifiedEvent c, CancellationToken ct) =>
+            FilterPipeline pipeline = new(Users, [new FilterWorker(Users, receiver, NullLogger.Instance, session, null)], null);
+            static Task<FilterCheckResult> Check(FilterPipeline g, ClassifiedEvent c, CancellationToken ct) =>
                 c.ChangeType == DirectoryChangeType.Modify && c.Dn.StartsWith("cn=old", StringComparison.Ordinal)
                     ? throw new IOException("connection lost") // a server error: it does not count against the event
-                    : Task.FromResult(FilterCheck.Match);
+                    : Task.FromResult(FilterCheckResult.Match);
             FilterChecker[] checkers = [.. Enumerable.Range(0, 2).Select(i =>
                 new FilterChecker(null, null, NullLogger.Instance, session, onFault: () => { }, lane: i, lanes: 2) { CheckOverride = Check })];
             CheckStage checks = new(checkers);
-            checks.Post(group, Mail(old, "before"));
-            checks.Post(group, Rename(old, renamed));
-            checks.Post(group, Mail(renamed, "after"));
-            group.Workers[0].Start();
+            checks.Post(pipeline, Mail(old, "before"));
+            checks.Post(pipeline, Rename(old, renamed));
+            checks.Post(pipeline, Mail(renamed, "after"));
+            pipeline.Workers[0].Start();
             foreach (FilterChecker checker in checkers)
             {
                 checker.Start();
@@ -418,12 +441,12 @@ namespace Beryllium.Tests
             List<CheckItem> left = CheckStage.InOrder(checkers.Select(c => c.TakeLeftovers()));
             Assert.Equal(["before", "rename", "after"],
                 left.Select(i => i.Event.Change.ChangeType == DirectoryChangeType.ModDn ? "rename" : i.Event.Change.Attribute!.AddedValues[0]));
-            group.Workers[0].Complete();
+            pipeline.Workers[0].Complete();
             foreach (FilterChecker checker in checkers)
             {
                 checker.Dispose();
             }
-            group.Workers[0].Dispose();
+            pipeline.Workers[0].Dispose();
         }
 
         [Fact]
@@ -442,7 +465,7 @@ namespace Beryllium.Tests
             BerylliumOptions options = new()
             {
                 Host = "ldap.test",
-                Filters = [new MonitoredSearch { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, LdapFilter = filter }],
+                Filters = [new FilterOptions { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, LdapFilter = filter }],
             };
 
             string failure = Assert.Single(new SettingsValidator().Validate(null, options).Failures!);
@@ -460,7 +483,7 @@ namespace Beryllium.Tests
             BerylliumOptions options = new()
             {
                 Host = "ldap.test",
-                Filters = [new MonitoredSearch { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, LdapFilter = filter }],
+                Filters = [new FilterOptions { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, LdapFilter = filter }],
             };
 
             Assert.True(new SettingsValidator().Validate(null, options).Succeeded);
@@ -472,27 +495,27 @@ namespace Beryllium.Tests
             ManualResetEventSlim gate = new(false);
             ManualResetEventSlim entered = new(false);
             FakeDirectory directory = new();
-            using Pipeline pipeline = new(new GatedHandler(), directory, null);
-            FilterChecker checker = new(null, null, NullLogger.Instance, pipeline.Session)
+            using Harness harness = new(new GatedHandler(), directory, null);
+            FilterChecker checker = new(null, null, NullLogger.Instance, harness.Session)
             {
                 CheckOverride = async (_, _, ct) =>
                 {
                     entered.Set();
                     await Task.Delay(Timeout.Infinite, ct); // a check blocked until the service stops
-                    return FilterCheck.Match;
+                    return FilterCheckResult.Match;
                 },
             };
             checker.Start();
             foreach (string value in new[] { "1", "2", "3" })
             {
-                checker.Post(new CheckItem(pipeline.Group, Mail("cn=nicole,ou=users,o=x", value)));
+                checker.Post(new CheckItem(harness.Pipeline, Mail("cn=nicole,ou=users,o=x", value)));
             }
 
             Assert.True(entered.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
 
-            pipeline.Session.Cancel();
+            harness.Session.Cancel();
             Assert.True(checker.Completion.Within(TimeSpan.FromSeconds(5)));
-            checker.Post(new CheckItem(pipeline.Group, Mail("cn=nicole,ou=users,o=x", "4"))); // arrives after the stop
+            checker.Post(new CheckItem(harness.Pipeline, Mail("cn=nicole,ou=users,o=x", "4"))); // arrives after the stop
 
             List<CheckItem> left = checker.TakeLeftovers();
             Assert.Equal(["1", "2", "3", "4"], left.Select(i => i.Event.Change.Attribute!.AddedValues[0]));
@@ -503,15 +526,15 @@ namespace Beryllium.Tests
         [Fact]
         public void Without_a_spool_an_event_whose_check_fails_is_dropped_rather_than_checked_again_next_session()
         {
-            using Pipeline pipeline = new(new GatedHandler(), new FakeDirectory(), spool: null);
-            FilterChecker checker = new(null, null, NullLogger.Instance, pipeline.Session, onFault: () => { })
+            using Harness harness = new(new GatedHandler(), new FakeDirectory(), spool: null);
+            FilterChecker checker = new(null, null, NullLogger.Instance, harness.Session, onFault: () => { })
             {
                 CheckOverride = (_, change, _) => change.Attribute!.AddedValues[0] == "bad"
                     ? throw new InvalidOperationException("cannot check this one")
-                    : Task.FromResult(FilterCheck.Match),
+                    : Task.FromResult(FilterCheckResult.Match),
             };
-            checker.Post(new CheckItem(pipeline.Group, Mail("cn=nicole,ou=users,o=x", "bad")));
-            checker.Post(new CheckItem(pipeline.Group, Mail("cn=nicole,ou=users,o=x", "next")));
+            checker.Post(new CheckItem(harness.Pipeline, Mail("cn=nicole,ou=users,o=x", "bad")));
+            checker.Post(new CheckItem(harness.Pipeline, Mail("cn=nicole,ou=users,o=x", "next")));
             checker.Start();
 
             Assert.True(checker.Completion.Within(TimeSpan.FromSeconds(5)));
@@ -524,12 +547,12 @@ namespace Beryllium.Tests
         public void Events_left_unchecked_are_saved_together_in_order()
         {
             using EventSpool spool = new(this._dir, NullLogger.Instance);
-            using Pipeline pipeline = new(new GatedHandler(), new FakeDirectory(), spool);
-            FilterGroup group = pipeline.Group;
-            PendingEvent stored = group.SaveUnchecked(Mail("cn=nicole,ou=users,o=x", "stored"));
+            using Harness harness = new(new GatedHandler(), new FakeDirectory(), spool);
+            FilterPipeline pipeline = harness.Pipeline;
+            PendingEvent stored = pipeline.SaveUnchecked(Mail("cn=nicole,ou=users,o=x", "stored"));
             List<PendingEvent> left = [.. Enumerable.Range(1, 3000).Select(i => Mail($"cn=u{i},ou=users,o=x", i.ToString())).Prepend(stored)];
 
-            Assert.Equal(3001, group.SaveUnchecked(left).Count(e => e.Sequence > 0));
+            Assert.Equal(3001, pipeline.SaveUnchecked(left).Count(e => e.Sequence > 0));
 
             List<PendingEvent> saved = spool.Load();
             Assert.Equal(left.Select(e => e.Change.Attribute!.AddedValues[0]), saved.Select(e => e.Change.Attribute!.AddedValues[0]));
@@ -539,9 +562,9 @@ namespace Beryllium.Tests
         [Fact]
         public void Events_left_unchecked_without_a_spool_are_not_saved()
         {
-            using Pipeline pipeline = new(new GatedHandler(), new FakeDirectory(), null);
+            using Harness harness = new(new GatedHandler(), new FakeDirectory(), null);
 
-            Assert.Equal(0, pipeline.Group.SaveUnchecked([Mail("cn=nicole,ou=users,o=x", "1")]).Count(e => e.Sequence > 0));
+            Assert.Equal(0, harness.Pipeline.SaveUnchecked([Mail("cn=nicole,ou=users,o=x", "1")]).Count(e => e.Sequence > 0));
         }
 
         [Theory]
@@ -553,7 +576,7 @@ namespace Beryllium.Tests
             {
                 Host = "ldap.test",
                 FilterCheckWorkers = checkers,
-                Filters = [new MonitoredSearch { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name }],
+                Filters = [new FilterOptions { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name }],
             };
             ValidateOptionsResult result = new SettingsValidator().Validate(null, options);
             Assert.True(result.Failed);

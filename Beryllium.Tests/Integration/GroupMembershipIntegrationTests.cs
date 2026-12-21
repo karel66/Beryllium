@@ -53,7 +53,7 @@ namespace Beryllium.Tests.Integration
                 "Needs Beryllium:WriterAccount with a User other than Beryllium:Credentials and a Password.");
             output?.WriteLine($"Changes made as {options.Credentials?.Dn}, written back as {account!.Dn}, under {root}");
 
-            MonitoredSearch filter = new()
+            FilterOptions filter = new()
             {
                 Name = "users",
                 BaseDn = root,

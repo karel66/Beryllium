@@ -11,7 +11,7 @@ namespace Beryllium.Monitoring
     internal sealed class CheckStage
     {
         private readonly FilterChecker[] _checkers;
-        private long _order;
+        private long _lastArrival;
 
         public CheckStage(IReadOnlyList<FilterChecker> checkers)
         {
@@ -26,28 +26,28 @@ namespace Beryllium.Monitoring
         public IReadOnlyList<FilterChecker> Checkers => this._checkers;
 
         /// <summary>Queues a new event for the filter check. Waits while the checker's queue is full. Called by one thread.</summary>
-        public void Post(FilterGroup group, PendingEvent e) => Queue(group, e, static (c, item) => c.Post(item));
+        public void Post(FilterPipeline pipeline, PendingEvent e) => Queue(pipeline, e, static (c, item) => c.Post(item));
 
         /// <summary>
         /// Queues an event read back from disk, ahead of new ones; one that passed its check before goes on without a new
         /// one, but in its place. Call before the checkers start.
         /// </summary>
-        public void Restore(FilterGroup group, PendingEvent e) => Queue(group, e, static (c, item) => c.Restore(item));
+        public void Restore(FilterPipeline pipeline, PendingEvent e) => Queue(pipeline, e, static (c, item) => c.Restore(item));
 
-        private void Queue(FilterGroup group, PendingEvent e, Action<FilterChecker, CheckItem> add)
+        private void Queue(FilterPipeline pipeline, PendingEvent e, Action<FilterChecker, CheckItem> add)
         {
-            CheckItem item = new(group, e) { Order = Interlocked.Increment(ref this._order) };
-            FilterChecker checker = CheckerOf(e.Change.Dn);
-            if (e.Change.PreviousDn is { } previous && CheckerOf(previous) is FilterChecker old && old != checker)
+            CheckItem item = new(pipeline, e) { ArrivalOrder = Interlocked.Increment(ref this._lastArrival) };
+            FilterChecker newDnChecker = CheckerOf(e.Change.Dn);
+            if (e.Change.PreviousDn is { } previous && CheckerOf(previous) is FilterChecker oldDnChecker && oldDnChecker != newDnChecker)
             {
-                // The new DN's checker holds the place first, so none of the entry's later events gets past it.
-                TaskCompletionSource done = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                add(checker, item with { Hold = done.Task, Holder = old });
-                add(old, item with { Done = done });
+                // The barrier goes to the new DN's checker first, so none of the entry's later events gets past it.
+                TaskCompletionSource renameChecked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                add(newDnChecker, item with { WaitForRenameCheck = renameChecked.Task, RenameChecker = oldDnChecker });
+                add(oldDnChecker, item with { RenameCheckCompleted = renameChecked });
                 return;
             }
 
-            add(checker, item);
+            add(newDnChecker, item);
         }
 
         /// <summary>
@@ -55,8 +55,8 @@ namespace Beryllium.Monitoring
         /// they are saved, and read back, in that order.
         /// </summary>
         public static List<CheckItem> InOrder(IEnumerable<List<CheckItem>> leftovers) =>
-            [.. leftovers.SelectMany(static l => l).OrderBy(static i => i.Order)];
+            [.. leftovers.SelectMany(static l => l).OrderBy(static i => i.ArrivalOrder)];
 
-        private FilterChecker CheckerOf(string dn) => this._checkers[FilterGroup.LaneOf(dn, this._checkers.Length)];
+        private FilterChecker CheckerOf(string dn) => this._checkers[FilterPipeline.LaneOf(dn, this._checkers.Length)];
     }
 }

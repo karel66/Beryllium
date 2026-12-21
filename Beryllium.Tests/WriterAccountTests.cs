@@ -6,7 +6,7 @@ namespace Beryllium.Tests
 {
     public sealed class WriterAccountTests
     {
-        private static MonitoredSearch Filter(string name) => new()
+        private static FilterOptions Filter(string name) => new()
         {
             Name = name,
             BaseDn = "o=org",
@@ -88,6 +88,36 @@ namespace Beryllium.Tests
 
             string failure = Assert.Single(Problems(options));
             Assert.StartsWith("Beryllium:Pool: " + problem, failure);
+        }
+
+        [Fact]
+        public void Every_setting_of_a_section_that_is_out_of_range_is_reported_at_once()
+        {
+            BerylliumOptions options = Options("cn=a1,o=sys");
+            options.Handlers.MaxRetryDelaySeconds = 0;
+            options.Handlers.Path = "";
+            options.Metrics.OtlpEndpoint = "nowhere";
+            options.Metrics.OtlpProtocol = "http";
+            options.Metrics.ExportIntervalSeconds = 0;
+            options.Pool.MaxConnections = 0;
+            options.Pool.BindPauseSeconds = -1;
+
+            string[] sections = [.. Problems(options).Select(static p => string.Join(' ', p.Split(' ').Take(2)))];
+
+            Assert.Equal(["Beryllium:Handlers: Path", "Beryllium:Handlers: MaxRetryDelaySeconds", "Beryllium:Metrics: OtlpEndpoint",
+                "Beryllium:Metrics: OtlpProtocol", "Beryllium:Metrics: ExportIntervalSeconds", "Beryllium:Pool: MaxConnections",
+                "Beryllium:Pool: BindPauseSeconds"], sections);
+        }
+
+        [Theory]
+        [InlineData(" cn=a1,o=sys\t", "cn=a1,o=sys")]
+        [InlineData(@"cn=a1,o=sys\ ", @"cn=a1,o=sys\ ")] // the escaped space is part of the name
+        [InlineData(@" cn=a1,o=sys\   ", @"cn=a1,o=sys\ ")]
+        [InlineData(@"cn=a1,o=sys\\ ", @"cn=a1,o=sys\\")] // an escaped backslash, then a space that is not
+        [InlineData("  ", null)]
+        public void The_DN_to_bind_with_has_no_whitespace_around_it(string user, string? dn)
+        {
+            Assert.Equal(dn, new Credentials { User = user }.Dn);
         }
 
         [Fact]

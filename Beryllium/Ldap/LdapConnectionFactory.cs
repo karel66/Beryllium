@@ -33,11 +33,15 @@ namespace Beryllium.Ldap
         /// <summary>A connection bound with configured credentials, decrypting the password (no user: anonymous).</summary>
         public Task<LdapConnection> CreateBoundConnectionAsync(Credentials? credentials, CancellationToken ct)
         {
-            return credentials?.Dn is not { } dn
-                ? CreateBoundConnectionAsync(null, null, ct)
-                : string.IsNullOrWhiteSpace(credentials.Password)
-                ? throw new InvalidOperationException($"No password configured for {dn}; refusing to bind without one.")
-                : CreateBoundConnectionAsync(dn, ProtectedPassword.Unprotect(credentials.Password), ct);
+            if (credentials?.Dn is not { } dn)
+            {
+                return CreateBoundConnectionAsync(null, null, ct);
+            }
+            if (string.IsNullOrWhiteSpace(credentials.Password))
+            {
+                throw new InvalidOperationException($"No password configured for {dn}; refusing to bind without one.");
+            }
+            return CreateBoundConnectionAsync(dn, ProtectedPassword.Unprotect(credentials.Password), ct);
         }
 
         /// <summary>A connection bound with the given credentials (null or empty DN: anonymous).</summary>

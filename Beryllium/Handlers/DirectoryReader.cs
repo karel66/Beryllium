@@ -15,18 +15,20 @@ namespace Beryllium.Handlers
     /// </summary>
     public sealed class DirectoryReader(LdapConnectionPool pool, BerylliumOptions options) : IDirectoryReader
     {
+        private static readonly string[] AllUserAttributes = ["*"];
+
+        /// <summary>Asks for no attributes: the answer still says whether the entry exists.</summary>
+        private static readonly string[] NoAttributes = ["1.1"];
+
         public async Task<DirectoryEntry?> ReadEntryAsync(string dn, IEnumerable<string>? attributes = null, CancellationToken cancellationToken = default)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(dn);
-            string[] named = attributes is null ? [] : [.. attributes.Where(static a => !string.IsNullOrWhiteSpace(a)).Select(static a => a.Trim())];
-            string[] wanted = [.. named.Where(a => !IsPassword(a))];
-            // Only password attributes named: read none ("1.1"), so the answer still says whether the entry exists.
-            string[] request = named.Length == 0 ? ["*"] : wanted.Length == 0 ? ["1.1"] : wanted;
+            string[] attributesToQuery = AttributesToQuery(attributes);
 
             LdapEntry? entry = null;
             try
             {
-                await pool.ExecuteAsync(async (connection, ct) => entry = await connection.ReadAsync(dn, request, ct), cancellationToken);
+                await pool.ExecuteAsync(async (connection, ct) => entry = await connection.ReadAsync(dn, attributesToQuery, ct), cancellationToken);
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested && IsTransient(ex))
             {
@@ -50,6 +52,19 @@ namespace Beryllium.Handlers
                 }
             }
             return new DirectoryEntry(entry.Dn, read);
+        }
+
+        /// <summary>The attributes named, without password attributes; all of them when none is named.</summary>
+        private string[] AttributesToQuery(IEnumerable<string>? attributes)
+        {
+            string[] requestedAttributes = [.. (attributes ?? []).Where(static a => !string.IsNullOrWhiteSpace(a)).Select(static a => a.Trim())];
+            if (requestedAttributes.Length == 0)
+            {
+                return AllUserAttributes;
+            }
+
+            string[] nonPasswordAttributes = [.. requestedAttributes.Where(a => !IsPassword(a))];
+            return nonPasswordAttributes.Length > 0 ? nonPasswordAttributes : NoAttributes;
         }
 
         /// <summary>

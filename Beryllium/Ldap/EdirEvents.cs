@@ -65,12 +65,12 @@ namespace Beryllium.Ldap
             }
 
             ReadOnlySpan<byte> content = outer.ReadElement(out byte tag);
-            EdirEventDataType dataType = (EdirEventDataType)(tag & 0x1F);
+            EdirEventDataType dataType = (EdirEventDataType)(tag & BerReader.TagNumberMask);
 
             // eDirectory 9 sends the data as a constructed [APPLICATION n] element (0x60|n) whose content is
             // the field elements themselves. Other encodings wrap the fields in a single OCTET STRING;
             // unwrap only when one OCTET STRING spans the whole element.
-            if ((tag & 0x20) != 0 && content.Length > 0 && content[0] == BerReader.OctetString)
+            if ((tag & BerReader.ConstructedBit) != 0 && content.Length > 0 && content[0] == BerReader.OctetString)
             {
                 BerReader probe = new(content);
                 ReadOnlySpan<byte> inner = probe.ReadElement(BerReader.OctetString);
@@ -103,12 +103,12 @@ namespace Beryllium.Ldap
             try
             {
                 BerReader outer = new BerReader(value).ReadSequence();
-                string typeName = new EdirEvent((int)outer.ReadInteger(), 0, EdirEventDataType.None).TypeName;
+                string typeName = EdirEvent.FormatTypeName((int)outer.ReadInteger());
                 _ = outer.ReadIntegerOrEnumerated();
                 if (outer.HasMore)
                 {
                     _ = outer.ReadElement(out byte tag);
-                    dataType = (EdirEventDataType)(tag & 0x1F);
+                    dataType = (EdirEventDataType)(tag & BerReader.TagNumberMask);
                 }
                 kind = dataType is { } type ? $"{typeName}, {type} data" : $"{typeName}, no data";
             }
@@ -155,6 +155,12 @@ namespace Beryllium.Ldap
                 perpetrator, entry, classId, timestamp, verb, null, null, attribute, syntax, value);
         }
 
+        // Tags of the GeneralEventData fields read here: context-specific (0x80) plus the field's number, and 0x20 when constructed.
+        private const byte GeneralTimeTag = 0x81;
+        private const byte GeneralVerbTag = 0x83;
+        private const byte GeneralPerpetratorTag = 0x85;
+        private const byte GeneralValuesTag = 0xA7;
+
         /// <summary>
         /// GeneralEventData (used by ChangePassword and other events): context-tagged fields [1] DS time (seconds),
         /// [2] milliseconds, [3] verb, [4] current process, [5] perpetrator DN, [6] integers, [7] values.
@@ -171,24 +177,30 @@ namespace Beryllium.Ldap
                 ReadOnlySpan<byte> content = data.ReadElement(out byte tag);
                 switch (tag)
                 {
-                    case 0x81: time = BerReader.DecodeInteger(content); break;
-                    case 0x83: verb = BerReader.DecodeInteger(content); break;
-                    case 0x85: perpetrator = BerReader.DecodeString(content); break;
-                    case 0xA7:
+                    case GeneralTimeTag:
+                        time = BerReader.DecodeInteger(content);
+                        break;
+                    case GeneralVerbTag:
+                        verb = BerReader.DecodeInteger(content);
+                        break;
+                    case GeneralPerpetratorTag:
+                        perpetrator = BerReader.DecodeString(content);
+                        break;
+                    case GeneralValuesTag:
                         BerReader values = new(content);
                         while (values.HasMore)
                         {
                             ReadOnlySpan<byte> value = values.ReadElement(out byte valueTag);
-                            if (valueTag == BerReader.OctetString && TryDecodeDn(value, out string? dn))
+                            if (valueTag == BerReader.OctetString && TryDecodeDn(value, out string? name))
                             {
-                                names.Add(dn);
+                                names.Add(name);
                             }
                         }
                         break;
                 }
             }
 
-            string? entry = names.LastOrDefault(n => DN.Parent(n) is { } parent && names.Any(o => DN.Comparer.Equals(o, parent)))
+            string? entry = names.LastOrDefault(dn => DN.Parent(dn) is { } parent && names.Any(otherDn => DN.Comparer.Equals(otherDn, parent)))
                             ?? names.LastOrDefault();
             return new EdirEvent(eventType, resultType, EdirEventDataType.GeneralEventData,
                 NullIfEmpty(perpetrator), entry, null, time is null ? null : MakeTimestamp(time.Value, 0, 0), verb);

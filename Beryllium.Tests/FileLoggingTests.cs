@@ -205,7 +205,7 @@ namespace Beryllium.Tests
             using (Logger logger = this.WithTraces(new FilterTraceFile(0, "users", "users.log")))
             using (SerilogLoggerFactory factory = new(logger))
             {
-                MonitoredSearch filter = new() { Name = "users", BaseDn = "ou=users,o=org" };
+                FilterOptions filter = new() { Name = "users", BaseDn = "ou=users,o=org" };
                 LoggingHandler plugin = new(factory.CreateLogger<LoggingHandler>());
                 await using PluginFilterHandler handler = new(filter, plugin, new BerylliumOptions { Filters = [filter] },
                     factory.CreateLogger<PluginFilterHandler>());

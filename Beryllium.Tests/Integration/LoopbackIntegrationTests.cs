@@ -127,7 +127,7 @@ namespace Beryllium.Tests.Integration
             }
         }
 
-        private static MonitoredSearch Filter(string name, string root) => new()
+        private static FilterOptions Filter(string name, string root) => new()
         {
             Name = name,
             BaseDn = root,
@@ -143,7 +143,7 @@ namespace Beryllium.Tests.Integration
 
         private sealed class PerFilterHandlerFactory(Dictionary<string, IFilterHandler> handlers) : IFilterHandlerFactory
         {
-            public IFilterHandler Create(MonitoredSearch filter) => handlers[filter.Name];
+            public IFilterHandler Create(FilterOptions filter) => handlers[filter.Name];
         }
     }
 }

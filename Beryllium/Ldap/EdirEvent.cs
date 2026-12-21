@@ -16,8 +16,12 @@ namespace Beryllium.Ldap
         string? Syntax = null,
         byte[]? Value = null)
     {
-        public string TypeName => Enum.IsDefined(typeof(EdirEventType), this.EventType)
-            ? ((EdirEventType)this.EventType).ToString()
-            : $"Event{this.EventType}";
+        public string TypeName => FormatTypeName(this.EventType);
+
+        /// <summary>The name of an event type for the log: <c>AddValue</c>, or <c>Event123</c> for one without a name.</summary>
+        internal static string FormatTypeName(int eventType)
+        {
+            return Enum.IsDefined(typeof(EdirEventType), eventType) ? ((EdirEventType)eventType).ToString() : $"Event{eventType}";
+        }
     }
 }

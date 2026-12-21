@@ -6,25 +6,25 @@ using Beryllium.Options;
 namespace Beryllium.Monitoring
 {
     /// <summary>
-    /// One filter in the pipeline: its LDAP filter (checked by the shared <see cref="CheckStage"/>) and its delivery
-    /// workers (lanes, <see cref="MonitoredSearch.Workers"/>), which share its handler and its events in pending.db.
+    /// One filter's pipeline: its LDAP filter (checked by the shared <see cref="CheckStage"/>) and its delivery
+    /// workers (lanes, <see cref="FilterOptions.Workers"/>), which share its handler and its events in pending.db.
     /// Each event goes to the lane chosen by its entry's DN, so changes to one entry are handled one at a time and in
     /// event order, while changes to different entries run in parallel. A rename or move goes to the lane of the new DN,
     /// where the entry's later changes go too; changes still queued under the old DN may run alongside it.
     /// With one lane this is exactly one <see cref="FilterWorker"/>.
     /// </summary>
-    internal sealed class FilterGroup : IQueueGauge
+    internal sealed class FilterPipeline : IQueueGauge
     {
         private const string MatchAllFilter = "(objectClass=*)";
 
-        private readonly MonitoredSearch _filter;
+        private readonly FilterOptions _filter;
         private readonly HashSet<string>? _monitored; // null: every attribute
         private readonly FilterWorker[] _workers;
         private readonly ILogger _logger;
         private bool _spoolFailing;
 
         /// <param name="workers">The filter's workers, lane 0 first; all share the filter, handler and spool.</param>
-        public FilterGroup(MonitoredSearch filter, IReadOnlyList<FilterWorker> workers, EventSpool? spool, ILogger? logger = null)
+        public FilterPipeline(FilterOptions filter, IReadOnlyList<FilterWorker> workers, EventSpool? spool, ILogger? logger = null)
         {
             if (workers.Count == 0)
             {

@@ -4,10 +4,10 @@ using Beryllium.Ldap;
 namespace Beryllium.Options
 {
     /// <summary>
-    /// A subtree to report on. eDirectory events are server-wide; only events for entries under
-    /// <see cref="BaseDn"/> (per <see cref="Scope"/>) that match <see cref="LdapFilter"/> are reported.
+    /// One filter, an entry in Beryllium:Filters: a subtree to report on. eDirectory events are server-wide; only events
+    /// for entries under <see cref="BaseDn"/> (per <see cref="Scope"/>) that match <see cref="LdapFilter"/> are reported.
     /// </summary>
-    public sealed class MonitoredSearch
+    public sealed class FilterOptions
     {
         /// <summary>
         /// Unique name, used in logs and sent with each change. It also keys the filter's events in pending.db, so events
@@ -75,13 +75,13 @@ namespace Beryllium.Options
             string at = $"{BerylliumOptions.SectionName}:Filters:{index}";
             if (!string.IsNullOrWhiteSpace(handlersPath))
             {
-                if (loader.Problem(handlersPath, this.Assembly) is { } why)
+                if (loader.Problem(handlersPath, this.Assembly) is { } assemblyProblem)
                 {
-                    yield return $"{at}:Assembly (filter \"{this.Name}\"): {why}";
+                    yield return $"{at}:Assembly (filter \"{this.Name}\"): {assemblyProblem}";
                 }
-                else if (services is not null && HandlerConstructor.Problem(loader.Resolve(handlersPath, this.Assembly), services, canRead) is { } constructor)
+                else if (services is not null && HandlerConstructor.Problem(loader.Resolve(handlersPath, this.Assembly), services, canRead) is { } constructorProblem)
                 {
-                    yield return $"{at}:Assembly (filter \"{this.Name}\"): {constructor}";
+                    yield return $"{at}:Assembly (filter \"{this.Name}\"): {constructorProblem}";
                 }
             }
 
@@ -90,9 +90,9 @@ namespace Beryllium.Options
                 yield return $"{at}:BaseDn (filter \"{this.Name}\"): \"{this.BaseDn}\" is not an LDAP DN (ou=unit,o=org).";
             }
 
-            if (FilterProblem(this.LdapFilter) is { } filter)
+            if (FilterProblem(this.LdapFilter) is { } filterProblem)
             {
-                yield return $"{at}:Filter (filter \"{this.Name}\"): {filter}";
+                yield return $"{at}:Filter (filter \"{this.Name}\"): {filterProblem}";
             }
 
             if (this.Workers is < 1 or > MaxWorkers)

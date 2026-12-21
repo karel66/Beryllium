@@ -6,7 +6,7 @@ using Beryllium.API;
 namespace Beryllium.Handlers
 {
     /// <summary>
-    /// Finds the handler class of a filter's assembly (<see cref="Options.MonitoredSearch.Assembly"/>). Each assembly
+    /// Finds the handler class of a filter's assembly (<see cref="Options.FilterOptions.Assembly"/>). Each assembly
     /// file is loaded once, into a load context of its own (<see cref="HandlerLoadContext"/>), so handlers can bring
     /// their own dependencies without clashing with each other or with the service. The settings validation and the
     /// filters use the same instance, so the class checked at startup is the class the filters create.

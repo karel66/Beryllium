@@ -15,7 +15,7 @@ namespace Beryllium.Tests
 {
     public sealed class MetricsTests : IDisposable
     {
-        private static readonly MonitoredSearch Users = new() { Name = "users", BaseDn = "ou=users,o=x" };
+        private static readonly FilterOptions Users = new() { Name = "users", BaseDn = "ou=users,o=x" };
 
         private readonly string _dir = Path.Combine(Path.GetTempPath(), "beryllium-metrics-" + Guid.NewGuid().ToString("N"));
         private readonly FakeTimeProvider _time = new();
@@ -90,13 +90,13 @@ namespace Beryllium.Tests
                 store.For("old").Add(Mail("cn=d,ou=users,o=x", "4"));
                 store.Flush();
 
-                TrackSpool(this._dir, ["users", "groups"]);
+                TrackSpool(this._dir, ["users", "pipelines"]);
 
                 Assert.Equal(2, this._capture.Value("beryllium.spool.pending", "filter", "users"));
-                Assert.Equal(0, this._capture.Value("beryllium.spool.pending", "filter", "groups"));
+                Assert.Equal(0, this._capture.Value("beryllium.spool.pending", "filter", "pipelines"));
                 Assert.Equal(1, this._capture.Value("beryllium.spool.pending", "filter", "old")); // no longer configured, still reported
                 Assert.Equal(1, this._capture.Value("beryllium.spool.poison", "filter", "users"));
-                Assert.Equal(0, this._capture.Value("beryllium.spool.poison", "filter", "groups"));
+                Assert.Equal(0, this._capture.Value("beryllium.spool.poison", "filter", "pipelines"));
             }
 
             this._metrics.UntrackSpool();
@@ -156,19 +156,19 @@ namespace Beryllium.Tests
             using CancellationTokenSource session = new();
             NoHandler handler = new();
             using FilterWorker worker = new(Users, handler, NullLogger.Instance, session);
-            FilterGroup group = new(Users, [worker], spool: null);
+            FilterPipeline pipeline = new(Users, [worker], spool: null);
             using FilterChecker checker = new(null, null, NullLogger.Instance, session);
             CheckStage checks = new([checker]);
             // Nothing is started, so everything posted stays queued.
-            checks.Post(group, Mail("cn=a,ou=users,o=x", "1"));
-            checks.Post(group, Mail("cn=b,ou=users,o=x", "2"));
-            group.Deliver(Mail("cn=c,ou=users,o=x", "3"));
+            checks.Post(pipeline, Mail("cn=a,ou=users,o=x", "1"));
+            checks.Post(pipeline, Mail("cn=b,ou=users,o=x", "2"));
+            pipeline.Deliver(Mail("cn=c,ou=users,o=x", "3"));
 
             Assert.Equal(0, this._capture.Value("beryllium.stream.connected"));
             Assert.Null(this._capture.Value("beryllium.stream.idle"));
             Assert.Empty(this._capture.Observe("beryllium.check.queue.depth"));
 
-            this._metrics.TrackFilters([group]);
+            this._metrics.TrackFilters([pipeline]);
             this._metrics.SessionStarted([checker]);
             this._metrics.EventRead();
             this._metrics.EventRead();
@@ -234,7 +234,7 @@ namespace Beryllium.Tests
             BerylliumOptions options = new()
             {
                 Host = "ldap.test",
-                Filters = [new MonitoredSearch { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name }],
+                Filters = [new FilterOptions { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name }],
                 Metrics = { OtlpEndpoint = endpoint },
             };
 
@@ -250,9 +250,9 @@ namespace Beryllium.Tests
         public void An_export_interval_out_of_range_fails_the_settings_check(int seconds)
         {
             MetricsOptions metrics = new() { OtlpEndpoint = "http://collector:4318", ExportIntervalSeconds = seconds };
-            Assert.Contains("ExportIntervalSeconds must be between 1 and 86400", metrics.Problem());
-            Assert.Null(new MetricsOptions().Problem());
-            Assert.Null(new MetricsOptions { OtlpEndpoint = "http://c:4317", ExportIntervalSeconds = MetricsOptions.MaxExportIntervalSeconds }.Problem());
+            Assert.Contains("ExportIntervalSeconds must be between 1 and 86400", Assert.Single(metrics.Problems()));
+            Assert.Empty(new MetricsOptions().Problems());
+            Assert.Empty(new MetricsOptions { OtlpEndpoint = "http://c:4317", ExportIntervalSeconds = MetricsOptions.MaxExportIntervalSeconds }.Problems());
         }
 
         [Theory]
@@ -267,11 +267,11 @@ namespace Beryllium.Tests
             MetricsOptions metrics = new() { OtlpEndpoint = "http://collector:4317", OtlpProtocol = protocol };
             if (problem is null)
             {
-                Assert.Null(metrics.Problem());
+                Assert.Empty(metrics.Problems());
             }
             else
             {
-                Assert.StartsWith(problem, metrics.Problem());
+                Assert.StartsWith(problem, Assert.Single(metrics.Problems()));
             }
         }
 

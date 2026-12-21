@@ -31,27 +31,18 @@ namespace Beryllium.Options
                 .. options.Credentials?.Problems($"{BerylliumOptions.SectionName}:Credentials", "monitor account") ?? [],
                 .. options.WriterAccount?.Problems($"{BerylliumOptions.SectionName}:WriterAccount", "writer account", passwordRequired: false) ?? [],
             ];
-            if (options.Handlers.Problem() is { } handlers)
-            {
-                problems.Add($"{BerylliumOptions.SectionName}:Handlers: {handlers}");
-            }
+            problems.AddRange(options.Handlers.Problems().Select(static p => $"{BerylliumOptions.SectionName}:Handlers: {p}"));
             problems.AddRange(options.Filters.SelectMany((f, i) => f.Problems(i, this._loader, options.Handlers.Path, services, options.CanWriteBack)));
-            if (options.Metrics.Problem() is { } metrics)
-            {
-                problems.Add($"{BerylliumOptions.SectionName}:Metrics: {metrics}");
-            }
-            if (options.Pool.Problem() is { } pool)
-            {
-                problems.Add($"{BerylliumOptions.SectionName}:Pool: {pool}");
-            }
+            problems.AddRange(options.Metrics.Problems().Select(static p => $"{BerylliumOptions.SectionName}:Metrics: {p}"));
+            problems.AddRange(options.Pool.Problems().Select(static p => $"{BerylliumOptions.SectionName}:Pool: {p}"));
             if (options.PasswordAttributes.Any(static a => string.IsNullOrWhiteSpace(a) || a.Trim() != a || BerylliumOptions.CanonicalAttribute(a).Length == 0))
             {
                 problems.Add($"{BerylliumOptions.SectionName}:PasswordAttributes: names must not be blank or begin or end with spaces. " +
                     "Such a name matches no attribute, so the values of the one meant would be reported, logged and spooled.");
             }
-            if (options.FilterCheckWorkers is < 1 or > MonitoredSearch.MaxWorkers)
+            if (options.FilterCheckWorkers is < 1 or > FilterOptions.MaxWorkers)
             {
-                problems.Add($"{BerylliumOptions.SectionName}:FilterCheckWorkers: {options.FilterCheckWorkers} is not between 1 and {MonitoredSearch.MaxWorkers}.");
+                problems.Add($"{BerylliumOptions.SectionName}:FilterCheckWorkers: {options.FilterCheckWorkers} is not between 1 and {FilterOptions.MaxWorkers}.");
             }
             return problems.Count == 0
                 ? Microsoft.Extensions.Options.ValidateOptionsResult.Success
@@ -69,19 +60,19 @@ namespace Beryllium.Options
             {
                 yield return $"At least one entry in {BerylliumOptions.SectionName}:Filters is required.";
             }
-            if (!options.Filters.All(static s => !string.IsNullOrWhiteSpace(s.Name) && !string.IsNullOrWhiteSpace(s.BaseDn)))
+            if (!options.Filters.All(static f => !string.IsNullOrWhiteSpace(f.Name) && !string.IsNullOrWhiteSpace(f.BaseDn)))
             {
                 yield return $"Every entry in {BerylliumOptions.SectionName}:Filters needs a Name and BaseDn.";
             }
-            if (options.Filters.Any(static s => !string.IsNullOrWhiteSpace(s.Name) && s.Name.Trim() != s.Name))
+            if (options.Filters.Any(static f => !string.IsNullOrWhiteSpace(f.Name) && f.Name.Trim() != f.Name))
             {
                 yield return $"Names in {BerylliumOptions.SectionName}:Filters must not begin or end with spaces; they tag the log lines that go to the filter's trace file.";
             }
-            if (options.Filters.Select(static s => s.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != options.Filters.Count)
+            if (options.Filters.Select(static f => f.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != options.Filters.Count)
             {
                 yield return $"Names in {BerylliumOptions.SectionName}:Filters must be unique.";
             }
-            if (!options.Filters.All(static s => s.Name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0))
+            if (!options.Filters.All(static f => f.Name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0))
             {
                 yield return $"Names in {BerylliumOptions.SectionName}:Filters must not contain characters a file name cannot hold (\\ / : * ? \" < > |); they appear in logs, metrics and the --pending listing.";
             }
@@ -93,13 +84,17 @@ namespace Beryllium.Options
         /// </summary>
         private IEnumerable<string> UnknownAccountKeys(string account)
         {
-            return configuration?.GetSection($"{BerylliumOptions.SectionName}:{account}") is not { } section
-                ? []
-                : string.IsNullOrEmpty(section.Value)
-                ? section.GetChildren()
-                    .Where(c => !AccountKeys.Contains(c.Key, StringComparer.OrdinalIgnoreCase))
-                    .Select(c => $"{c.Path} is not a setting; an account has only User and Password.")
-                : [$"{section.Path} is a value; an account is a section with User and Password."];
+            if (configuration?.GetSection($"{BerylliumOptions.SectionName}:{account}") is not { } section)
+            {
+                return [];
+            }
+            if (!string.IsNullOrEmpty(section.Value))
+            {
+                return [$"{section.Path} is a value; an account is a section with User and Password."];
+            }
+            return section.GetChildren()
+                .Where(c => !AccountKeys.Contains(c.Key, StringComparer.OrdinalIgnoreCase))
+                .Select(c => $"{c.Path} is not a setting; an account has only User and Password.");
         }
     }
 }

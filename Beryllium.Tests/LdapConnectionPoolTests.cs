@@ -4,6 +4,7 @@ using Beryllium.Diagnostics;
 using Beryllium.Ldap;
 using Beryllium.Options;
 
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 
@@ -19,7 +20,7 @@ namespace Beryllium.Tests
         private readonly FakeTimeProvider _time = new();
 
         private LdapConnectionPool Create(int workers = 2, int maxConnections = 8, BerylliumMetrics? metrics = null, string? password = "cms:pw",
-            Func<Credentials, CancellationToken, Task<IPooledLdapConnection>>? connect = null, params MonitoredSearch[] more)
+            Func<Credentials, CancellationToken, Task<IPooledLdapConnection>>? connect = null, ILogger? logger = null, params FilterOptions[] more)
         {
             BerylliumOptions options = new()
             {
@@ -27,10 +28,30 @@ namespace Beryllium.Tests
                 Pool = { MaxConnections = maxConnections, ValidateAfterSeconds = 60, IdleTimeoutSeconds = 300 },
                 Filters = [Filter("users", workers), .. more],
             };
-            return new LdapConnectionPool(options, connect ?? this._directory.ConnectAsync, this._time, NullLogger.Instance, metrics);
+            return new LdapConnectionPool(options, connect ?? this._directory.ConnectAsync, this._time, logger ?? NullLogger.Instance, metrics);
         }
 
-        private static MonitoredSearch Filter(string name, int workers = 1) => new()
+        /// <summary>Counts the errors logged; callers of the pool log from several threads.</summary>
+        private sealed class ErrorCounter : ILogger
+        {
+            private int _errors;
+
+            public int Errors => Volatile.Read(ref this._errors);
+
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            {
+                if (logLevel == LogLevel.Error)
+                {
+                    _ = Interlocked.Increment(ref this._errors);
+                }
+            }
+        }
+
+        private static FilterOptions Filter(string name, int workers = 1) => new()
         {
             Name = name,
             BaseDn = "o=org",
@@ -110,13 +131,14 @@ namespace Beryllium.Tests
         public async Task Until_a_bind_has_worked_callers_bind_one_at_a_time_so_a_wrong_password_is_tried_once()
         {
             int binds = 0;
+            ErrorCounter log = new();
             TaskCompletionSource answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
             using LdapConnectionPool pool = this.Create(workers: 4, connect: async (_, _) =>
             {
                 Interlocked.Increment(ref binds);
                 await answer.Task;
                 throw FakeLdap.Error(LdapException.InvalidCredentials);
-            });
+            }, logger: log);
 
             Task[] calls = [.. Enumerable.Range(0, 4).Select(_ => pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken))];
             await Task.Delay(100, TestContext.Current.CancellationToken); // all four are waiting to bind
@@ -128,6 +150,7 @@ namespace Beryllium.Tests
                 Assert.Equal(LdapException.InvalidCredentials, ex.ResultCode);
             }
             Assert.Equal(1, binds);
+            Assert.Equal(1, log.Errors); // the callers told of the pause neither report a refused bind nor start the pause again
         }
 
         [Fact]
@@ -397,7 +420,7 @@ namespace Beryllium.Tests
 
             Assert.False(pool.CanWrite);
             Assert.Null(pool.AccountDn);
-            Assert.Equal(0, pool.Size);
+            Assert.Equal(0, pool.MaxSize);
             Assert.Null(pool.Snapshot());
             InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
                 pool.ExecuteAsync(Noop, CancellationToken.None).GetAwaiter().GetResult());
@@ -414,9 +437,9 @@ namespace Beryllium.Tests
 
             Assert.True(three.CanWrite);
             Assert.Equal(A1, three.AccountDn);
-            Assert.Equal(3, three.Size);
-            Assert.Equal(5, five.Size);
-            Assert.Equal(4, capped.Size);
+            Assert.Equal(3, three.MaxSize);
+            Assert.Equal(5, five.MaxSize);
+            Assert.Equal(4, capped.MaxSize);
         }
 
         [Fact]

@@ -39,24 +39,29 @@ namespace Beryllium.Options
         /// </summary>
         public int BindPauseSeconds { get; set; } = 300;
 
-        /// <summary>Why the settings cannot be used, or null.</summary>
-        public string? Problem()
+        /// <summary>Why the settings cannot be used; empty when they can.</summary>
+        public IEnumerable<string> Problems()
         {
             if (this.MaxConnections is < 1 or > MaxMaxConnections)
             {
-                return $"MaxConnections {this.MaxConnections} is not between 1 and {MaxMaxConnections}.";
+                yield return $"MaxConnections {this.MaxConnections} is not between 1 and {MaxMaxConnections}.";
             }
             if (this.ValidateAfterSeconds is < 0 or > 86_400)
             {
-                return $"ValidateAfterSeconds {this.ValidateAfterSeconds} is not between 0 and 86400.";
+                yield return $"ValidateAfterSeconds {this.ValidateAfterSeconds} is not between 0 and 86400.";
             }
             if (this.IdleTimeoutSeconds is < 1 or > 86_400)
             {
-                return $"IdleTimeoutSeconds {this.IdleTimeoutSeconds} is not between 1 and 86400.";
+                yield return $"IdleTimeoutSeconds {this.IdleTimeoutSeconds} is not between 1 and 86400.";
             }
-            return this.OperationTimeoutSeconds is < 1 or > 3_600
-                ? $"OperationTimeoutSeconds {this.OperationTimeoutSeconds} is not between 1 and 3600."
-                : this.BindPauseSeconds is < 0 or > 86_400 ? $"BindPauseSeconds {this.BindPauseSeconds} is not between 0 and 86400." : null;
+            if (this.OperationTimeoutSeconds is < 1 or > 3_600)
+            {
+                yield return $"OperationTimeoutSeconds {this.OperationTimeoutSeconds} is not between 1 and 3600.";
+            }
+            if (this.BindPauseSeconds is < 0 or > 86_400)
+            {
+                yield return $"BindPauseSeconds {this.BindPauseSeconds} is not between 0 and 86400.";
+            }
         }
     }
 }

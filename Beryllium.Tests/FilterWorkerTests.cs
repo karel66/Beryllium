@@ -9,7 +9,7 @@ namespace Beryllium.Tests
 {
     public sealed class FilterWorkerTests
     {
-        private static readonly MonitoredSearch AllUsers = new() { Name = "users", BaseDn = "ou=users,o=x" };
+        private static readonly FilterOptions AllUsers = new() { Name = "users", BaseDn = "ou=users,o=x" };
 
         private static ClassifiedEvent Change(DirectoryChangeType type) =>
             new(type, "cn=a,ou=users,o=x", null,
@@ -22,14 +22,14 @@ namespace Beryllium.Tests
         [InlineData(DirectoryChangeType.ModDn, true)]
         [InlineData(DirectoryChangeType.PasswordChange, true)]
         public void Value_events_on_a_gone_entry_are_skipped(DirectoryChangeType type, bool reported) =>
-            Assert.Equal(reported, FilterChecker.ShouldReport(Change(type), FilterCheck.Gone));
+            Assert.Equal(reported, FilterChecker.ShouldReport(Change(type), FilterCheckResult.Gone));
 
         [Fact]
         public void Filter_results_decide_the_rest()
         {
-            Assert.True(FilterChecker.ShouldReport(Change(DirectoryChangeType.Modify), FilterCheck.Match));
-            Assert.True(FilterChecker.ShouldReport(Change(DirectoryChangeType.Modify), FilterCheck.Unreadable));
-            Assert.False(FilterChecker.ShouldReport(Change(DirectoryChangeType.Add), FilterCheck.NoMatch));
+            Assert.True(FilterChecker.ShouldReport(Change(DirectoryChangeType.Modify), FilterCheckResult.Match));
+            Assert.True(FilterChecker.ShouldReport(Change(DirectoryChangeType.Modify), FilterCheckResult.Unreadable));
+            Assert.False(FilterChecker.ShouldReport(Change(DirectoryChangeType.Add), FilterCheckResult.NoMatch));
         }
 
         [Fact]

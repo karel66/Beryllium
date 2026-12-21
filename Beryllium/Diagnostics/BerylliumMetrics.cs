@@ -139,8 +139,8 @@ namespace Beryllium.Diagnostics
             public Func<Dictionary<string, (int Pending, int Poison)>?> ReadCounts { get; } = readCounts;
             public IReadOnlyList<string> Filters { get; } = filters;
             public readonly Lock Gate = new();
-            public long ReadAt;
-            public bool Read; // ReadAt is set: Counts holds the counts, or null when the read failed
+            public long LastReadTimestamp;
+            public bool HasCachedCounts; // LastReadTimestamp is set: Counts holds the counts, or null when the read failed
             public Dictionary<string, (int Pending, int Poison)>? Counts;
         }
 
@@ -228,7 +228,7 @@ namespace Beryllium.Diagnostics
             lock (spool.Gate)
             {
                 long now = this._time.GetTimestamp();
-                if (!spool.Read || this._time.GetElapsedTime(spool.ReadAt, now) >= SpoolCacheTime)
+                if (!spool.HasCachedCounts || this._time.GetElapsedTime(spool.LastReadTimestamp, now) >= SpoolCacheTime)
                 {
                     try
                     {
@@ -240,8 +240,8 @@ namespace Beryllium.Diagnostics
                         // or zero counts, so a gap shows in the data, and do not try again before the cache time.
                         spool.Counts = null;
                     }
-                    spool.ReadAt = now;
-                    spool.Read = true;
+                    spool.LastReadTimestamp = now;
+                    spool.HasCachedCounts = true;
                 }
                 counts = spool.Counts;
             }

@@ -124,7 +124,7 @@ namespace Beryllium.Monitoring
         }
 
         /// <summary>Counts a session that an event ended (kept in memory only); returns the count so far.</summary>
-        public int RecordFailure(PendingEvent e) => this._failures.AddOrUpdate(e.Sequence, 1, (_, n) => n + 1);
+        public int IncrementCheckFailureCount(PendingEvent e) => this._failures.AddOrUpdate(e.Sequence, 1, (_, n) => n + 1);
 
         /// <summary>
         /// The events on disk, oldest first. A row that cannot be read is moved to poison_events, with an error logged, so

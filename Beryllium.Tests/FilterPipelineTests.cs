@@ -11,9 +11,9 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Beryllium.Tests
 {
     /// <summary>A filter with several workers: events go to a lane by entry DN, so each entry keeps its order.</summary>
-    public sealed class FilterGroupTests : IDisposable
+    public sealed class FilterPipelineTests : IDisposable
     {
-        private static readonly MonitoredSearch Users = new() { Name = "users", BaseDn = "ou=users,o=x", Workers = 4 };
+        private static readonly FilterOptions Users = new() { Name = "users", BaseDn = "ou=users,o=x", Workers = 4 };
 
         private readonly string _dir = Path.Combine(Path.GetTempPath(), "beryllium-lanes-" + Guid.NewGuid().ToString("N"));
 
@@ -54,7 +54,7 @@ namespace Beryllium.Tests
             public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct) => Task.CompletedTask;
         }
 
-        private static FilterGroup Group(IFilterHandler handler, CancellationTokenSource session, EventSpool? spool = null) =>
+        private static FilterPipeline Pipeline(IFilterHandler handler, CancellationTokenSource session, EventSpool? spool = null) =>
             new(Users,
                 [.. Enumerable.Range(0, Users.Workers).Select(lane =>
                     new FilterWorker(Users, handler, NullLogger.Instance, session, spool: spool, lane: lane, lanes: Users.Workers))],
@@ -67,29 +67,29 @@ namespace Beryllium.Tests
             for (int i = 1; ; i++)
             {
                 string b = $"cn=user{i},ou=users,o=x";
-                if (FilterGroup.LaneOf(b, Users.Workers) != FilterGroup.LaneOf(a, Users.Workers))
+                if (FilterPipeline.LaneOf(b, Users.Workers) != FilterPipeline.LaneOf(a, Users.Workers))
                 {
                     return (a, b);
                 }
             }
         }
 
-        private static void StartAll(FilterGroup group)
+        private static void StartAll(FilterPipeline pipeline)
         {
-            foreach (FilterWorker lane in group.Workers)
+            foreach (FilterWorker lane in pipeline.Workers)
             {
                 lane.Start();
             }
         }
 
-        private static void CompleteAndJoin(FilterGroup group)
+        private static void CompleteAndJoin(FilterPipeline pipeline)
         {
-            foreach (FilterWorker lane in group.Workers)
+            foreach (FilterWorker lane in pipeline.Workers)
             {
                 lane.Complete();
             }
 
-            foreach (FilterWorker lane in group.Workers)
+            foreach (FilterWorker lane in pipeline.Workers)
             {
                 Assert.True(lane.Completion.Within(TimeSpan.FromSeconds(10)));
             }
@@ -98,12 +98,12 @@ namespace Beryllium.Tests
         [Fact]
         public void The_lane_depends_only_on_the_normalized_DN()
         {
-            int lane = FilterGroup.LaneOf("cn=Nicole,ou=Users,o=x", 4);
+            int lane = FilterPipeline.LaneOf("cn=Nicole,ou=Users,o=x", 4);
             Assert.InRange(lane, 0, 3);
-            Assert.Equal(lane, FilterGroup.LaneOf("CN=nicole, OU=users, O=X", 4));
-            Assert.Equal(0, FilterGroup.LaneOf("cn=nicole,ou=users,o=x", 1));
+            Assert.Equal(lane, FilterPipeline.LaneOf("CN=nicole, OU=users, O=X", 4));
+            Assert.Equal(0, FilterPipeline.LaneOf("cn=nicole,ou=users,o=x", 1));
             // Many entries spread over all lanes.
-            Assert.Equal(4, Enumerable.Range(0, 100).Select(i => FilterGroup.LaneOf($"cn=u{i},ou=users,o=x", 4)).Distinct().Count());
+            Assert.Equal(4, Enumerable.Range(0, 100).Select(i => FilterPipeline.LaneOf($"cn=u{i},ou=users,o=x", 4)).Distinct().Count());
         }
 
         [Fact]
@@ -129,19 +129,19 @@ namespace Beryllium.Tests
             });
 
             using CancellationTokenSource session = new();
-            FilterGroup group = Group(handler, session);
-            StartAll(group);
+            FilterPipeline pipeline = Pipeline(handler, session);
+            StartAll(pipeline);
             foreach (string value in new[] { "1", "2", "3", "4", "5" })
             {
-                group.Post(ValueEvent(a, value), Mail(a, value));
-                group.Post(ValueEvent(b, value), Mail(b, value));
+                pipeline.Post(ValueEvent(a, value), Mail(a, value));
+                pipeline.Post(ValueEvent(b, value), Mail(b, value));
             }
-            CompleteAndJoin(group);
+            CompleteAndJoin(pipeline);
 
             Assert.Equal(2, maxInside);
             Assert.Equal(["1", "2", "3", "4", "5"], handled.Where(h => h.Dn == a).Select(h => h.Value));
             Assert.Equal(["1", "2", "3", "4", "5"], handled.Where(h => h.Dn == b).Select(h => h.Value));
-            foreach (FilterWorker lane in group.Workers)
+            foreach (FilterWorker lane in pipeline.Workers)
             {
                 lane.Dispose();
             }
@@ -155,11 +155,11 @@ namespace Beryllium.Tests
             {
                 // Saved by a session whose workers never ran.
                 using CancellationTokenSource first = new();
-                FilterGroup group = Group(new DelegateHandler((_, _) => Task.CompletedTask), first, spool);
-                group.Post(ValueEvent(a, "1"), Mail(a, "1"));
-                group.Post(ValueEvent(b, "1"), Mail(b, "1"));
-                group.Post(ValueEvent(a, "2"), Mail(a, "2"));
-                foreach (FilterWorker lane in group.Workers)
+                FilterPipeline pipeline = Pipeline(new DelegateHandler((_, _) => Task.CompletedTask), first, spool);
+                pipeline.Post(ValueEvent(a, "1"), Mail(a, "1"));
+                pipeline.Post(ValueEvent(b, "1"), Mail(b, "1"));
+                pipeline.Post(ValueEvent(a, "2"), Mail(a, "2"));
+                foreach (FilterWorker lane in pipeline.Workers)
                 {
                     lane.Dispose();
                 }
@@ -173,19 +173,19 @@ namespace Beryllium.Tests
                 return Task.CompletedTask;
             });
             using CancellationTokenSource next = new();
-            FilterGroup nextGroup = Group(handler, next, reopened);
-            Assert.Equal(3, nextGroup.RestorePending());
+            FilterPipeline nextPipeline = Pipeline(handler, next, reopened);
+            Assert.Equal(3, nextPipeline.RestorePending());
             // Each entry's events wait on its own lane.
-            Assert.Equal(2, nextGroup.Workers[FilterGroup.LaneOf(a, Users.Workers)].Pending);
-            Assert.Equal(1, nextGroup.Workers[FilterGroup.LaneOf(b, Users.Workers)].Pending);
-            StartAll(nextGroup);
-            nextGroup.Post(ValueEvent(a, "3"), Mail(a, "3"));
-            CompleteAndJoin(nextGroup);
+            Assert.Equal(2, nextPipeline.Workers[FilterPipeline.LaneOf(a, Users.Workers)].Pending);
+            Assert.Equal(1, nextPipeline.Workers[FilterPipeline.LaneOf(b, Users.Workers)].Pending);
+            StartAll(nextPipeline);
+            nextPipeline.Post(ValueEvent(a, "3"), Mail(a, "3"));
+            CompleteAndJoin(nextPipeline);
 
             Assert.Equal(["1", "2", "3"], handled.Where(h => h.Dn == a).Select(h => h.Value));
             Assert.Equal([true, true, false], handled.Where(h => h.Dn == a).Select(h => h.Replayed));
             Assert.Equal(0, reopened.Count);
-            foreach (FilterWorker lane in nextGroup.Workers)
+            foreach (FilterWorker lane in nextPipeline.Workers)
             {
                 lane.Dispose();
             }
@@ -196,7 +196,7 @@ namespace Beryllium.Tests
         [InlineData(33)]
         public void Workers_outside_1_to_32_are_refused(int workers)
         {
-            MonitoredSearch filter = new() { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, Workers = workers };
+            FilterOptions filter = new() { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, Workers = workers };
             string problem = Assert.Single(filter.Problems(0, new HandlerAssemblyLoader(), "Handlers"));
             Assert.Equal($"Beryllium:Filters:0:Workers (filter \"users\"): {workers} is not between 1 and 32.", problem);
         }
@@ -205,7 +205,7 @@ namespace Beryllium.Tests
         [InlineData(1)]
         [InlineData(32)]
         public void Workers_from_1_to_32_are_accepted(int workers) =>
-            Assert.Empty(new MonitoredSearch { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, Workers = workers }.Problems(0, new HandlerAssemblyLoader(), "Handlers"));
+            Assert.Empty(new FilterOptions { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, Workers = workers }.Problems(0, new HandlerAssemblyLoader(), "Handlers"));
 
         private static void InterlockedMax(ref int target, int value)
         {

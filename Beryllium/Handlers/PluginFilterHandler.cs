@@ -33,7 +33,7 @@ namespace Beryllium.Handlers
     {
         private const int MaxValueLength = 200;
 
-        private readonly MonitoredSearch _filter;
+        private readonly FilterOptions _filter;
         private readonly IDirectoryChangeHandler _handler;
         private readonly ILogger _logger;
         private readonly BerylliumMetrics? _metrics;
@@ -45,7 +45,7 @@ namespace Beryllium.Handlers
         /// <summary>The plugin's class, which the log names (this class only wraps it).</summary>
         public string Name => this._handler.GetType().FullName ?? this._handler.GetType().Name;
 
-        public PluginFilterHandler(MonitoredSearch filter, IDirectoryChangeHandler handler, BerylliumOptions options,
+        public PluginFilterHandler(FilterOptions filter, IDirectoryChangeHandler handler, BerylliumOptions options,
             ILogger<PluginFilterHandler> logger, BerylliumMetrics? metrics = null, LdapConnectionPool? pool = null,
             TimeProvider? time = null)
         {
@@ -82,14 +82,14 @@ namespace Beryllium.Handlers
         public async Task HandleAsync(DirectoryChangeEvent change, IWriteBackCheckpoint? checkpoint, CancellationToken cancellationToken)
         {
             // Everything logged while the change is handled, the handler's own lines included, names the filter, so the
-            // filter's trace file (MonitoredSearch.TraceFile) gets it. The handler's lines carry no filter name otherwise.
+            // filter's trace file (FilterOptions.TraceFile) gets it. The handler's lines carry no filter name otherwise.
             using IDisposable? scope = this._logger.BeginScope(new Dictionary<string, object> { [FileLogging.FilterProperty] = this._filter.Name });
             if (checkpoint?.Records is { } saved)
             {
                 this._logger.LogInformation("[{Filter}] Writing back the {Count} record(s) saved for {ChangeType} {Dn} ({DeliveryId}) before the restart, " +
                     "from record {Next}; the handler is not called again", this._filter.Name, saved.Count, change.ChangeType, change.Dn,
-                    change.DeliveryId, checkpoint.Done + 1);
-                await ApplyAsync(change, saved, checkpoint.Done, checkpoint, cancellationToken);
+                    change.DeliveryId, checkpoint.CompletedCount + 1);
+                await ApplyAsync(change, saved, checkpoint.CompletedCount, checkpoint, cancellationToken);
                 return;
             }
 
@@ -236,7 +236,7 @@ namespace Beryllium.Handlers
             try
             {
                 await this._writeBack.ApplyAsync(this._filter, change, records, this.Delay, cancellationToken, start,
-                    checkpoint is null ? null : checkpoint.Progress);
+                    checkpoint is null ? null : checkpoint.RecordProgress);
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {

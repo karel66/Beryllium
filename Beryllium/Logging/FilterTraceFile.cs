@@ -3,7 +3,7 @@ using Beryllium.Options;
 namespace Beryllium.Logging
 {
     /// <summary>
-    /// A filter's own trace file (<see cref="MonitoredSearch.TraceFile"/>): a copy of every log line tagged with the
+    /// A filter's own trace file (<see cref="FilterOptions.TraceFile"/>): a copy of every log line tagged with the
     /// filter's name. The log is started before the rest of the settings are bound and validated, so the trace files are
     /// read straight from the configuration; <paramref name="Index"/> is the filter's place in Beryllium:Filters, which
     /// the error messages name.
@@ -19,8 +19,8 @@ namespace Beryllium.Logging
             List<FilterTraceFile> traces = [];
             foreach (IConfigurationSection filter in configuration.GetSection($"{BerylliumOptions.SectionName}:Filters").GetChildren())
             {
-                string? name = filter[nameof(MonitoredSearch.Name)]; // as the log lines carry it (spaces around it are refused)
-                string? path = filter[nameof(MonitoredSearch.TraceFile)]?.Trim();
+                string? name = filter[nameof(FilterOptions.Name)]; // as the log lines carry it (spaces around it are refused)
+                string? path = filter[nameof(FilterOptions.TraceFile)]?.Trim();
                 if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(path) && int.TryParse(filter.Key, out int index))
                 {
                     traces.Add(new FilterTraceFile(index, name, path));

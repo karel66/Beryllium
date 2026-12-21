@@ -14,8 +14,8 @@ namespace Beryllium.Tests
             worker.Post(PendingEvent.From(e, change, DateTimeOffset.UtcNow));
 
         /// <summary>Delivers a change on its entry's lane as if it had passed its filter check, saving it first.</summary>
-        public static void Post(this FilterGroup group, EdirEvent e, ClassifiedEvent change) =>
-            group.Deliver(PendingEvent.From(e, change, DateTimeOffset.UtcNow));
+        public static void Post(this FilterPipeline pipeline, EdirEvent e, ClassifiedEvent change) =>
+            pipeline.Deliver(PendingEvent.From(e, change, DateTimeOffset.UtcNow));
 
         /// <summary>
         /// Queues the events in <paramref name="spool"/> on the worker, in the order they were saved, as if they had passed
@@ -33,16 +33,16 @@ namespace Beryllium.Tests
             return pending.Count;
         }
 
-        /// <summary>Like <see cref="RestorePending(FilterWorker, EventSpool)"/>, onto the group's lanes.</summary>
-        public static int RestorePending(this FilterGroup group)
+        /// <summary>Like <see cref="RestorePending(FilterWorker, EventSpool)"/>, onto the pipeline's lanes.</summary>
+        public static int RestorePending(this FilterPipeline pipeline)
         {
-            List<PendingEvent> pending = group.Spool!.Load();
+            List<PendingEvent> pending = pipeline.Spool!.Load();
             foreach (PendingEvent e in pending)
             {
-                group.Deliver(e);
+                pipeline.Deliver(e);
             }
 
-            group.Spool.Flush();
+            pipeline.Spool.Flush();
             return pending.Count;
         }
     }

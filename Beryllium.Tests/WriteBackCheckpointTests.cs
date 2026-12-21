@@ -24,7 +24,7 @@ namespace Beryllium.Tests
         private const string Jane = "cn=jane,ou=users,o=org";
         private const string Password = "S3cret-pw!";
 
-        private static readonly MonitoredSearch Filter = new() { Name = "users", BaseDn = "ou=users,o=org", Assembly = TestPlugin.Name };
+        private static readonly FilterOptions Filter = new() { Name = "users", BaseDn = "ou=users,o=org", Assembly = TestPlugin.Name };
 
         private static readonly HandlerResponse Response = new(
             new ModifyEntry(Jane, [AttributeModification.Replace("title", "Engineer")]),

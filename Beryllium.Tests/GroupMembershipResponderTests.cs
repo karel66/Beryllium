@@ -43,7 +43,7 @@ namespace Beryllium.Tests
 
         private (PluginFilterHandler Handler, GroupMembershipResponder Responder) Create()
         {
-            MonitoredSearch filter = new()
+            FilterOptions filter = new()
             {
                 Name = "users",
                 BaseDn = "ou=users,o=org",

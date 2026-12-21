@@ -30,45 +30,53 @@ namespace Beryllium.API
         /// </summary>
         public static string Rdn(string? value, string name)
         {
-            const string Expected = "Must be an RDN like cn=jane: an attribute, '=' and a value, or several joined by '+'.";
             string text = NotBlank(value, name);
             if (text.AsSpan().IndexOfAny("\r\n\0") >= 0)
             {
                 throw new ArgumentException("Must not contain CR, LF or NUL.", name);
             }
 
-            int start = 0; // of the current part
-            int equals = -1; // its first unescaped '=', or -1
-            for (int i = 0; i <= text.Length; i++)
+            int partStart = 0;
+            bool escaped = false; // the character before was an unescaped '\', so this one is part of the value
+            for (int i = 0; i < text.Length; i++)
             {
-                char c = i < text.Length ? text[i] : '+'; // the end closes the last part
-                switch (c)
+                if (escaped)
+                {
+                    escaped = false;
+                    continue;
+                }
+
+                switch (text[i])
                 {
                     case '\\':
-                        if (i + 1 >= text.Length)
-                        {
-                            throw new ArgumentException("Must not end with an unescaped '\\'; write a '\\' in the value as \\\\.", name);
-                        }
-
-                        i++; // the escaped character (or the first of two hex digits) is part of the value
-                        break;
-                    case '=' when equals < 0:
-                        equals = i;
+                        escaped = true;
                         break;
                     case ',' or ';':
                         throw new ArgumentException("Must be one RDN (like cn=jane), not a DN; escape a ',' in the value as \\,.", name);
                     case '+':
-                        if (equals < 0 || !IsAttributeType(text.AsSpan(start, equals - start)) || text.AsSpan(equals + 1, i - equals - 1).IsWhiteSpace())
-                        {
-                            throw new ArgumentException(Expected, name);
-                        }
-
-                        start = i + 1;
-                        equals = -1;
+                        ValidateRdnPart(text.AsSpan(partStart, i - partStart), name);
+                        partStart = i + 1;
                         break;
                 }
             }
+
+            if (escaped)
+            {
+                throw new ArgumentException("Must not end with an unescaped '\\'; write a '\\' in the value as \\\\.", name);
+            }
+
+            ValidateRdnPart(text.AsSpan(partStart), name);
             return text;
+        }
+
+        /// <summary>One <c>type=value</c> of an RDN. An attribute type holds no '\', so the first '=' is never an escaped one.</summary>
+        private static void ValidateRdnPart(ReadOnlySpan<char> part, string name)
+        {
+            int equals = part.IndexOf('=');
+            if (equals < 0 || !IsAttributeType(part[..equals]) || part[(equals + 1)..].IsWhiteSpace())
+            {
+                throw new ArgumentException("Must be an RDN like cn=jane: an attribute, '=' and a value, or several joined by '+'.", name);
+            }
         }
 
         private static bool IsAttributeType(ReadOnlySpan<char> type)

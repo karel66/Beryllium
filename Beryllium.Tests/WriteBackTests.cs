@@ -63,7 +63,7 @@ namespace Beryllium.Tests
 
         private PluginFilterHandler Create(Func<Task<HandlerResponse?>> step, string? password = "cms:pw", ILogger<PluginFilterHandler>? logger = null)
         {
-            MonitoredSearch filter = new()
+            FilterOptions filter = new()
             {
                 Name = "users",
                 BaseDn = "ou=users,o=org",

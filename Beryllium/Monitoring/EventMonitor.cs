@@ -18,7 +18,7 @@ namespace Beryllium.Monitoring
     /// (<see cref="EventClassifier"/>) and, for every filter whose base DN, scope, attributes and change types match,
     /// queues it for the filter check (<see cref="CheckStage"/>): a few threads shared by all filters, each with one LDAP
     /// connection, check the LDAP filter as events arrive. Events that pass go to the filter's delivery workers
-    /// (<see cref="FilterGroup"/>, one by default), which call its handler and hold no LDAP connection, so filters are
+    /// (<see cref="FilterPipeline"/>, one by default), which call its handler and hold no LDAP connection, so filters are
     /// delivered in parallel and a slow handler does not hold up the others or make the checks late. Within a filter,
     /// changes to one entry are handled one at a time in event order (with one worker, all changes are); across filters
     /// there is no ordering.
@@ -45,10 +45,10 @@ namespace Beryllium.Monitoring
         private readonly BerylliumMetrics? _metrics;
         private readonly HashSet<string> _ignored;
         private readonly HashSet<string> _passwordAttributes;
-        private readonly string? _writer; // normalized WriterAccount DN, or null
+        private readonly string? _writerDn; // normalized WriterAccount DN, or null
         private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private DateTimeOffset? _gapStart;
-        private readonly List<(FilterGroup Group, PendingEvent Event)> _carried = []; // to check first in the next session
+        private readonly List<(FilterPipeline Pipeline, PendingEvent Event)> _carried = []; // to check first in the next session
         private bool _warnedAboutDnFormat;
 
         /// <summary>
@@ -62,7 +62,7 @@ namespace Beryllium.Monitoring
         internal Func<CancellationToken, Task<LdapConnection?>> ConnectReader { get; init; }
 
         /// <summary>Replaces the filter checks' search (tests).</summary>
-        internal Func<FilterGroup, ClassifiedEvent, CancellationToken, Task<FilterCheck>>? CheckOverride { get; init; }
+        internal Func<FilterPipeline, ClassifiedEvent, CancellationToken, Task<FilterCheckResult>>? CheckOverride { get; init; }
 
         internal TimeSpan StopTimeout { get; init; } = WorkerStopTimeout;
 
@@ -84,7 +84,7 @@ namespace Beryllium.Monitoring
             this._metrics = metrics;
             this._ignored = new HashSet<string>(options.IgnoredAttributes, StringComparer.OrdinalIgnoreCase);
             this._passwordAttributes = options.PasswordAttributeSet();
-            this._writer = options.WriterDn is { } writer ? DN.Normalize(writer) : null;
+            this._writerDn = options.WriterDn is { } writerDn ? DN.Normalize(writerDn) : null;
             this.StartStream = async (writer, ct) =>
             {
                 EdirEventStream stream = new(this._options, this._connectionFactory, this._logger, this._time);
@@ -111,16 +111,11 @@ namespace Beryllium.Monitoring
 
         public async Task RunAsync(CancellationToken stoppingToken)
         {
-            TimeSpan initialDelay = TimeSpan.FromSeconds(this._options.ReconnectDelaySeconds);
-            TimeSpan maxDelay = TimeSpan.FromSeconds(this._options.MaxReconnectDelaySeconds);
-            TimeSpan delay = initialDelay;
-
             SpoolStore? store = null;
-            Dictionary<string, EventSpool>? spools = null;
-            List<(MonitoredSearch Filter, IFilterHandler Handler, EventSpool? Spool)> handlers = [];
+            List<(FilterOptions Filter, IFilterHandler Handler, EventSpool? Spool)> handlers = [];
             using CancellationTokenSource workerStop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             List<FilterWorker> workers = []; // every lane of every filter
-            List<FilterGroup> groups = [];
+            List<FilterPipeline> pipelines = [];
             try
             {
                 store = OpenStore();
@@ -130,80 +125,15 @@ namespace Beryllium.Monitoring
                     this._metrics?.TrackSpool(() => SpoolStore.CountsOf(directory, BerylliumMetrics.SpoolBusyTimeout), this._options.Filters.Select(f => f.Name));
                 }
 
-                spools = store is null ? null
-                    : this._options.Filters.ToDictionary(f => f.Name, f => store.For(f.Name), StringComparer.Ordinal);
-
-                // One handler per filter for the lifetime of the monitor (it survives reconnects). Added one by one, so the
-                // finally below disposes those already made if a later one fails.
-                foreach (MonitoredSearch filter in this._options.Filters)
-                {
-                    IFilterHandler handler = this._handlerFactory.Create(filter);
-                    handlers.Add((filter, handler, spools?[filter.Name]));
-                    this._logger.LogInformation("[{Filter}] Handled by {Handler}", filter.Name, handler.Name);
-                }
-
-                // The delivery workers: each filter's own, no LDAP connection. Like the handlers, they run for as long as
-                // the service, across reconnects: a reconnect neither interrupts a handler nor waits for one.
-                foreach ((MonitoredSearch filter, IFilterHandler handler, EventSpool? spool) in handlers)
-                {
-                    int laneCount = Math.Clamp(filter.Workers, 1, MonitoredSearch.MaxWorkers);
-                    List<FilterWorker> lanes = new(laneCount);
-                    for (int lane = 0; lane < laneCount; lane++)
-                    {
-                        FilterWorker worker = new(filter, handler, this._logger, workerStop, spool, lane, laneCount, this._time);
-                        workers.Add(worker);
-                        lanes.Add(worker);
-                    }
-                    FilterGroup group = new(filter, lanes, spool, this._logger);
-                    groups.Add(group);
-                    // Events left by the last run go first, through the first session's filter checks.
-                    List<PendingEvent> pending = spool?.Load() ?? [];
-                    this._carried.AddRange(pending.Select(e => (group, e)));
-                    if (pending.Count > 0)
-                    {
-                        this._logger.LogInformation("[{Filter}] Replaying {Count} events not handled before", filter.Name, pending.Count);
-                    }
-                }
-                this._metrics?.TrackFilters(groups);
+                CreateHandlers(store, handlers);
+                CreatePipelines(handlers, workers, pipelines, workerStop);
+                this._metrics?.TrackFilters(pipelines);
                 foreach (FilterWorker worker in workers)
                 {
                     worker.Start();
                 }
 
-                while (!stoppingToken.IsCancellationRequested)
-                {
-                    long started = this._time.GetTimestamp();
-                    Exception? failure = null;
-                    try
-                    {
-                        await RunSessionAsync(groups, stoppingToken);
-                    }
-                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                    {
-                        break;
-                    }
-                    catch (Exception ex)
-                    {
-                        failure = ex;
-                    }
-
-                    // A session that ran for a while counts as healthy: reset the back-off.
-                    if (this._time.GetElapsedTime(started) > TimeSpan.FromMinutes(5))
-                    {
-                        delay = initialDelay;
-                    }
-
-                    // Randomized, so services that lost the same server do not all reconnect at the same moment.
-                    TimeSpan wait = Backoff.Jitter(delay, maxDelay, Random.Shared.NextDouble());
-                    if (failure is not null)
-                    {
-                        this._metrics?.SessionFailed();
-                        this._logger.LogError(failure, "eDirectory event monitoring failed; reconnecting in {DelaySeconds:0.#} s", wait.TotalSeconds);
-                    }
-
-                    await Task.Delay(wait, this._time, stoppingToken);
-                    delay = Backoff.Double(delay, maxDelay);
-                }
+                await RunSessionsAsync(pipelines, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -212,27 +142,124 @@ namespace Beryllium.Monitoring
             {
                 _ = this._ready.TrySetCanceled(CancellationToken.None);
                 await StopWorkersAsync(workers, workerStop);
-                foreach ((MonitoredSearch filter, IFilterHandler handler, _) in handlers)
-                {
-                    if (workers.Any(w => w.IsAlive && ReferenceEquals(w.Handler, handler)))
-                    {
-                        // Its worker is still inside the handler; disposing it now would pull resources from under it.
-                        this._logger.LogWarning("[{Filter}] Handler still running at shutdown; not disposed", filter.Name);
-                        continue;
-                    }
-                    if (handler is IAsyncDisposable asyncDisposable)
-                    {
-                        await asyncDisposable.DisposeAsync();
-                    }
-                    else
-                    {
-                        (handler as IDisposable)?.Dispose();
-                    }
-                }
+                await DisposeHandlersAsync(handlers, workers);
                 this._metrics?.UntrackFilters();
                 this._metrics?.UntrackSpool();
                 store?.Dispose(); // commits what is queued and releases the folder lock; later removes by a stuck worker are lost (the event is handled again)
                 this._logger.LogInformation("eDirectory event monitoring stopped");
+            }
+        }
+
+        /// <summary>
+        /// One handler per filter for the lifetime of the monitor (it survives reconnects). Added to
+        /// <paramref name="handlers"/> one by one, so those already made are disposed if a later one fails.
+        /// </summary>
+        private void CreateHandlers(SpoolStore? store, List<(FilterOptions Filter, IFilterHandler Handler, EventSpool? Spool)> handlers)
+        {
+            Dictionary<string, EventSpool>? spools = store is null ? null
+                : this._options.Filters.ToDictionary(f => f.Name, f => store.For(f.Name), StringComparer.Ordinal);
+
+            foreach (FilterOptions filter in this._options.Filters)
+            {
+                IFilterHandler handler = this._handlerFactory.Create(filter);
+                handlers.Add((filter, handler, spools?[filter.Name]));
+                this._logger.LogInformation("[{Filter}] Handled by {Handler}", filter.Name, handler.Name);
+            }
+        }
+
+        /// <summary>
+        /// The delivery workers: each filter's own, no LDAP connection. Like the handlers, they run for as long as the
+        /// service, across reconnects: a reconnect neither interrupts a handler nor waits for one. Events left by the last
+        /// run are read back here, for the first session to check.
+        /// </summary>
+        private void CreatePipelines(List<(FilterOptions Filter, IFilterHandler Handler, EventSpool? Spool)> handlers,
+            List<FilterWorker> workers, List<FilterPipeline> pipelines, CancellationTokenSource workerStop)
+        {
+            foreach ((FilterOptions filter, IFilterHandler handler, EventSpool? spool) in handlers)
+            {
+                int laneCount = Math.Clamp(filter.Workers, 1, FilterOptions.MaxWorkers);
+                List<FilterWorker> lanes = new(laneCount);
+                for (int lane = 0; lane < laneCount; lane++)
+                {
+                    FilterWorker worker = new(filter, handler, this._logger, workerStop, spool, lane, laneCount, this._time);
+                    workers.Add(worker);
+                    lanes.Add(worker);
+                }
+                FilterPipeline pipeline = new(filter, lanes, spool, this._logger);
+                pipelines.Add(pipeline);
+                List<PendingEvent> pending = spool?.Load() ?? [];
+                this._carried.AddRange(pending.Select(carriedEvent => (pipeline, carriedEvent)));
+                if (pending.Count > 0)
+                {
+                    this._logger.LogInformation("[{Filter}] Replaying {Count} events not handled before", filter.Name, pending.Count);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Runs one session after another until the service stops, waiting longer between them while they keep failing.
+        /// </summary>
+        private async Task RunSessionsAsync(List<FilterPipeline> pipelines, CancellationToken stoppingToken)
+        {
+            TimeSpan initialDelay = TimeSpan.FromSeconds(this._options.ReconnectDelaySeconds);
+            TimeSpan maxDelay = TimeSpan.FromSeconds(this._options.MaxReconnectDelaySeconds);
+            TimeSpan delay = initialDelay;
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                long startedAt = this._time.GetTimestamp();
+                Exception? failure = null;
+                try
+                {
+                    await RunSessionAsync(pipelines, stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    failure = ex;
+                }
+
+                // A session that ran for a while counts as healthy: reset the back-off.
+                if (this._time.GetElapsedTime(startedAt) > TimeSpan.FromMinutes(5))
+                {
+                    delay = initialDelay;
+                }
+
+                // Randomized, so services that lost the same server do not all reconnect at the same moment.
+                TimeSpan wait = Backoff.Jitter(delay, maxDelay, Random.Shared.NextDouble());
+                if (failure is not null)
+                {
+                    this._metrics?.SessionFailed();
+                    this._logger.LogError(failure, "eDirectory event monitoring failed; reconnecting in {DelaySeconds:0.#} s", wait.TotalSeconds);
+                }
+
+                await Task.Delay(wait, this._time, stoppingToken);
+                delay = Backoff.Double(delay, maxDelay);
+            }
+        }
+
+        /// <summary>Disposes the handlers, except one whose worker is still inside it.</summary>
+        private async Task DisposeHandlersAsync(List<(FilterOptions Filter, IFilterHandler Handler, EventSpool? Spool)> handlers,
+            List<FilterWorker> workers)
+        {
+            foreach ((FilterOptions filter, IFilterHandler handler, _) in handlers)
+            {
+                if (workers.Any(w => w.IsAlive && ReferenceEquals(w.Handler, handler)))
+                {
+                    // Its worker is still inside the handler; disposing it now would pull resources from under it.
+                    this._logger.LogWarning("[{Filter}] Handler still running at shutdown; not disposed", filter.Name);
+                    continue;
+                }
+                if (handler is IAsyncDisposable asyncDisposable)
+                {
+                    await asyncDisposable.DisposeAsync();
+                }
+                else
+                {
+                    (handler as IDisposable)?.Dispose();
+                }
             }
         }
 
@@ -247,7 +274,7 @@ namespace Beryllium.Monitoring
                 return null;
             }
 
-            IGrouping<string, MonitoredSearch>? shared = this._options.Filters.GroupBy(f => f.Name, StringComparer.Ordinal).FirstOrDefault(g => g.Count() > 1);
+            IGrouping<string, FilterOptions>? shared = this._options.Filters.GroupBy(f => f.Name, StringComparer.Ordinal).FirstOrDefault(g => g.Count() > 1);
             if (shared is not null)
             {
                 throw new InvalidOperationException($"More than one filter is named \"{shared.Key}\"; filter names must be unique.");
@@ -275,7 +302,11 @@ namespace Beryllium.Monitoring
             return store;
         }
 
-        private async Task RunSessionAsync(List<FilterGroup> groups, CancellationToken ct)
+        /// <summary>
+        /// One session: opens the event stream and the filter checks, hands events on until the stream closes, a check
+        /// fails or the service stops, then ends the checks. Throws the error of a failed check.
+        /// </summary>
+        private async Task RunSessionAsync(List<FilterPipeline> pipelines, CancellationToken ct)
         {
             Channel<EdirEvent> channel = Channel.CreateUnbounded<EdirEvent>(new UnboundedChannelOptions { SingleReader = true });
             using CancellationTokenSource readerStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -292,48 +323,25 @@ namespace Beryllium.Monitoring
 
                 void EndSession() { try { readerStop.Cancel(); } catch (ObjectDisposedException) { } }
 
-                // Filter checks: shared by all filters, one LDAP connection each.
-                int checkerCount = Math.Clamp(this._options.FilterCheckWorkers, 1, MonitoredSearch.MaxWorkers);
-                TimeSpan checkTimeout = TimeSpan.FromSeconds(Math.Max(10, this._options.ConnectTimeoutSeconds));
-                for (int lane = 0; lane < checkerCount; lane++)
-                {
-                    LdapConnection? reader = await this.ConnectReader(ct);
-                    checkers.Add(new FilterChecker(reader, reader is null ? null : async token => (await this.ConnectReader(token))!,
-                        this._logger, checkStop, checkTimeout, EndSession, lane, checkerCount)
-                    { CheckOverride = this.CheckOverride });
-                }
+                await ConnectCheckersAsync(checkers, checkStop, EndSession, ct);
                 checks = new CheckStage(checkers);
 
-                // Events the last session did not check (or the last run left on disk) go first, in the order they
-                // arrived, behind what the workers already have and ahead of the new ones: the stream is not read yet.
-                foreach ((FilterGroup group, PendingEvent e) in this._carried)
-                {
-                    checks.Restore(group, e);
-                }
-                this._carried.Clear();
-
+                RestoreCarried(checks);
                 foreach (FilterChecker checker in checkers)
                 {
                     checker.Start();
                 }
 
                 listening = true;
-                if (this._gapStart is { } gapStart)
-                {
-                    this._logger.LogWarning(
-                        "Event stream re-established. Changes made between {From:u} and {To:u} were not seen and will not be reported.",
-                        gapStart, streamOpenedAt);
-                }
-
-                this._gapStart = null;
+                ReportGap(streamOpenedAt);
                 _ = this._ready.TrySetResult();
                 this._metrics?.SessionStarted(checkers);
 
                 try
                 {
-                    await foreach (EdirEvent e in channel.Reader.ReadAllAsync(readerStop.Token))
+                    await foreach (EdirEvent rawEvent in channel.Reader.ReadAllAsync(readerStop.Token))
                     {
-                        Dispatch(e, groups, checks, deletes);
+                        Dispatch(rawEvent, pipelines, checks, deletes);
                     }
 
                     this._logger.LogInformation("Event stream closed; re-establishing");
@@ -359,9 +367,9 @@ namespace Beryllium.Monitoring
                 if (listening && checks is not null)
                 {
                     // Queue any events the stream had already read before closing (kept for the next session if not checked in time).
-                    while (channel.Reader.TryRead(out EdirEvent? e))
+                    while (channel.Reader.TryRead(out EdirEvent? rawEvent))
                     {
-                        Dispatch(e, groups, checks, deletes);
+                        Dispatch(rawEvent, pipelines, checks, deletes);
                     }
                 }
                 try
@@ -378,6 +386,49 @@ namespace Beryllium.Monitoring
             {
                 ExceptionDispatchInfo.Throw(fault);
             }
+        }
+
+        /// <summary>
+        /// The session's filter checks, shared by all filters, one LDAP connection each. Added to
+        /// <paramref name="checkers"/> one by one, so those already made are stopped if a later one cannot connect.
+        /// </summary>
+        private async Task ConnectCheckersAsync(List<FilterChecker> checkers, CancellationTokenSource checkStop, Action endSession, CancellationToken ct)
+        {
+            int checkerCount = Math.Clamp(this._options.FilterCheckWorkers, 1, FilterOptions.MaxWorkers);
+            TimeSpan checkTimeout = TimeSpan.FromSeconds(Math.Max(10, this._options.ConnectTimeoutSeconds));
+            for (int lane = 0; lane < checkerCount; lane++)
+            {
+                LdapConnection? searchConnection = await this.ConnectReader(ct);
+                checkers.Add(new FilterChecker(searchConnection, searchConnection is null ? null : async token => (await this.ConnectReader(token))!,
+                    this._logger, checkStop, checkTimeout, endSession, lane, checkerCount)
+                { CheckOverride = this.CheckOverride });
+            }
+        }
+
+        /// <summary>
+        /// Events the last session did not check (or the last run left on disk) go first, in the order they arrived, behind
+        /// what the workers already have and ahead of the new ones. Call before the checkers start and the stream is read.
+        /// </summary>
+        private void RestoreCarried(CheckStage checks)
+        {
+            foreach ((FilterPipeline pipeline, PendingEvent carriedEvent) in this._carried)
+            {
+                checks.Restore(pipeline, carriedEvent);
+            }
+            this._carried.Clear();
+        }
+
+        /// <summary>Warns about the changes missed between the last session and <paramref name="streamOpenedAt"/>, if there was one.</summary>
+        private void ReportGap(DateTimeOffset streamOpenedAt)
+        {
+            if (this._gapStart is { } gapStart)
+            {
+                this._logger.LogWarning(
+                    "Event stream re-established. Changes made between {From:u} and {To:u} were not seen and will not be reported.",
+                    gapStart, streamOpenedAt);
+            }
+
+            this._gapStart = null;
         }
 
         private static IEnumerable<Exception> Faults(List<FilterChecker> checkers) => checkers.Select(c => c.Fault).OfType<Exception>();
@@ -402,7 +453,7 @@ namespace Beryllium.Monitoring
                 checker.Complete();
             }
 
-            await DrainAsync([.. checkers.Select(c => new Stage($"Filter check {c.Name}", null, () => c.Pending, c.Completion))],
+            await DrainAsync([.. checkers.Select(c => new DrainTarget($"Filter check {c.Name}", null, () => c.Pending, c.Completion))],
                 this._time.GetUtcNow() + this.StopTimeout, checkStop,
                 "{Name} still running {TimeoutSeconds} s after cancellation; the events it had queued are lost");
             // Kept in the order the events arrived, whichever checker had them, so they are checked again in that order.
@@ -434,16 +485,16 @@ namespace Beryllium.Monitoring
                         worker.FilterName, worker.Pending, worker.Name);
                 }
 
-                foreach (IGrouping<FilterGroup, (FilterGroup Group, PendingEvent Event)> group in this._carried.GroupBy(c => c.Group))
+                foreach (IGrouping<FilterPipeline, (FilterPipeline Pipeline, PendingEvent Event)> byPipeline in this._carried.GroupBy(c => c.Pipeline))
                 {
                     this._logger.LogWarning("[{Filter}] Service stopping: {Count} events not checked yet are dropped (PersistPendingEvents is off)",
-                        group.Key.Name, group.Count());
+                        byPipeline.Key.Name, byPipeline.Count());
                 }
             }
             this._carried.Clear();
 
             await workerStop.CancelAsync(); // already cancelled when the service stops; not when the monitor failed
-            await DrainAsync([.. workers.Select(w => new Stage($"Worker {w.Name}", w.FilterName, () => w.Pending, w.Completion))],
+            await DrainAsync([.. workers.Select(w => new DrainTarget($"Worker {w.Name}", w.FilterName, () => w.Pending, w.Completion))],
                 this._time.GetUtcNow(), workerStop, "{Name} still running {TimeoutSeconds} s after cancellation; its handler ignores the cancellation token");
             foreach (FilterWorker worker in workers.Where(w => w.Completion.IsCompleted))
             {
@@ -455,22 +506,22 @@ namespace Beryllium.Monitoring
         /// A checker or worker being stopped: its name for logs, the filter it belongs to (a worker; its lines then also go
         /// to the filter's trace file), its queue length, and a task that completes (never faults) when it has stopped.
         /// </summary>
-        private sealed record Stage(string Name, string? Filter, Func<int> Pending, Task Completion);
+        private sealed record DrainTarget(string Name, string? FilterName, Func<int> Pending, Task Completion);
 
         /// <summary>
-        /// Waits for the stages until the deadline (not at all once <paramref name="stop"/> is cancelled; a stop during
+        /// Waits for the targets until the deadline (not at all once <paramref name="stop"/> is cancelled; a stop during
         /// the wait ends it at once), then cancels the late ones and waits <see cref="CancelTimeout"/> more, logging those
         /// still running.
         /// </summary>
-        private async Task DrainAsync(List<Stage> stages, DateTimeOffset deadline, CancellationTokenSource stop,
+        private async Task DrainAsync(List<DrainTarget> targets, DateTimeOffset deadline, CancellationTokenSource stop,
             string stillRunningMessage)
         {
             if (!stop.IsCancellationRequested)
             {
-                await WaitAsync(stages, Remaining(deadline), stop.Token);
+                await WaitAsync(targets, Remaining(deadline), stop.Token);
             }
 
-            List<Stage> late = [.. stages.Where(s => !s.Completion.IsCompleted)];
+            List<DrainTarget> late = [.. targets.Where(t => !t.Completion.IsCompleted)];
             if (late.Count == 0)
             {
                 return;
@@ -478,40 +529,40 @@ namespace Beryllium.Monitoring
 
             if (!stop.IsCancellationRequested)
             {
-                foreach (Stage stage in late)
+                foreach (DrainTarget target in late)
                 {
-                    LogStage(LogLevel.Warning, stage, "{Name} did not stop within {TimeoutSeconds} s ({Pending} events queued{Kept}); cancelling it",
-                        this.StopTimeout.TotalSeconds, stage.Pending(), this._options.PersistPendingEvents ? ", kept for the next session" : "");
+                    LogTarget(LogLevel.Warning, target, "{Name} did not stop within {TimeoutSeconds} s ({Pending} events queued{Kept}); cancelling it",
+                        this.StopTimeout.TotalSeconds, target.Pending(), this._options.PersistPendingEvents ? ", kept for the next session" : "");
                 }
             }
 
             try { stop.Cancel(); } catch (ObjectDisposedException) { }
             await WaitAsync(late, this.CancelTimeout, CancellationToken.None);
-            foreach (Stage stage in late.Where(s => !s.Completion.IsCompleted))
+            foreach (DrainTarget target in late.Where(t => !t.Completion.IsCompleted))
             {
-                LogStage(LogLevel.Error, stage, stillRunningMessage, this.CancelTimeout.TotalSeconds);
+                LogTarget(LogLevel.Error, target, stillRunningMessage, this.CancelTimeout.TotalSeconds);
             }
         }
 
-        /// <summary>Logs <paramref name="message"/>, which starts with <c>{Name}</c>, about a stage; a worker's line is tagged with its filter.</summary>
-        private void LogStage(LogLevel level, Stage stage, string message, params object?[] args)
+        /// <summary>Logs <paramref name="message"/>, which starts with <c>{Name}</c>, about a target; a worker's line is tagged with its filter.</summary>
+        private void LogTarget(LogLevel level, DrainTarget target, string message, params object?[] args)
         {
-            if (stage.Filter is null)
+            if (target.FilterName is null)
             {
-                this._logger.Log(level, message, [stage.Name, .. args]);
+                this._logger.Log(level, message, [target.Name, .. args]);
             }
             else
             {
-                this._logger.Log(level, "[{Filter}] " + message, [stage.Filter, stage.Name, .. args]);
+                this._logger.Log(level, "[{Filter}] " + message, [target.FilterName, target.Name, .. args]);
             }
         }
 
-        /// <summary>Waits until all stages have stopped, the timeout passes or <paramref name="ct"/> is cancelled, whichever is first.</summary>
-        private async Task WaitAsync(List<Stage> stages, TimeSpan timeout, CancellationToken ct)
+        /// <summary>Waits until all targets have stopped, the timeout passes or <paramref name="ct"/> is cancelled, whichever is first.</summary>
+        private async Task WaitAsync(List<DrainTarget> targets, TimeSpan timeout, CancellationToken ct)
         {
             try
             {
-                await Task.WhenAll(stages.Select(static s => s.Completion)).WaitAsync(timeout, this._time, ct);
+                await Task.WhenAll(targets.Select(static t => t.Completion)).WaitAsync(timeout, this._time, ct);
             }
             catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
             {
@@ -525,27 +576,27 @@ namespace Beryllium.Monitoring
         /// they are kept in memory only, so when the service is stopping they are lost: StopWorkersAsync says so, and this
         /// does not say they are kept.
         /// </summary>
-        private void KeepUnchecked(List<CheckItem> left, bool stopping)
+        private void KeepUnchecked(List<CheckItem> leftovers, bool stopping)
         {
             // AfterDelete applied only while the previous session's stream was open; the entry may exist again after the gap.
-            PendingEvent[] kept = [.. left.Select(static i => i.Event with { AfterDelete = false })];
-            foreach (IGrouping<FilterGroup, int> group in Enumerable.Range(0, left.Count).GroupBy(i => left[i].Group))
+            PendingEvent[] kept = [.. leftovers.Select(static i => i.Event with { AfterDelete = false })];
+            foreach (IGrouping<FilterPipeline, int> indicesByPipeline in Enumerable.Range(0, leftovers.Count).GroupBy(i => leftovers[i].Pipeline))
             {
-                int[] at = [.. group];
-                IReadOnlyList<PendingEvent> saved = group.Key.SaveUnchecked([.. at.Select(i => kept[i])]);
-                for (int n = 0; n < at.Length; n++)
+                int[] itemIndices = [.. indicesByPipeline];
+                IReadOnlyList<PendingEvent> saved = indicesByPipeline.Key.SaveUnchecked([.. itemIndices.Select(i => kept[i])]);
+                for (int batchIndex = 0; batchIndex < itemIndices.Length; batchIndex++)
                 {
-                    kept[at[n]] = saved[n];
+                    kept[itemIndices[batchIndex]] = saved[batchIndex];
                 }
 
                 if (this._options.PersistPendingEvents || !stopping)
                 {
                     this._logger.LogInformation("[{Filter}] {Count} events not checked yet are kept for the next session ({Saved} on disk)",
-                        group.Key.Name, at.Length, saved.Count(static e => e.Sequence > 0));
+                        indicesByPipeline.Key.Name, itemIndices.Length, saved.Count(static e => e.Sequence > 0));
                 }
             }
 
-            this._carried.AddRange(left.Select((item, i) => (item.Group, kept[i])));
+            this._carried.AddRange(leftovers.Select((item, i) => (item.Pipeline, kept[i])));
         }
 
         private TimeSpan Remaining(DateTimeOffset deadline)
@@ -555,15 +606,15 @@ namespace Beryllium.Monitoring
         }
 
         /// <summary>
-        /// True when the change was made by the writer account (<paramref name="writer"/>, normalized), so it is reported to
+        /// True when the change was made by the writer account (<paramref name="writerDn"/>, normalized), so it is reported to
         /// no filter: no handler reacts to a write-back, its own or another's (loopback prevention). DNs are compared
         /// case-insensitively, ignoring spaces around ',', '=' and '+'.
         /// </summary>
-        internal static bool IsWriterChange(string? writer, string? perpetrator) =>
-            writer is not null && !string.IsNullOrEmpty(perpetrator) && DN.Normalize(perpetrator) == writer;
+        internal static bool IsWriterChange(string? writerDn, string? perpetrator) =>
+            writerDn is not null && !string.IsNullOrEmpty(perpetrator) && DN.Normalize(perpetrator) == writerDn;
 
         /// <summary>Runs on the event reader: map the event once, hand it to every filter it concerns.</summary>
-        private void Dispatch(EdirEvent e, List<FilterGroup> groups, CheckStage checks, DeleteTracker deletes)
+        private void Dispatch(EdirEvent e, List<FilterPipeline> pipelines, CheckStage checks, DeleteTracker deletes)
         {
             this._metrics?.EventRead();
             this._logger.LogDebug("Event {Type} {Entry} attr={Attribute} newDn={NewDn} class={Class} by {Perpetrator}",
@@ -590,20 +641,20 @@ namespace Beryllium.Monitoring
                 return;
             }
 
-            if (IsWriterChange(this._writer, e.Perpetrator))
+            if (IsWriterChange(this._writerDn, e.Perpetrator))
             {
                 this._logger.LogDebug("{Type} on {Dn} skipped: made by the writer account", e.TypeName, change.Dn);
                 return;
             }
 
-            foreach (FilterGroup group in groups)
+            foreach (FilterPipeline pipeline in pipelines)
             {
-                if (!group.Accepts(change))
+                if (!pipeline.Accepts(change))
                 {
                     continue;
                 }
 
-                checks.Post(group, PendingEvent.From(e, change, receivedAt) with { AfterDelete = afterDelete });
+                checks.Post(pipeline, PendingEvent.From(e, change, receivedAt) with { AfterDelete = afterDelete });
             }
         }
     }

@@ -70,7 +70,7 @@ namespace Beryllium.Tests
             BerylliumOptions options = new()
             {
                 Host = "ldap.test",
-                Filters = [new MonitoredSearch { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name }],
+                Filters = [new FilterOptions { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name }],
             };
 
             // EchoHandler takes ILogger<EchoHandler>, which this service provider lacks.
@@ -86,7 +86,7 @@ namespace Beryllium.Tests
         [Fact]
         public void The_plugin_names_the_handler_in_the_log()
         {
-            PluginFilterHandler handler = new(new MonitoredSearch { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name },
+            PluginFilterHandler handler = new(new FilterOptions { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name },
                 new WithSection(this._section), new BerylliumOptions(), Microsoft.Extensions.Logging.Abstractions.NullLogger<PluginFilterHandler>.Instance);
 
             Assert.Equal(typeof(WithSection).FullName, ((IFilterHandler)handler).Name);

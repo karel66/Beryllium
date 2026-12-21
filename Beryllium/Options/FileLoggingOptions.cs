@@ -21,25 +21,23 @@ namespace Beryllium.Options
         /// <summary>A new file is started when the current one reaches this size.</summary>
         public int FileSizeLimitMB { get; set; } = 50;
 
-        public List<string> Validate()
+        /// <summary>Why the settings cannot be used; empty when they can.</summary>
+        public IEnumerable<string> Problems()
         {
-            List<string> errors = [];
             if (string.IsNullOrWhiteSpace(this.Directory))
             {
-                errors.Add($"{SectionPath}:Directory is required.");
+                yield return $"{SectionPath}:Directory is required.";
             }
 
             if (this.RetainedFileCount < 1)
             {
-                errors.Add($"{SectionPath}:RetainedFileCount must be at least 1.");
+                yield return $"{SectionPath}:RetainedFileCount must be at least 1.";
             }
 
             if (this.FileSizeLimitMB < 1)
             {
-                errors.Add($"{SectionPath}:FileSizeLimitMB must be at least 1.");
+                yield return $"{SectionPath}:FileSizeLimitMB must be at least 1.";
             }
-
-            return errors;
         }
     }
 }

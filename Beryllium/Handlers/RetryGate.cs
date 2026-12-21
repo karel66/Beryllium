@@ -25,9 +25,9 @@ namespace Beryllium.Handlers
         private readonly Lock _lock = new();
         private State _state;
         private long _generation; // changes on every state change, so a late answer can tell it is out of date
-        private long _openUntil; // TimeProvider timestamp
-        private long _openedFrom = -1; // generation of the passes under way when the gate last opened
-        private TimeSpan _openedWith; // backoff delay it opened with
+        private long _openUntilTimestamp; // of the TimeProvider
+        private long _openedFromGeneration = -1; // generation of the passes under way when the gate last opened
+        private TimeSpan _openedWithBackoff; // backoff delay it opened with
         private TimeSpan _delay = Backoff.First;
         private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -55,7 +55,7 @@ namespace Beryllium.Handlers
                         case State.Closed:
                             return new Pass(this._generation, IsProbe: false);
                         case State.Open:
-                            TimeSpan remaining = this.Time.GetElapsedTime(this.Time.GetTimestamp(), this._openUntil);
+                            TimeSpan remaining = this.Time.GetElapsedTime(this.Time.GetTimestamp(), this._openUntilTimestamp);
                             if (remaining <= TimeSpan.Zero || waitedFor == this._generation)
                             {
                                 this._state = State.Probing;
@@ -116,12 +116,12 @@ namespace Beryllium.Handlers
             {
                 if (pass.Generation != this._generation)
                 {
-                    if (this._state == State.Open && pass.Generation == this._openedFrom && retryAfter is not null)
+                    if (this._state == State.Open && pass.Generation == this._openedFromGeneration && retryAfter is not null)
                     {
-                        long until = this.Time.GetTimestamp() + Ticks(Jittered(this._openedWith, retryAfter));
-                        if (until > this._openUntil)
+                        long until = this.Time.GetTimestamp() + Ticks(Jittered(this._openedWithBackoff, retryAfter));
+                        if (until > this._openUntilTimestamp)
                         {
-                            this._openUntil = until;
+                            this._openUntilTimestamp = until;
                             Changed(); // workers already waiting wait again, for the longer time
                         }
                     }
@@ -129,10 +129,10 @@ namespace Beryllium.Handlers
                 }
 
                 TimeSpan wait = Jittered(this._delay, retryAfter);
-                this._openUntil = this.Time.GetTimestamp() + Ticks(wait);
+                this._openUntilTimestamp = this.Time.GetTimestamp() + Ticks(wait);
                 this._state = State.Open;
-                this._openedFrom = pass.Generation;
-                this._openedWith = this._delay;
+                this._openedFromGeneration = pass.Generation;
+                this._openedWithBackoff = this._delay;
                 this._delay = Backoff.Double(this._delay, maxDelay);
                 Changed();
                 return wait;
@@ -155,7 +155,7 @@ namespace Beryllium.Handlers
                 }
 
                 this._state = State.Open;
-                this._openUntil = this.Time.GetTimestamp();
+                this._openUntilTimestamp = this.Time.GetTimestamp();
                 Changed();
             }
         }
@@ -174,7 +174,7 @@ namespace Beryllium.Handlers
 
         private TimeSpan Remaining()
         {
-            TimeSpan remaining = this.Time.GetElapsedTime(this.Time.GetTimestamp(), this._openUntil);
+            TimeSpan remaining = this.Time.GetElapsedTime(this.Time.GetTimestamp(), this._openUntilTimestamp);
             return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
         }
 
@@ -185,14 +185,14 @@ namespace Beryllium.Handlers
         /// </summary>
         internal TimeSpan Jittered(TimeSpan delay, TimeSpan? retryAfter)
         {
-            double r = Math.Clamp(this.Random(), 0, 1);
-            if (retryAfter is not { } ra)
+            double random = Math.Clamp(this.Random(), 0, 1);
+            if (retryAfter is not { } requested)
             {
-                return Backoff.Jitter(delay, maxDelay, r);
+                return Backoff.Jitter(delay, maxDelay, random);
             }
-            TimeSpan asked = TimeSpan.FromTicks(Math.Clamp(ra.Ticks, delay.Ticks, maxDelay.Ticks));
-            TimeSpan later = TimeSpan.FromTicks((long)(asked.Ticks * (1 + (0.25 * r))));
-            return later < maxDelay ? later : asked;
+            TimeSpan atLeast = TimeSpan.FromTicks(Math.Clamp(requested.Ticks, delay.Ticks, maxDelay.Ticks));
+            TimeSpan jittered = TimeSpan.FromTicks((long)(atLeast.Ticks * (1 + (0.25 * random))));
+            return jittered < maxDelay ? jittered : atLeast;
         }
 
         private void Changed()

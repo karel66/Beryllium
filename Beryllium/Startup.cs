@@ -121,7 +121,7 @@ namespace Beryllium
             services.TryAddSingleton<BerylliumMetrics>();
 
             MetricsOptions options = this.Configuration.GetSection($"{BerylliumOptions.SectionName}:Metrics").Get<MetricsOptions>() ?? new();
-            if (string.IsNullOrWhiteSpace(options.OtlpEndpoint) || options.Problem() is not null)
+            if (string.IsNullOrWhiteSpace(options.OtlpEndpoint) || options.Problems().Any())
             {
                 return;
             }

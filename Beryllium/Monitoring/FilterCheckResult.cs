@@ -1,7 +1,7 @@
 namespace Beryllium.Monitoring
 {
     /// <summary>Outcome of checking an entry against a filter's LDAP filter.</summary>
-    internal enum FilterCheck
+    internal enum FilterCheckResult
     {
         /// <summary>The entry matches (or the filter matches everything).</summary>
         Match,
@@ -9,7 +9,7 @@ namespace Beryllium.Monitoring
         NoMatch,
         /// <summary>No entry at that DN any more: deleted, renamed or moved since the event.</summary>
         Gone,
-        /// <summary>The entry cannot be checked (no rights, referral, ...), or the change is a delete.</summary>
+        /// <summary>The entry cannot be checked (no rights, referral, ...).</summary>
         Unreadable,
     }
 }

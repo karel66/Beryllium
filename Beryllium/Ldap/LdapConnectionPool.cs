@@ -38,14 +38,14 @@ namespace Beryllium.Ldap
     {
         private readonly string? _dn;
         private readonly Credentials? _credentials;
-        private readonly int _size;
+        private readonly int _maxSize;
         private readonly SemaphoreSlim _slots;
         private readonly Lock _gate = new();
         // Idle connections, oldest first, with the TimeProvider.GetTimestamp of their return.
         private readonly List<(IPooledLdapConnection Connection, long ReturnedAt)> _idle = [];
         // Lets one caller bind at a time while _bindWorked is false.
         private readonly SemaphoreSlim _firstBind = new(1, 1);
-        private int _open; // connections open now, idle or in use
+        private int _openCount; // connections open now, idle or in use
         private long? _bindRefusedAt; // TimeProvider.GetTimestamp of the last refused bind
         // Whether the last bind worked and a connection it opened is still open; until then, binds go one at a time.
         private bool _bindWorked;
@@ -90,9 +90,9 @@ namespace Beryllium.Ldap
                 this._dn = options.WriterDn!;
                 this._credentials = options.WriterAccount!;
                 // Every worker of every filter may be writing back at the same time.
-                this._size = Math.Clamp(options.Filters.Sum(static f => f.Workers), 1, options.Pool.MaxConnections);
+                this._maxSize = Math.Clamp(options.Filters.Sum(static f => f.Workers), 1, options.Pool.MaxConnections);
             }
-            this._slots = new SemaphoreSlim(Math.Max(1, this._size), Math.Max(1, this._size));
+            this._slots = new SemaphoreSlim(Math.Max(1, this._maxSize), Math.Max(1, this._maxSize));
 
             TimeSpan period = TimeSpan.FromTicks(Math.Clamp(this._idleTimeout.Ticks / 2, TimeSpan.TicksPerSecond, TimeSpan.TicksPerMinute));
             this._reaper = time.CreateTimer(static state => ((LdapConnectionPool)state!).CloseIdle(), this, period, period);
@@ -110,7 +110,7 @@ namespace Beryllium.Ldap
             connection is TimedConnection timed ? timed.Inner : connection;
 
         /// <summary>Most connections the pool may open (tests); 0 without a writer account.</summary>
-        internal int Size => this._size;
+        internal int MaxSize => this._maxSize;
 
         /// <summary>
         /// Runs <paramref name="work"/> on a connection bound as the writer account, waiting for one to be free.
@@ -190,11 +190,19 @@ namespace Beryllium.Ldap
             }
             lock (this._gate)
             {
-                return (dn, this._open - this._idle.Count, this._idle.Count);
+                return (dn, this._openCount - this._idle.Count, this._idle.Count);
             }
         }
 
-        private async Task<IPooledLdapConnection> TakeAsync(CancellationToken cancellationToken)
+        /// <summary>A connection for one piece of work: an idle one that still works, or else a new one.</summary>
+        private async Task<IPooledLdapConnection> TakeAsync(CancellationToken cancellationToken) =>
+            await TryTakeValidIdleAsync(cancellationToken) ?? await OpenNewAsync(cancellationToken);
+
+        /// <summary>
+        /// The idle connection used last, checked with a read when it has been idle for a while; null when none is left.
+        /// Those that expired or no longer work are closed on the way.
+        /// </summary>
+        private async Task<IPooledLdapConnection?> TryTakeValidIdleAsync(CancellationToken cancellationToken)
         {
             while (true)
             {
@@ -209,7 +217,7 @@ namespace Beryllium.Ldap
                 }
                 if (idle is not { } candidate)
                 {
-                    break;
+                    return null;
                 }
 
                 TimeSpan unused = this._time.GetElapsedTime(candidate.ReturnedAt);
@@ -240,7 +248,11 @@ namespace Beryllium.Ldap
                     throw;
                 }
             }
+        }
 
+        /// <summary>Opens a connection, unless the account's bind is paused. A refused bind starts the pause.</summary>
+        private async Task<IPooledLdapConnection> OpenNewAsync(CancellationToken cancellationToken)
+        {
             // Until a bind has worked, one at a time: a wrong password then fails once and starts the pause, which the
             // callers waiting here see before they bind.
             bool oneAtATime = !Volatile.Read(ref this._bindWorked);
@@ -248,26 +260,44 @@ namespace Beryllium.Ldap
             {
                 await this._firstBind.WaitAsync(cancellationToken);
             }
-            IPooledLdapConnection connection;
             try
             {
                 if (oneAtATime)
                 {
-                    ThrowIfBindPaused();
+                    ThrowIfBindPaused(); // outside BindNewAsync: a pause is not another refused bind and must not extend itself
                 }
-                connection = await OpenAsync(cancellationToken);
-                // Together, so a connection closing meanwhile (Close resets BindWorked when Open reaches 0) cannot see
+                IPooledLdapConnection connection = await BindNewAsync(cancellationToken);
+                this._logger.LogDebug("Opened an LDAP connection for {Account}", this._dn);
+                return connection;
+            }
+            finally
+            {
+                if (oneAtATime)
+                {
+                    _ = this._firstBind.Release();
+                }
+            }
+        }
+
+        /// <summary>Opens and counts a connection; when eDirectory refuses the bind, starts the account's bind pause.</summary>
+        private async Task<IPooledLdapConnection> BindNewAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                IPooledLdapConnection connection = await OpenAsync(cancellationToken);
+                // Together, so a connection closing meanwhile (Close resets _bindWorked when _openCount reaches 0) cannot see
                 // this one bound but not yet counted.
                 lock (this._gate)
                 {
-                    this._open++;
+                    this._openCount++;
                     Volatile.Write(ref this._bindWorked, true);
                 }
+                return connection;
             }
             catch (LdapException ex) when (ex.ResultCode == LdapException.InvalidCredentials)
             {
                 Volatile.Write(ref this._bindWorked, false);
-                if (this._bindPause > TimeSpan.Zero && ex.LdapErrorMessage?.StartsWith(PausedPrefix, StringComparison.Ordinal) != true)
+                if (this._bindPause > TimeSpan.Zero)
                 {
                     lock (this._gate)
                     {
@@ -278,15 +308,6 @@ namespace Beryllium.Ldap
                 }
                 throw;
             }
-            finally
-            {
-                if (oneAtATime)
-                {
-                    _ = this._firstBind.Release();
-                }
-            }
-            this._logger.LogDebug("Opened an LDAP connection for {Account}", this._dn);
-            return connection;
         }
 
         /// <summary>
@@ -312,9 +333,6 @@ namespace Beryllium.Ldap
                 }, TaskScheduler.Default),
                 cancellationToken);
 
-        /// <summary>Starts the server message of the error <see cref="ThrowIfBindPaused"/> throws.</summary>
-        private const string PausedPrefix = "The bind as ";
-
         /// <summary>Throws the refused bind again, without binding, while the account's bind pause lasts.</summary>
         private void ThrowIfBindPaused()
         {
@@ -326,7 +344,7 @@ namespace Beryllium.Ldap
             if (refusedAt is { } at && this._time.GetElapsedTime(at) is TimeSpan since && since < this._bindPause)
             {
                 // The text goes in the server message too: LdapException.Message gives only the result code's name.
-                string why = $"{PausedPrefix}{this._dn} was refused {since.TotalSeconds:0} s ago; not binding again for another " +
+                string why = $"The bind as {this._dn} was refused {since.TotalSeconds:0} s ago; not binding again for another " +
                     $"{(this._bindPause - since).TotalSeconds:0} s.";
                 throw new LdapException(why, LdapException.InvalidCredentials, why);
             }
@@ -359,8 +377,8 @@ namespace Beryllium.Ldap
         {
             lock (this._gate)
             {
-                this._open--;
-                if (this._open == 0)
+                this._openCount--;
+                if (this._openCount == 0)
                 {
                     // Nothing shows the password still works (it may have expired or changed while the pool was idle),
                     // so the next bind goes alone again.

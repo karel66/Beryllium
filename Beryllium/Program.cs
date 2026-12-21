@@ -34,7 +34,7 @@ namespace Beryllium
 
             if (args is [PendingCommand])
             {
-                System.Environment.ExitCode = RunPending(ProtectConfiguration(), Console.Out, Console.Error);
+                System.Environment.ExitCode = RunPending(LoadServiceConfiguration(), Console.Out, Console.Error);
                 return;
             }
 
@@ -106,7 +106,7 @@ namespace Beryllium
 
             if (names.Count == 0)
             {
-                configuration ??= ProtectConfiguration();
+                configuration ??= LoadServiceConfiguration();
                 EncryptionOptions encryption = new();
                 configuration.GetSection($"{Options.BerylliumOptions.SectionName}:Encryption").Bind(encryption);
                 names.AddRange(encryption.Certificates.Where(c => !string.IsNullOrWhiteSpace(c)));
@@ -175,7 +175,7 @@ namespace Beryllium
         }
 
         /// <summary>The settings as the service would read them (with this exe's folder as content root), without starting it.</summary>
-        private static IConfiguration ProtectConfiguration()
+        private static IConfiguration LoadServiceConfiguration()
         {
             using IHost host = Host.CreateDefaultBuilder()
                 .UseContentRoot(AppContext.BaseDirectory)

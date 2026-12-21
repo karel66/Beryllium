@@ -50,7 +50,7 @@ namespace Beryllium.Tests.Integration
                 ? configured
                 : options.Credentials ?? throw new InvalidOperationException("Needs Beryllium:Credentials or IntegrationTest:WriteBackAccount.");
             output?.WriteLine($"Writing back as {account.Dn} under {root}");
-            MonitoredSearch filter = new()
+            FilterOptions filter = new()
             {
                 Name = "write-back-test",
                 BaseDn = root,

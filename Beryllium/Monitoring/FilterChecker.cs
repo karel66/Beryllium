@@ -9,7 +9,7 @@ namespace Beryllium.Monitoring
 {
     /// <summary>
     /// Checks events against their filter's LDAP filter as they arrive, on a dedicated thread with one LDAP connection,
-    /// and hands those that pass to the filter's delivery workers (<see cref="FilterGroup.Deliver"/>). Checking on
+    /// and hands those that pass to the filter's delivery workers (<see cref="FilterPipeline.Deliver"/>). Checking on
     /// arrival, rather than when the handler is ready, means a change is judged against the entry as it was then: a
     /// handler that is down for hours does not make earlier changes look like changes to an entry since deleted or
     /// renamed. Events that do not pass are never written to disk.
@@ -41,14 +41,13 @@ namespace Beryllium.Monitoring
         private readonly Thread _thread;
         private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
         // Used by the checker thread only.
-        private readonly Dictionary<string, (FilterCheck Check, string? Unreadable)> _lastChecks = new(StringComparer.Ordinal); // LDAP filter → outcome, and why the entry could not be read
+        private readonly Dictionary<string, (FilterCheckResult Check, string? UnreadableReason)> _lastChecks = new(StringComparer.Ordinal); // LDAP filter → outcome, and why the entry could not be read
         private ClassifiedEvent? _lastChange;
         private volatile LdapConnection? _reader;
         private volatile bool _started;
         private volatile bool _halted;
         private volatile CheckItem? _current;
         private bool _reconnectFailed;
-        private string? _lastError;
 
         /// <param name="reader">Connection for the filter check (null: every change is taken as matching, for tests).</param>
         /// <param name="connect">Opens a new connection when the current one has dropped (idle timeout, firewall).</param>
@@ -80,7 +79,7 @@ namespace Beryllium.Monitoring
         }
 
         /// <summary>Replaces the LDAP search (tests): the outcome of checking a change against a filter.</summary>
-        internal Func<FilterGroup, ClassifiedEvent, CancellationToken, Task<FilterCheck>>? CheckOverride { get; init; }
+        internal Func<FilterPipeline, ClassifiedEvent, CancellationToken, Task<FilterCheckResult>>? CheckOverride { get; init; }
 
         /// <summary>"#1", "#2", ...: which checker, for logs.</summary>
         public string Name { get; }
@@ -158,30 +157,30 @@ namespace Beryllium.Monitoring
         /// </summary>
         public List<CheckItem> TakeLeftovers()
         {
-            List<CheckItem> left = [];
+            List<CheckItem> leftovers = [];
             if (this._current is { } current)
             {
-                left.Add(current);
+                leftovers.Add(current);
             }
 
             this._current = null;
             while (this._restored.TryDequeue(out CheckItem? restored))
             {
-                left.Add(restored);
+                leftovers.Add(restored);
             }
 
             while (this._queue.TryTake(out CheckItem? queued))
             {
-                left.Add(queued);
+                leftovers.Add(queued);
             }
 
             lock (this._overflow)
             {
-                left.AddRange(this._overflow);
+                leftovers.AddRange(this._overflow);
                 this._overflow.Clear();
             }
-            _ = left.RemoveAll(static i => i.Hold is not null);
-            return left;
+            _ = leftovers.RemoveAll(static i => i.IsRenameBarrier);
+            return leftovers;
         }
 
         private void RunThread()
@@ -228,10 +227,9 @@ namespace Beryllium.Monitoring
                 this.Fault = ex;
                 this._logger.LogError(ex, "Filter check {Checker} failed; ending the session", this.Name);
                 this._queue.CompleteAdding(); // an event reader waiting on a full queue moves on
-                this._lastError = ex.Message;
                 if (this._current is { } failed && !this._reconnectFailed && CountsAgainstEvent(ex))
                 {
-                    CountFailure(failed);
+                    CountFailure(failed, ex.Message);
                 }
 
                 if (this._onFault is not null)
@@ -246,20 +244,19 @@ namespace Beryllium.Monitoring
         }
 
         /// <summary>
-        /// Checks an event when its turn comes: an event whose place is held for a rename checked on another checker waits
-        /// for that check first.
+        /// Checks an event when its turn comes; a rename barrier instead waits for the rename's check on the other checker.
         /// </summary>
         private void CheckInTurn(CheckItem item, CancellationToken ct)
         {
             this._current = item; // kept if the check does not finish, for TakeLeftovers
-            if (item.Hold is { } hold)
+            if (item.WaitForRenameCheck is { } renameCheck)
             {
-                // The rename this place is held for is checked on another checker. If that one stops first, the rename is
+                // The rename this barrier stands for is checked on another checker. If that one stops first, the rename is
                 // among its leftovers, so this checker stops too: the entry's later events are saved after it.
-                _ = Task.WhenAny(hold, item.Holder!.Finished).WaitAsync(ct).GetAwaiter().GetResult();
-                if (!hold.IsCompleted)
+                _ = Task.WhenAny(renameCheck, item.RenameChecker!.Finished).WaitAsync(ct).GetAwaiter().GetResult();
+                if (!renameCheck.IsCompleted)
                 {
-                    this._logger.LogDebug("Filter check {Checker}: stopping, the check of a rename on {Other} did not finish", this.Name, item.Holder.Name);
+                    this._logger.LogDebug("Filter check {Checker}: stopping, the check of a rename on {Other} did not finish", this.Name, item.RenameChecker.Name);
                     this._queue.CompleteAdding(); // an event reader waiting on a full queue moves on
                     this._halted = true;
                     return;
@@ -268,7 +265,7 @@ namespace Beryllium.Monitoring
             else
             {
                 CheckAndRouteAsync(item, ct).GetAwaiter().GetResult();
-                _ = (item.Done?.TrySetResult());
+                _ = (item.RenameCheckCompleted?.TrySetResult());
             }
             this._current = null;
         }
@@ -278,12 +275,12 @@ namespace Beryllium.Monitoring
         /// <see cref="MaxAttempts"/> failures. Counting needs the spool: without one the event is dropped at once, since
         /// the next session would check it first and fail again, ending every session.
         /// </summary>
-        private void CountFailure(CheckItem item)
+        private void CountFailure(CheckItem item, string error)
         {
-            if (item.Group.Spool is not { } spool)
+            if (item.Pipeline.Spool is not { } spool)
             {
                 this._logger.LogError("[{Filter}] Dropping {EventType} on {Dn} ({EventId}): its filter check failed, and without " +
-                                      "PersistPendingEvents it cannot be retried", item.Group.Name, item.Event.TypeName, item.Event.Change.Dn, item.Event.Timestamp);
+                                      "PersistPendingEvents it cannot be retried", item.Pipeline.Name, item.Event.TypeName, item.Event.Change.Dn, item.Event.Timestamp);
                 this._current = null;
                 return;
             }
@@ -291,7 +288,7 @@ namespace Beryllium.Monitoring
             PendingEvent e = item.Event;
             if (e.Sequence == 0)
             {
-                e = item.Group.SaveUnchecked(e);
+                e = item.Pipeline.SaveUnchecked(e);
                 if (e.Sequence == 0)
                 {
                     return;
@@ -299,39 +296,43 @@ namespace Beryllium.Monitoring
 
                 this._current = item with { Event = e };
             }
-            if (spool.RecordFailure(e) < MaxAttempts)
+            if (spool.IncrementCheckFailureCount(e) < MaxAttempts)
             {
                 return;
             }
 
             this._logger.LogError("[{Filter}] Dropping {EventType} on {Dn} ({EventId}): its filter check failed {Attempts} times; " +
-                             "moved to poison_events", item.Group.Name, e.TypeName, e.Change.Dn, e.Timestamp, MaxAttempts);
-            spool.Poison(e, $"Filter check failed {MaxAttempts} times; last error: {this._lastError}");
+                             "moved to poison_events", item.Pipeline.Name, e.TypeName, e.Change.Dn, e.Timestamp, MaxAttempts);
+            spool.Poison(e, $"Filter check failed {MaxAttempts} times; last error: {error}");
             this._current = null;
         }
 
         /// <summary>Checks an event and hands it to its filter's workers, or discards it when it does not pass.</summary>
         private async Task CheckAndRouteAsync(CheckItem item, CancellationToken ct)
         {
-            (FilterGroup group, PendingEvent e) = item;
+            (FilterPipeline pipeline, PendingEvent e) = item;
             if (e.Checked && e.Sequence > 0)
             {
-                group.Deliver(e); // passed its check before it was saved: not checked again
+                pipeline.Deliver(e); // passed its check before it was saved: not checked again
                 return;
             }
 
             ClassifiedEvent change = e.Change;
-            FilterCheck check = change.ChangeType == DirectoryChangeType.Delete ? FilterCheck.Unreadable
-                : e.AfterDelete ? FilterCheck.Gone
-                : await CheckSharedAsync(group, change, ct);
+            if (change.ChangeType == DirectoryChangeType.Delete)
+            {
+                pipeline.Deliver(e); // the entry is gone, so there is nothing to check the filter on: reported on scope alone
+                return;
+            }
+
+            FilterCheckResult check = e.AfterDelete ? FilterCheckResult.Gone : await CheckSharedAsync(pipeline, change, ct);
             if (!ShouldReport(change, check))
             {
                 this._logger.LogDebug("[{Filter}] {ChangeType} on {Dn} skipped: {Check} ({LdapFilter})",
-                    group.Name, change.ChangeType, change.Dn, check, group.LdapFilter);
-                group.Discard(e);
+                    pipeline.Name, change.ChangeType, change.Dn, check, pipeline.LdapFilter);
+                pipeline.Discard(e);
                 return;
             }
-            group.Deliver(e);
+            pipeline.Deliver(e);
         }
 
         /// <summary>
@@ -341,33 +342,33 @@ namespace Beryllium.Monitoring
         /// makes it match or not. An entry that cannot be read is logged for each filter, shared answer or not, so each
         /// filter's trace file says why its change was reported on scope alone.
         /// </summary>
-        private async Task<FilterCheck> CheckSharedAsync(FilterGroup group, ClassifiedEvent change, CancellationToken ct)
+        private async Task<FilterCheckResult> CheckSharedAsync(FilterPipeline pipeline, ClassifiedEvent change, CancellationToken ct)
         {
             if (!ReferenceEquals(change, this._lastChange))
             {
                 this._lastChange = change;
                 this._lastChecks.Clear();
             }
-            else if (this._lastChecks.TryGetValue(group.LdapFilter, out (FilterCheck Check, string? Unreadable) known))
+            else if (this._lastChecks.TryGetValue(pipeline.LdapFilter, out (FilterCheckResult Check, string? UnreadableReason) known))
             {
-                WarnIfUnreadable(group, change.Dn, known.Check, known.Unreadable);
+                WarnIfUnreadable(pipeline, change.Dn, known.Check, known.UnreadableReason);
                 return known.Check;
             }
 
-            (FilterCheck Check, string? Unreadable) outcome = this.CheckOverride is { } checkOverride
-                ? (await checkOverride(group, change, ct), null)
-                : await SearchWithReconnectAsync(group, change, ct);
-            this._lastChecks[group.LdapFilter] = outcome;
-            WarnIfUnreadable(group, change.Dn, outcome.Check, outcome.Unreadable);
+            (FilterCheckResult Check, string? UnreadableReason) outcome = this.CheckOverride is { } checkOverride
+                ? (await checkOverride(pipeline, change, ct), null)
+                : await SearchWithReconnectAsync(pipeline, change, ct);
+            this._lastChecks[pipeline.LdapFilter] = outcome;
+            WarnIfUnreadable(pipeline, change.Dn, outcome.Check, outcome.UnreadableReason);
             return outcome.Check;
         }
 
-        private void WarnIfUnreadable(FilterGroup group, string dn, FilterCheck check, string? reason)
+        private void WarnIfUnreadable(FilterPipeline pipeline, string dn, FilterCheckResult check, string? reason)
         {
-            if (check == FilterCheck.Unreadable)
+            if (check == FilterCheckResult.Unreadable)
             {
                 this._logger.LogWarning("[{Filter}] Cannot read {Dn} to check the filter ({Reason}); reporting on scope alone",
-                    group.Name, dn, reason ?? "no reason given");
+                    pipeline.Name, dn, reason ?? "no reason given");
             }
         }
 
@@ -405,10 +406,10 @@ namespace Beryllium.Monitoring
         /// renamed or moved since are skipped the same way; the rename or move itself is reported.) Since events are
         /// checked as they arrive, "since" means within moments of the change, not after a delivery backlog.
         /// </summary>
-        internal static bool ShouldReport(ClassifiedEvent change, FilterCheck check) => check switch
+        internal static bool ShouldReport(ClassifiedEvent change, FilterCheckResult check) => check switch
         {
-            FilterCheck.NoMatch => false,
-            FilterCheck.Gone => change.ChangeType is not (DirectoryChangeType.Modify or DirectoryChangeType.Other),
+            FilterCheckResult.NoMatch => false,
+            FilterCheckResult.Gone => change.ChangeType is not (DirectoryChangeType.Modify or DirectoryChangeType.Other),
             _ => true,
         };
 
@@ -440,21 +441,21 @@ namespace Beryllium.Monitoring
 
         /// <summary>
         /// Searches the entry with the filter, reconnecting once when the connection is lost. Also returns why the entry
-        /// could not be read, for <see cref="FilterCheck.Unreadable"/>.
+        /// could not be read, for <see cref="FilterCheckResult.Unreadable"/>.
         /// </summary>
-        private async Task<(FilterCheck Check, string? Unreadable)> SearchWithReconnectAsync(FilterGroup group, ClassifiedEvent change,
+        private async Task<(FilterCheckResult Check, string? UnreadableReason)> SearchWithReconnectAsync(FilterPipeline pipeline, ClassifiedEvent change,
             CancellationToken ct)
         {
             if (this._reader is null)
             {
-                return (FilterCheck.Match, null);
+                return (FilterCheckResult.Match, null);
             }
 
             // A filter that matches everything only needs to know whether a value event's entry still exists
             // (see ShouldReport); other changes are taken as they are.
-            if (group.MatchAll && change.ChangeType is not (DirectoryChangeType.Modify or DirectoryChangeType.Other))
+            if (pipeline.MatchAll && change.ChangeType is not (DirectoryChangeType.Modify or DirectoryChangeType.Other))
             {
-                return (FilterCheck.Match, null);
+                return (FilterCheckResult.Match, null);
             }
 
             if (!this._reader.Connected && this._connect is not null)
@@ -464,12 +465,12 @@ namespace Beryllium.Monitoring
 
             try
             {
-                return await SearchAsync(group, change.Dn, ct);
+                return await SearchAsync(pipeline, change.Dn, ct);
             }
             catch (LdapException ex) when (ConnectionErrors.Contains(ex.ResultCode) && this._connect is not null)
             {
                 await ReconnectAsync($"LDAP result {ex.ResultCode}: {ex.LdapErrorMessage ?? ex.Message}", ct);
-                return await SearchAsync(group, change.Dn, ct); // a second failure stops the checker
+                return await SearchAsync(pipeline, change.Dn, ct); // a second failure stops the checker
             }
         }
 
@@ -497,11 +498,11 @@ namespace Beryllium.Monitoring
             }
         }
 
-        private async Task<(FilterCheck Check, string? Unreadable)> SearchAsync(FilterGroup group, string dn, CancellationToken ct)
+        private async Task<(FilterCheckResult Check, string? UnreadableReason)> SearchAsync(FilterPipeline pipeline, string dn, CancellationToken ct)
         {
             try
             {
-                ILdapSearchResults results = await this._reader!.SearchAsync(dn, LdapConnection.ScopeBase, group.LdapFilter, ["1.1"],
+                ILdapSearchResults results = await this._reader!.SearchAsync(dn, LdapConnection.ScopeBase, pipeline.LdapFilter, ["1.1"],
                     false, this._constraints, ct);
 
                 // Read to the end so the search completes cleanly; a base search returns at most one entry.
@@ -511,16 +512,16 @@ namespace Beryllium.Monitoring
                     try { _ = await results.NextAsync(ct); found = true; }
                     catch (LdapReferralException) { /* continuation reference, not an entry */ }
                 }
-                return (found ? FilterCheck.Match : FilterCheck.NoMatch, null);
+                return (found ? FilterCheckResult.Match : FilterCheckResult.NoMatch, null);
             }
             catch (LdapException ex) when (ex.ResultCode is LdapException.NoSuchObject or LdapException.InvalidDnSyntax)
             {
-                return (FilterCheck.Gone, null);
+                return (FilterCheckResult.Gone, null);
             }
             catch (LdapException ex) when (EntryLevelErrors.Contains(ex.ResultCode))
             {
                 // Logged by CheckSharedAsync, for each filter that shares this search.
-                return (FilterCheck.Unreadable, $"LDAP result {ex.ResultCode}: {ex.LdapErrorMessage ?? ex.Message}");
+                return (FilterCheckResult.Unreadable, $"LDAP result {ex.ResultCode}: {ex.LdapErrorMessage ?? ex.Message}");
             }
         }
 

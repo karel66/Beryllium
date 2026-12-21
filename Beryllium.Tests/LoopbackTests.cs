@@ -12,7 +12,7 @@ namespace Beryllium.Tests
     {
         private const string Account = "cn=sync-users,ou=services,o=xiam";
 
-        private static MonitoredSearch Users(string? assembly = TestPlugin.Name, string name = "users") => new() { Name = name, BaseDn = "ou=users,o=xiam", Assembly = assembly };
+        private static FilterOptions Users(string? assembly = TestPlugin.Name, string name = "users") => new() { Name = name, BaseDn = "ou=users,o=xiam", Assembly = assembly };
 
         [Theory]
         [InlineData(Account, true)]
@@ -90,7 +90,7 @@ namespace Beryllium.Tests
                 ["Beryllium:Handlers:MaxRetryDelaySeconds"] = "60",
             }).Build().GetSection(BerylliumOptions.SectionName).Bind(options);
 
-            MonitoredSearch filter = Assert.Single(options.Filters);
+            FilterOptions filter = Assert.Single(options.Filters);
             Assert.Equal(60, options.Handlers.MaxRetryDelaySeconds);
             Assert.Equal("Handlers", options.Handlers.Path);
             Assert.Equal("users → Acme.Handlers", filter.ToString());

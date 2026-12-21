@@ -38,7 +38,7 @@ namespace Beryllium.Options
         public Credentials? WriterAccount { get; set; }
 
         /// <summary>The DN of <see cref="WriterAccount"/>, or null.</summary>
-        public string? WriterDn => this.WriterAccount?.Dn?.Trim();
+        public string? WriterDn => this.WriterAccount?.Dn;
 
         /// <summary>The writer account has a password, so Beryllium can bind as it to write back.</summary>
         public bool CanWriteBack => this.WriterDn is not null && !string.IsNullOrWhiteSpace(this.WriterAccount!.Password);
@@ -184,7 +184,7 @@ namespace Beryllium.Options
 
         /// <summary>
         /// Threads that check events against the filters' LDAP filters as they arrive, shared by all filters, 1 to
-        /// <see cref="MonitoredSearch.MaxWorkers"/>. Each has one LDAP connection. An entry's events always go to the same
+        /// <see cref="FilterOptions.MaxWorkers"/>. Each has one LDAP connection. An entry's events always go to the same
         /// thread, so they are checked in event order. Default 2.
         /// </summary>
         public int FilterCheckWorkers { get; set; } = 2;
@@ -194,6 +194,6 @@ namespace Beryllium.Options
             : Path.GetFullPath(this.PendingEventsDirectory, AppContext.BaseDirectory);
 
         /// <summary>The parts of the tree to report on (config key Beryllium:Filters).</summary>
-        public List<MonitoredSearch> Filters { get; set; } = [];
+        public List<FilterOptions> Filters { get; set; } = [];
     }
 }

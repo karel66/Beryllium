@@ -21,15 +21,15 @@ namespace Beryllium.Monitoring
     /// </summary>
     /// <param name="stop">Cancelled to stop the worker (the service stops).</param>
     /// <param name="spool">Keeps the filter's events on disk until handled (null: in memory only).</param>
-    /// <param name="lane">This worker's lane (0-based) when the filter has <paramref name="lanes"/> workers (see <see cref="FilterGroup"/>).</param>
+    /// <param name="lane">This worker's lane (0-based) when the filter has <paramref name="lanes"/> workers (see <see cref="FilterPipeline"/>).</param>
     /// <param name="time">For the pause after a fault of the worker itself.</param>
-    internal sealed class FilterWorker(MonitoredSearch filter, IFilterHandler handler, ILogger logger, CancellationTokenSource stop,
+    internal sealed class FilterWorker(FilterOptions filter, IFilterHandler handler, ILogger logger, CancellationTokenSource stop,
         EventSpool? spool = null, int lane = 0, int lanes = 1, TimeProvider? time = null) : IDisposable
     {
         /// <summary>The longest pause after faults of the worker itself, one after another.</summary>
         internal static readonly TimeSpan MaxFaultPause = TimeSpan.FromMinutes(1);
 
-        private readonly MonitoredSearch _filter = filter;
+        private readonly FilterOptions _filter = filter;
         private readonly IFilterHandler _handler = handler;
         private readonly ILogger _logger = logger;
         private readonly CancellationTokenSource _stop = stop;
@@ -76,15 +76,15 @@ namespace Beryllium.Monitoring
             }
             else if (e.Sequence == 0)
             {
-                this._spool.Add(e with { Checked = true }, Saved, ex => NotSaved(e, ex));
+                this._spool.Add(e with { Checked = true }, EnqueueAfterSave, ex => EnqueueAfterSaveFailure(e, ex));
             }
             else
             {
-                this._spool.Update(e with { Checked = true }, Saved, ex => NotSaved(e, ex));
+                this._spool.Update(e with { Checked = true }, EnqueueAfterSave, ex => EnqueueAfterSaveFailure(e, ex));
             }
         }
 
-        private void Saved(PendingEvent e)
+        private void EnqueueAfterSave(PendingEvent e)
         {
             if (this._spoolFailing)
             {
@@ -94,7 +94,7 @@ namespace Beryllium.Monitoring
             Enqueue(e);
         }
 
-        private void NotSaved(PendingEvent e, Exception ex)
+        private void EnqueueAfterSaveFailure(PendingEvent e, Exception ex)
         {
             // Still handled, but lost if the service stops first (or checked again, if it was on disk). Logged once
             // until saving works again.
@@ -239,7 +239,7 @@ namespace Beryllium.Monitoring
                 try
                 {
                     this.Records = [.. saved.Select(static r => r.ToRecord())];
-                    this.Done = Math.Clamp(e.RecordsDone, 0, saved.Count);
+                    this.CompletedCount = Math.Clamp(e.RecordsDone, 0, saved.Count);
                 }
                 catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
                 {
@@ -250,7 +250,7 @@ namespace Beryllium.Monitoring
 
             public IReadOnlyList<ChangeRecord>? Records { get; }
 
-            public int Done { get; }
+            public int CompletedCount { get; }
 
             public async Task SaveAsync(IReadOnlyList<ChangeRecord> records)
             {
@@ -267,15 +267,15 @@ namespace Beryllium.Monitoring
                 }
             }
 
-            public void Progress(int done)
+            public void RecordProgress(int completedCount)
             {
                 if (this._event.Records is null)
                 {
                     return; // not saved: nothing to go on from
                 }
 
-                this._event = this._event with { RecordsDone = done };
-                this._spool.SaveProgress(this._event, done);
+                this._event = this._event with { RecordsDone = completedCount };
+                this._spool.SaveProgress(this._event, completedCount);
             }
         }
     }

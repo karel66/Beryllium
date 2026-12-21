@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Text;
 
 using Beryllium.Options;
@@ -9,6 +8,9 @@ namespace Beryllium.Ldap
     public static class DN
     {
         private static readonly UTF8Encoding StrictUtf8 = new(false, throwOnInvalidBytes: true);
+
+        /// <summary>Characters of a hex escape: <c>\2c</c>.</summary>
+        private const int HexEscapeLength = 3;
 
         /// <summary>Case-insensitive comparer that ignores insignificant spaces around ',', '=' and '+'.</summary>
         public static readonly IEqualityComparer<string> Comparer = new DnComparer();
@@ -55,6 +57,17 @@ namespace Beryllium.Ldap
             };
         }
 
+        /// <summary>
+        /// <paramref name="dn"/> without whitespace around it, but with a space at the end that is escaped
+        /// (<c>o=org\ </c>): that one is part of the name.
+        /// </summary>
+        public static string Trim(string dn)
+        {
+            string start = dn.TrimStart();
+            string trimmed = start.TrimEnd();
+            return trimmed.Length < start.Length && IsEscaped(trimmed, trimmed.Length) ? start[..(trimmed.Length + 1)] : trimmed;
+        }
+
         /// <summary>True for LDAP-style names (cn=x,o=y); false for NDS backslash or dotted names.</summary>
         public static bool LooksLikeLdapDn(string dn) => dn.Contains('=') && !dn.StartsWith('\\');
 
@@ -72,57 +85,23 @@ namespace Beryllium.Ldap
         private static string NormalizeAva(string ava)
         {
             ReadOnlySpan<char> trimmed = TrimUnescapedSpaces(ava);
-            int eq = FirstUnescaped(trimmed, '=');
-            if (eq < 0)
+            int equals = FirstUnescaped(trimmed, '=');
+            if (equals < 0)
             {
                 return trimmed.ToString().ToLowerInvariant();
             }
 
-            string type = TrimUnescapedSpaces(trimmed[..eq]).ToString().ToLowerInvariant();
-            ReadOnlySpan<char> rawValue = TrimUnescapedSpaces(trimmed[(eq + 1)..]);
+            string type = TrimUnescapedSpaces(trimmed[..equals]).ToString().ToLowerInvariant();
+            ReadOnlySpan<char> rawValue = TrimUnescapedSpaces(trimmed[(equals + 1)..]);
             return rawValue.StartsWith('#') ? $"{type}={rawValue.ToString().ToLowerInvariant()}" : $"{type}={CanonicalizeValue(rawValue)}";
         }
 
         private static string CanonicalizeValue(ReadOnlySpan<char> raw)
         {
             StringBuilder sb = new(raw.Length);
-            for (int i = 0; i < raw.Length; i++)
+            while (!raw.IsEmpty)
             {
-                if (raw[i] != '\\' || i + 1 >= raw.Length)
-                {
-                    AppendCanonicalChar(sb, char.ToLowerInvariant(raw[i]));
-                    continue;
-                }
-                if (i + 2 < raw.Length && TryParseHexByte(raw[i + 1], raw[i + 2], out byte firstByte))
-                {
-                    List<byte> bytes = [firstByte];
-                    i += 2;
-                    while (i + 3 < raw.Length && raw[i + 1] == '\\' && TryParseHexByte(raw[i + 2], raw[i + 3], out byte nextByte))
-                    {
-                        bytes.Add(nextByte);
-                        i += 3;
-                    }
-                    Span<byte> span = CollectionsMarshal.AsSpan(bytes);
-                    try
-                    {
-                        foreach (char decoded in StrictUtf8.GetString(span))
-                        {
-                            AppendCanonicalChar(sb, char.ToLowerInvariant(decoded));
-                        }
-                    }
-                    catch (DecoderFallbackException)
-                    {
-                        foreach (byte b in span)
-                        {
-                            _ = sb.Append('\\').Append(b.ToString("x2"));
-                        }
-                    }
-                }
-                else
-                {
-                    i++;
-                    AppendCanonicalChar(sb, char.ToLowerInvariant(raw[i]));
-                }
+                raw = raw[AppendNext(sb, raw)..];
             }
             if (sb.Length > 0 && sb[^1] == ' ' && !IsEscaped(sb, sb.Length - 1))
             {
@@ -130,6 +109,61 @@ namespace Beryllium.Ldap
             }
 
             return sb.ToString();
+        }
+
+        /// <summary>
+        /// Appends what <paramref name="rest"/> starts with in canonical form: a character, an escaped character
+        /// (<c>\,</c>) or a run of hex escapes (<c>\c3\a4</c>), decoded together because one UTF-8 character may take
+        /// several. Returns how many characters of <paramref name="rest"/> that was.
+        /// </summary>
+        private static int AppendNext(StringBuilder sb, ReadOnlySpan<char> rest)
+        {
+            if (rest[0] != '\\' || rest.Length == 1)
+            {
+                AppendCanonicalChar(sb, char.ToLowerInvariant(rest[0]));
+                return 1;
+            }
+
+            byte[] escapedBytes = LeadingHexEscapes(rest);
+            if (escapedBytes.Length > 0)
+            {
+                AppendDecoded(sb, escapedBytes);
+                return escapedBytes.Length * HexEscapeLength;
+            }
+
+            AppendCanonicalChar(sb, char.ToLowerInvariant(rest[1]));
+            return 2;
+        }
+
+        /// <summary>The bytes of the hex escapes <paramref name="text"/> starts with; empty when it starts with none.</summary>
+        private static byte[] LeadingHexEscapes(ReadOnlySpan<char> text)
+        {
+            List<byte> bytes = [];
+            while (text.Length >= HexEscapeLength && text[0] == '\\' && TryParseHexByte(text[1], text[2], out byte value))
+            {
+                bytes.Add(value);
+                text = text[HexEscapeLength..];
+            }
+            return [.. bytes];
+        }
+
+        /// <summary>Appends the text the bytes are in UTF-8, or their hex escapes when they are not valid UTF-8.</summary>
+        private static void AppendDecoded(StringBuilder sb, byte[] bytes)
+        {
+            try
+            {
+                foreach (char decoded in StrictUtf8.GetString(bytes))
+                {
+                    AppendCanonicalChar(sb, char.ToLowerInvariant(decoded));
+                }
+            }
+            catch (DecoderFallbackException)
+            {
+                foreach (byte b in bytes)
+                {
+                    _ = sb.Append('\\').Append(b.ToString("x2"));
+                }
+            }
         }
 
         private static void AppendCanonicalChar(StringBuilder sb, char c)
@@ -144,15 +178,16 @@ namespace Beryllium.Ldap
             }
         }
 
-        private static bool TryParseHexByte(char hi, char lo, out byte value)
+        private static bool TryParseHexByte(char highDigit, char lowDigit, out byte value)
         {
-            int h = HexValue(hi), l = HexValue(lo);
-            if (h < 0 || l < 0)
+            int high = HexValue(highDigit);
+            int low = HexValue(lowDigit);
+            if (high < 0 || low < 0)
             {
                 value = 0;
                 return false;
             }
-            value = (byte)((h << 4) | l);
+            value = (byte)((high << 4) | low);
             return true;
         }
 
@@ -206,20 +241,29 @@ namespace Beryllium.Ldap
         private static IEnumerable<string> SplitUnescaped(string s, char delimiter)
         {
             int start = 0;
-            for (int i = 0; i < s.Length; i++)
+            int length;
+            while ((length = FirstUnescaped(s.AsSpan(start), delimiter)) >= 0)
             {
-                if (s[i] == '\\') { i++; continue; }
-                if (s[i] == delimiter) { yield return s[start..i]; start = i + 1; }
+                yield return s.Substring(start, length);
+                start += length + 1;
             }
             yield return s[start..];
         }
 
         private static int FirstUnescaped(ReadOnlySpan<char> s, char delimiter)
         {
+            bool escaped = false;
             for (int i = 0; i < s.Length; i++)
             {
-                if (s[i] == '\\') { i++; continue; }
-                if (s[i] == delimiter)
+                if (escaped)
+                {
+                    escaped = false;
+                }
+                else if (s[i] == '\\')
+                {
+                    escaped = true;
+                }
+                else if (s[i] == delimiter)
                 {
                     return i;
                 }

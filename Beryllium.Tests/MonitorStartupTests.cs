@@ -719,7 +719,7 @@ namespace Beryllium.Tests
                 {
                     checking.TrySetResult();
                     await Task.Delay(Timeout.Infinite, ct); // the search never answers; the stop aborts it
-                    return FilterCheck.Match;
+                    return FilterCheckResult.Match;
                 },
                 StartStream = (writer, _) =>
                 {
@@ -783,7 +783,7 @@ namespace Beryllium.Tests
                     {
                         await Task.Delay(Timeout.Infinite, ct); // holds the first session's check until reconnect
                     }
-                    return FilterCheck.Match; // jane exists again in the new session
+                    return FilterCheckResult.Match; // jane exists again in the new session
                 },
                 StartStream = (writer, _) =>
                 {
@@ -926,9 +926,9 @@ namespace Beryllium.Tests
             public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct) => handle(change, ct);
         }
 
-        private sealed class Factory(Func<MonitoredSearch, IFilterHandler> create) : IFilterHandlerFactory
+        private sealed class Factory(Func<FilterOptions, IFilterHandler> create) : IFilterHandlerFactory
         {
-            public IFilterHandler Create(MonitoredSearch filter) => create(filter);
+            public IFilterHandler Create(FilterOptions filter) => create(filter);
         }
 
         private sealed class DisposableHandler : IFilterHandler, IDisposable

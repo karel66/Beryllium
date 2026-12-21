@@ -13,7 +13,7 @@ namespace Beryllium.Tests
 {
     public sealed class EventSpoolTests : IDisposable
     {
-        private static readonly MonitoredSearch AllUsers = new() { Name = "users", BaseDn = "ou=users,o=x" };
+        private static readonly FilterOptions AllUsers = new() { Name = "users", BaseDn = "ou=users,o=x" };
 
         private readonly string _dir = Path.Combine(Path.GetTempPath(), "beryllium-spool-" + Guid.NewGuid().ToString("N"));
 
@@ -170,11 +170,11 @@ namespace Beryllium.Tests
             PendingEvent a = spool.Add(Pending("a@x"));
             PendingEvent b = spool.Add(Pending("b@x"));
 
-            Assert.Equal(1, spool.RecordFailure(a));
-            Assert.Equal(2, spool.RecordFailure(a));
-            Assert.Equal(1, spool.RecordFailure(b));
+            Assert.Equal(1, spool.IncrementCheckFailureCount(a));
+            Assert.Equal(2, spool.IncrementCheckFailureCount(a));
+            Assert.Equal(1, spool.IncrementCheckFailureCount(b));
             spool.Remove(a);
-            Assert.Equal(1, spool.RecordFailure(a));
+            Assert.Equal(1, spool.IncrementCheckFailureCount(a));
         }
 
         [Fact]

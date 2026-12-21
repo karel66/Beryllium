@@ -175,8 +175,8 @@ namespace Beryllium.Tests
                 Host = "ldap.test",
                 Filters =
                 [
-                    new MonitoredSearch { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name },
-                    new MonitoredSearch { Name = "groups", BaseDn = "o=org", Assembly = "Acme.Missing" },
+                    new FilterOptions { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name },
+                    new FilterOptions { Name = "groups", BaseDn = "o=org", Assembly = "Acme.Missing" },
                 ],
             };
 
@@ -194,7 +194,7 @@ namespace Beryllium.Tests
             {
                 Host = "ldap.test",
                 Handlers = { Path = path, MaxRetryDelaySeconds = maxRetryDelaySeconds },
-                Filters = [new MonitoredSearch { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name }],
+                Filters = [new FilterOptions { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name }],
             };
 
             Assert.Contains(problem, Assert.Single(new SettingsValidator().Validate(null, options).Failures!));
