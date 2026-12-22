@@ -2,7 +2,6 @@ using System.Threading.Channels;
 
 using Beryllium.API;
 using Beryllium.Handlers;
-using Beryllium.Ldap;
 using Beryllium.Options;
 
 namespace Beryllium.Monitoring
@@ -44,8 +43,6 @@ namespace Beryllium.Monitoring
 
         /// <summary>The filter's own name, which log lines carry as {Filter} so they reach its trace file.</summary>
         public string FilterName => this._filter.Name;
-
-        public IFilterHandler Handler => this._handler;
 
         /// <summary>The last fault of the worker itself, if any; the worker goes on after one (handler errors are logged and are not faults).</summary>
         public Exception? Fault { get; private set; }

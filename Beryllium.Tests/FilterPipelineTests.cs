@@ -50,10 +50,7 @@ namespace Beryllium.Tests
         }
 
         private static FilterPipeline Pipeline(IFilterHandler handler, CancellationTokenSource session, EventSpool? spool = null) =>
-            new(Users,
-                [.. Enumerable.Range(0, Users.Workers).Select(lane =>
-                    new FilterWorker(Users, handler, NullLogger.Instance, session, spool: spool, lane: lane, lanes: Users.Workers))],
-                spool);
+            new(Users, handler, NullLogger.Instance, session, spool);
 
         /// <summary>Entries that land on different lanes, so the test does not depend on what the hash happens to pick.</summary>
         private static (string A, string B) DnsOnDifferentLanes()
@@ -69,25 +66,75 @@ namespace Beryllium.Tests
             }
         }
 
-        private static void StartAll(FilterPipeline pipeline)
+        private static void CompleteAndJoin(FilterPipeline pipeline)
         {
-            foreach (FilterWorker lane in pipeline.Workers)
+            pipeline.Complete();
+            Assert.True(pipeline.Completion.Within(TimeSpan.FromSeconds(10)));
+        }
+
+        [Fact]
+        public async Task A_handler_that_a_worker_is_still_inside_is_not_disposed()
+        {
+            using CancellationTokenSource stop = new();
+            RecordingLogger<EventMonitor> logger = new();
+            StuckHandler handler = new();
+            FilterPipeline pipeline = new(Users, handler, logger, stop);
+            pipeline.Start();
+            pipeline.Post(ValueEvent("cn=a,ou=users,o=x", "1"), Mail("cn=a,ou=users,o=x", "1"));
+            await handler.Inside.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            pipeline.Complete();
+            await stop.CancelAsync(); // which the handler ignores
+
+            await pipeline.DisposeAsync();
+            Assert.False(handler.Disposed);
+            Assert.Contains(logger.Lines, static l => l.Message.Contains("still running at shutdown; not disposed", StringComparison.Ordinal));
+
+            handler.Release.SetResult();
+            await pipeline.Completion.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            await pipeline.DisposeAsync();
+            Assert.True(handler.Disposed);
+        }
+
+        [Fact]
+        public async Task A_handler_that_disposes_asynchronously_is_waited_for()
+        {
+            using CancellationTokenSource stop = new();
+            AsyncDisposableHandler handler = new();
+
+            await Pipeline(handler, stop).DisposeAsync();
+
+            Assert.True(handler.Disposed);
+        }
+
+        private sealed class AsyncDisposableHandler : IFilterHandler, IAsyncDisposable
+        {
+            public bool Disposed { get; private set; }
+
+            public Task HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken) => Task.CompletedTask;
+
+            public async ValueTask DisposeAsync()
             {
-                lane.Start();
+                await Task.Yield();
+                this.Disposed = true;
             }
         }
 
-        private static void CompleteAndJoin(FilterPipeline pipeline)
+        /// <summary>Stays inside a call, whatever its token says, until released.</summary>
+        private sealed class StuckHandler : IFilterHandler, IDisposable
         {
-            foreach (FilterWorker lane in pipeline.Workers)
+            public TaskCompletionSource Inside { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public bool Disposed { get; private set; }
+
+            public Task HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken)
             {
-                lane.Complete();
+                this.Inside.TrySetResult();
+                return this.Release.Task;
             }
 
-            foreach (FilterWorker lane in pipeline.Workers)
-            {
-                Assert.True(lane.Completion.Within(TimeSpan.FromSeconds(10)));
-            }
+            public void Dispose() => this.Disposed = true;
         }
 
         [Fact]
@@ -102,7 +149,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void Changes_to_one_entry_stay_in_order_while_other_entries_run_in_parallel()
+        public async Task Changes_to_one_entry_stay_in_order_while_other_entries_run_in_parallel()
         {
             (string? a, string? b) = DnsOnDifferentLanes();
             CountdownEvent bothInside = new(2);
@@ -125,7 +172,7 @@ namespace Beryllium.Tests
 
             using CancellationTokenSource session = new();
             FilterPipeline pipeline = Pipeline(handler, session);
-            StartAll(pipeline);
+            pipeline.Start();
             foreach (string value in new[] { "1", "2", "3", "4", "5" })
             {
                 pipeline.Post(ValueEvent(a, value), Mail(a, value));
@@ -136,14 +183,11 @@ namespace Beryllium.Tests
             Assert.Equal(2, maxInside);
             Assert.Equal(["1", "2", "3", "4", "5"], handled.Where(h => h.Dn == a).Select(h => h.Value));
             Assert.Equal(["1", "2", "3", "4", "5"], handled.Where(h => h.Dn == b).Select(h => h.Value));
-            foreach (FilterWorker lane in pipeline.Workers)
-            {
-                lane.Dispose();
-            }
+            await pipeline.DisposeAsync();
         }
 
         [Fact]
-        public void Pending_events_are_replayed_on_their_entry_lane_in_saved_order()
+        public async Task Pending_events_are_replayed_on_their_entry_lane_in_saved_order()
         {
             (string? a, string? b) = DnsOnDifferentLanes();
             using (SpoolStore store = new(this._dir, NullLogger.Instance))
@@ -155,10 +199,7 @@ namespace Beryllium.Tests
                 pipeline.Post(ValueEvent(a, "1"), Mail(a, "1"));
                 pipeline.Post(ValueEvent(b, "1"), Mail(b, "1"));
                 pipeline.Post(ValueEvent(a, "2"), Mail(a, "2"));
-                foreach (FilterWorker lane in pipeline.Workers)
-                {
-                    lane.Dispose();
-                }
+                await pipeline.DisposeAsync();
             }
 
             using SpoolStore reopenedStore = new(this._dir, NullLogger.Instance);
@@ -175,17 +216,14 @@ namespace Beryllium.Tests
             // Each entry's events wait on its own lane.
             Assert.Equal(2, nextPipeline.Workers[FilterPipeline.LaneOf(a, Users.Workers)].Pending);
             Assert.Equal(1, nextPipeline.Workers[FilterPipeline.LaneOf(b, Users.Workers)].Pending);
-            StartAll(nextPipeline);
+            nextPipeline.Start();
             nextPipeline.Post(ValueEvent(a, "3"), Mail(a, "3"));
             CompleteAndJoin(nextPipeline);
 
             Assert.Equal(["1", "2", "3"], handled.Where(h => h.Dn == a).Select(h => h.Value));
             Assert.Equal([true, true, false], handled.Where(h => h.Dn == a).Select(h => h.Replayed));
             Assert.Equal(0, reopened.Count);
-            foreach (FilterWorker lane in nextPipeline.Workers)
-            {
-                lane.Dispose();
-            }
+            await nextPipeline.DisposeAsync();
         }
 
         [Theory]
@@ -200,11 +238,9 @@ namespace Beryllium.Tests
             const string dn = "cn=a,ou=users,o=x";
             FilterOptions filter = new() { Name = "users", BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson", "Person"] };
             using CancellationTokenSource session = new();
-            using FilterWorker worker = new(filter, new DelegateHandler(), NullLogger.Instance, session);
-            using FilterWorker anyWorker = new(Users, new DelegateHandler(), NullLogger.Instance, session);
 
-            Assert.Equal(taken, new FilterPipeline(filter, [worker], null).Accepts(Mail(dn, "1"), objectClass));
-            Assert.True(new FilterPipeline(Users, [anyWorker], null).Accepts(Mail(dn, "1"), objectClass)); // no classes: every entry
+            Assert.Equal(taken, new FilterPipeline(filter, new DelegateHandler(), NullLogger.Instance, session).Accepts(Mail(dn, "1"), objectClass));
+            Assert.True(Pipeline(new DelegateHandler(), session).Accepts(Mail(dn, "1"), objectClass)); // no classes: every entry
         }
 
         [Theory]

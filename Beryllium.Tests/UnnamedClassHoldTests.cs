@@ -23,7 +23,7 @@ namespace Beryllium.Tests
         private FilterPipeline Pipeline(string name)
         {
             FilterOptions filter = new() { Name = name, BaseDn = "o=x", ObjectClass = ["inetOrgPerson"] };
-            return new FilterPipeline(filter, [new FilterWorker(filter, new DelegateHandler(), NullLogger.Instance, this._stop)], null);
+            return new FilterPipeline(filter, new DelegateHandler(), NullLogger.Instance, this._stop);
         }
 
         private static EdirEvent Event(EdirEventType type, string dn, string objectClass = "", string? newDn = null) =>

@@ -1,47 +1,52 @@
 using Beryllium.API;
 using Beryllium.Diagnostics;
+using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Options;
 
 namespace Beryllium.Monitoring
 {
     /// <summary>
-    /// One filter's pipeline: which events it takes (<see cref="Accepts"/>) and its delivery workers (lanes,
-    /// <see cref="FilterOptions.Workers"/>), which share its handler and its events in pending.db.
+    /// One filter's pipeline: which events it takes (<see cref="Accepts"/>), its handler, which it disposes, and its
+    /// delivery workers (lanes, <see cref="FilterOptions.Workers"/>), which share the handler and the filter's events in
+    /// pending.db.
     /// Each event goes to the lane chosen by its entry's DN, so changes to one entry are handled one at a time and in
     /// event order, while changes to different entries run in parallel. A rename or move goes to the lane of the new DN,
     /// where the entry's later changes go too; changes still queued under the old DN may run alongside it.
     /// With one lane this is exactly one <see cref="FilterWorker"/>.
     /// </summary>
-    internal sealed class FilterPipeline : IQueueGauge
+    internal sealed class FilterPipeline : IQueueGauge, IAsyncDisposable
     {
         private readonly FilterOptions _filter;
+        private readonly IFilterHandler _handler;
+        private readonly ILogger _logger;
+        private readonly EventSpool? _spool;
         private readonly HashSet<string>? _monitored; // null: every attribute
         private readonly HashSet<string>? _classes; // null: every object class
         private readonly FilterWorker[] _workers;
 
-        /// <param name="workers">The filter's workers, lane 0 first; all share the filter, handler and spool.</param>
-        public FilterPipeline(FilterOptions filter, IReadOnlyList<FilterWorker> workers, EventSpool? spool)
+        /// <param name="stop">Cancelled to stop the workers (the service stops).</param>
+        /// <param name="spool">Keeps the filter's events on disk until handled (null: in memory only).</param>
+        /// <param name="time">For the workers' pauses.</param>
+        public FilterPipeline(FilterOptions filter, IFilterHandler handler, ILogger logger, CancellationTokenSource stop,
+            EventSpool? spool = null, TimeProvider? time = null)
         {
-            if (workers.Count == 0)
-            {
-                throw new ArgumentException("A filter needs at least one worker.", nameof(workers));
-            }
-
             this.Name = filter.Name;
             this._filter = filter;
+            this._handler = handler;
+            this._logger = logger;
+            this._spool = spool;
             this._monitored = filter.Attributes.Count == 0 || filter.Attributes.Contains("*")
                 ? null
                 : new HashSet<string>(filter.Attributes, StringComparer.OrdinalIgnoreCase);
             this._classes = filter.ObjectClass.Count == 0 ? null : new HashSet<string>(filter.ObjectClass, StringComparer.OrdinalIgnoreCase);
-            this._workers = [.. workers];
-            this.Spool = spool;
+            int lanes = Math.Clamp(filter.Workers, 1, FilterOptions.MaxWorkers);
+            this._workers = [.. Enumerable.Range(0, lanes).Select(lane => new FilterWorker(filter, handler, logger, stop, spool, lane, lanes, time))];
         }
 
         public string Name { get; }
 
-        public EventSpool? Spool { get; }
-
+        /// <summary>The filter's workers, lane 0 first.</summary>
         public IReadOnlyList<FilterWorker> Workers => this._workers;
 
         /// <summary>Events waiting in memory for delivery, in all workers.</summary>
@@ -88,19 +93,75 @@ namespace Beryllium.Monitoring
         /// </summary>
         public int RestorePending()
         {
-            if (this.Spool is null)
+            if (this._spool is null)
             {
                 return 0;
             }
 
-            List<PendingEvent> pending = this.Spool.Load();
+            List<PendingEvent> pending = this._spool.Load();
             foreach (PendingEvent e in pending)
             {
                 Deliver(e);
             }
 
-            this.Spool.Flush(); // queued on the writer thread: on the lanes once this returns
+            this._spool.Flush(); // queued on the writer thread: on the lanes once this returns
             return pending.Count;
+        }
+
+        /// <summary>Starts the workers.</summary>
+        public void Start()
+        {
+            foreach (FilterWorker worker in this._workers)
+            {
+                worker.Start();
+            }
+        }
+
+        /// <summary>No more events; the workers finish the queued ones, unless they are cancelled, and stop.</summary>
+        public void Complete()
+        {
+            foreach (FilterWorker worker in this._workers)
+            {
+                worker.Complete();
+            }
+        }
+
+        /// <summary>Completes when every worker has stopped. Never faults.</summary>
+        public Task Completion => Task.WhenAll(this._workers.Select(static w => w.Completion));
+
+        /// <summary>
+        /// Disposes the workers that have stopped and the handler, unless a worker is still inside it: disposing it then
+        /// would pull resources from under it. An error of the handler is logged, not thrown: it must not keep the other
+        /// filters, or pending.db, from closing.
+        /// </summary>
+        public async ValueTask DisposeAsync()
+        {
+            foreach (FilterWorker worker in this._workers.Where(static w => !w.IsAlive))
+            {
+                worker.Dispose();
+            }
+
+            if (this._workers.Any(static w => w.IsAlive))
+            {
+                this._logger.LogWarning("[{Filter}] Handler still running at shutdown; not disposed", this.Name);
+                return;
+            }
+
+            try
+            {
+                if (this._handler is IAsyncDisposable asyncDisposable)
+                {
+                    await asyncDisposable.DisposeAsync();
+                }
+                else
+                {
+                    (this._handler as IDisposable)?.Dispose();
+                }
+            }
+            catch (Exception ex)
+            {
+                this._logger.LogError(ex, "[{Filter}] {Handler} failed while it was disposed", this.Name, this._handler.Name);
+            }
         }
 
         /// <summary>

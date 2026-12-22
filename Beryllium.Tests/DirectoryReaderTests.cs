@@ -81,6 +81,15 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public async Task A_refused_bind_of_the_WriterAccount_is_a_transient_error_too()
+        {
+            this._directory.ConnectError = FakeLdap.Error(LdapException.InvalidCredentials);
+
+            await Assert.ThrowsAsync<TransientHandlerException>(
+                () => this._reader.ReadEntryAsync(Jane, ["mail"], TestContext.Current.CancellationToken));
+        }
+
+        [Fact]
         public async Task A_refused_read_is_a_DirectoryReadException_with_the_result_code()
         {
             this._directory.Script = static op => (op.StartsWith("read ", StringComparison.Ordinal) ? FakeLdap.Error(LdapException.InsufficientAccessRights) : null, false);

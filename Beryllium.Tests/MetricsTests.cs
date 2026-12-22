@@ -154,9 +154,8 @@ namespace Beryllium.Tests
         {
             using CancellationTokenSource session = new();
             DelegateHandler handler = new();
-            using FilterWorker worker = new(Users, handler, NullLogger.Instance, session);
-            FilterPipeline pipeline = new(Users, [worker], spool: null);
-            // The worker is not started, so the event stays queued.
+            FilterPipeline pipeline = new(Users, handler, NullLogger.Instance, session);
+            // Its worker is not started, so the event stays queued.
             pipeline.Deliver(Mail("cn=c,ou=users,o=x", "3"));
 
             Assert.Equal(0, this._capture.Value("beryllium.stream.connected"));

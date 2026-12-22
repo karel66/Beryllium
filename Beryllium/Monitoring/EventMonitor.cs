@@ -101,9 +101,7 @@ namespace Beryllium.Monitoring
         public async Task RunAsync(CancellationToken stoppingToken)
         {
             SpoolStore? store = null;
-            List<(FilterOptions Filter, IFilterHandler Handler, EventSpool? Spool)> handlers = [];
             using CancellationTokenSource workerStop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            List<FilterWorker> workers = []; // every lane of every filter
             List<FilterPipeline> pipelines = [];
             try
             {
@@ -114,12 +112,12 @@ namespace Beryllium.Monitoring
                     this._metrics?.TrackSpool(() => SpoolStore.CountsOf(directory, BerylliumMetrics.SpoolBusyTimeout), this._options.Filters.Select(f => f.Name));
                 }
 
-                CreateHandlers(store, handlers);
-                CreatePipelines(handlers, workers, pipelines, workerStop);
+                CreatePipelines(store, pipelines, workerStop);
+                RestorePending(pipelines);
                 this._metrics?.TrackFilters(pipelines);
-                foreach (FilterWorker worker in workers)
+                foreach (FilterPipeline pipeline in pipelines)
                 {
-                    worker.Start();
+                    pipeline.Start();
                 }
 
                 await RunSessionsAsync(pipelines, stoppingToken);
@@ -132,8 +130,7 @@ namespace Beryllium.Monitoring
                 _ = this._ready.TrySetCanceled(CancellationToken.None);
                 try
                 {
-                    await StopWorkersAsync(workers, workerStop);
-                    await DisposeHandlersAsync(handlers, workers);
+                    await StopPipelinesAsync(pipelines, workerStop);
                     this._metrics?.UntrackFilters();
                     this._metrics?.UntrackSpool();
                 }
@@ -146,46 +143,32 @@ namespace Beryllium.Monitoring
         }
 
         /// <summary>
-        /// One handler per filter for the lifetime of the monitor (it survives reconnects). Added to
-        /// <paramref name="handlers"/> one by one, so those already made are disposed if a later one fails.
+        /// One pipeline per filter, with its handler and workers, for the lifetime of the monitor: a reconnect neither
+        /// interrupts a handler nor waits for one. Added to <paramref name="pipelines"/> one by one, so those already made
+        /// are disposed if a later handler cannot be created.
         /// </summary>
-        private void CreateHandlers(SpoolStore? store, List<(FilterOptions Filter, IFilterHandler Handler, EventSpool? Spool)> handlers)
+        private void CreatePipelines(SpoolStore? store, List<FilterPipeline> pipelines, CancellationTokenSource workerStop)
         {
-            Dictionary<string, EventSpool>? spools = store is null ? null
-                : this._options.Filters.ToDictionary(f => f.Name, f => store.For(f.Name), StringComparer.Ordinal);
-
             foreach (FilterOptions filter in this._options.Filters)
             {
                 IFilterHandler handler = this._handlerFactory.Create(filter);
-                handlers.Add((filter, handler, spools?[filter.Name]));
+                pipelines.Add(new FilterPipeline(filter, handler, this._logger, workerStop, store?.For(filter.Name), this._time));
                 this._logger.LogInformation("[{Filter}] Handled by {Handler}", filter.Name, handler.Name);
             }
         }
 
         /// <summary>
-        /// The delivery workers: each filter's own, no LDAP connection. Like the handlers, they run for as long as the
-        /// service, across reconnects: a reconnect neither interrupts a handler nor waits for one. Events left by the last
-        /// run are queued here, ahead of any new one; they are handled even while eDirectory cannot be reached.
+        /// Queues the events left by the last run, ahead of any new one, once every handler is created. They are handled
+        /// even while eDirectory cannot be reached.
         /// </summary>
-        private void CreatePipelines(List<(FilterOptions Filter, IFilterHandler Handler, EventSpool? Spool)> handlers,
-            List<FilterWorker> workers, List<FilterPipeline> pipelines, CancellationTokenSource workerStop)
+        private void RestorePending(List<FilterPipeline> pipelines)
         {
-            foreach ((FilterOptions filter, IFilterHandler handler, EventSpool? spool) in handlers)
+            foreach (FilterPipeline pipeline in pipelines)
             {
-                int laneCount = Math.Clamp(filter.Workers, 1, FilterOptions.MaxWorkers);
-                List<FilterWorker> lanes = new(laneCount);
-                for (int lane = 0; lane < laneCount; lane++)
-                {
-                    FilterWorker worker = new(filter, handler, this._logger, workerStop, spool, lane, laneCount, this._time);
-                    workers.Add(worker);
-                    lanes.Add(worker);
-                }
-                FilterPipeline pipeline = new(filter, lanes, spool);
-                pipelines.Add(pipeline);
                 int restored = pipeline.RestorePending();
                 if (restored > 0)
                 {
-                    this._logger.LogInformation("[{Filter}] Replaying {Count} events not handled before", filter.Name, restored);
+                    this._logger.LogInformation("[{Filter}] Replaying {Count} events not handled before", pipeline.Name, restored);
                 }
             }
         }
@@ -231,39 +214,6 @@ namespace Beryllium.Monitoring
 
                 await Task.Delay(wait, this._time, stoppingToken);
                 delay = Backoff.Double(delay, maxDelay);
-            }
-        }
-
-        /// <summary>
-        /// Disposes the handlers, except one whose worker is still inside it. An error in one is logged: it must not keep
-        /// the others, or pending.db, from closing.
-        /// </summary>
-        private async Task DisposeHandlersAsync(List<(FilterOptions Filter, IFilterHandler Handler, EventSpool? Spool)> handlers,
-            List<FilterWorker> workers)
-        {
-            foreach ((FilterOptions filter, IFilterHandler handler, _) in handlers)
-            {
-                if (workers.Any(w => w.IsAlive && ReferenceEquals(w.Handler, handler)))
-                {
-                    // Its worker is still inside the handler; disposing it now would pull resources from under it.
-                    this._logger.LogWarning("[{Filter}] Handler still running at shutdown; not disposed", filter.Name);
-                    continue;
-                }
-                try
-                {
-                    if (handler is IAsyncDisposable asyncDisposable)
-                    {
-                        await asyncDisposable.DisposeAsync();
-                    }
-                    else
-                    {
-                        (handler as IDisposable)?.Dispose();
-                    }
-                }
-                catch (Exception ex)
-                {
-                    this._logger.LogError(ex, "[{Filter}] {Handler} failed while it was disposed", filter.Name, handler.Name);
-                }
             }
         }
 
@@ -380,20 +330,19 @@ namespace Beryllium.Monitoring
         }
 
         /// <summary>
-        /// Stops the delivery workers when the service stops: cancelled at once (the events they had stay on disk for the
-        /// next run), then waited for up to <see cref="CancelTimeout"/>. A worker still inside a handler that ignores its
-        /// token is not disposed, nor is its handler.
+        /// Stops the filters when the service stops: their workers are cancelled at once (the events they had stay on disk
+        /// for the next run), then waited for, all together, up to <see cref="CancelTimeout"/>.
         /// </summary>
-        private async Task StopWorkersAsync(List<FilterWorker> workers, CancellationTokenSource workerStop)
+        private async Task StopPipelinesAsync(List<FilterPipeline> pipelines, CancellationTokenSource workerStop)
         {
-            foreach (FilterWorker worker in workers)
+            foreach (FilterPipeline pipeline in pipelines)
             {
-                worker.Complete();
+                pipeline.Complete();
             }
 
             if (!this._options.PersistPendingEvents)
             {
-                foreach (FilterWorker worker in workers)
+                foreach (FilterWorker worker in pipelines.SelectMany(static p => p.Workers))
                 {
                     int dropped = worker.Pending + worker.InFlight;
                     if (dropped > 0)
@@ -407,20 +356,20 @@ namespace Beryllium.Monitoring
             await workerStop.CancelAsync(); // already cancelled when the service stops; not when the monitor failed
             try
             {
-                await Task.WhenAll(workers.Select(static w => w.Completion)).WaitAsync(this.CancelTimeout, this._time);
+                await Task.WhenAll(pipelines.Select(static p => p.Completion)).WaitAsync(this.CancelTimeout, this._time);
             }
             catch (TimeoutException)
             {
-                foreach (FilterWorker worker in workers.Where(static w => !w.Completion.IsCompleted))
+                foreach (FilterWorker worker in pipelines.SelectMany(static p => p.Workers).Where(static w => w.IsAlive))
                 {
                     this._logger.LogError("[{Filter}] Worker {Name} still running {TimeoutSeconds} s after cancellation; its handler ignores the cancellation token",
                         worker.FilterName, worker.Name, this.CancelTimeout.TotalSeconds);
                 }
             }
 
-            foreach (FilterWorker worker in workers.Where(w => w.Completion.IsCompleted))
+            foreach (FilterPipeline pipeline in pipelines)
             {
-                worker.Dispose();
+                await pipeline.DisposeAsync();
             }
         }
 
