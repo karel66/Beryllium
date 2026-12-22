@@ -60,7 +60,7 @@ Settings are read from two files, in this order:
 1. `appsettings.json` next to `Beryllium.exe`: the shipped defaults, replaced by each new release.
 2. `..\config\appsettings.json`, the **server settings file**: one folder up from `Beryllium.exe`, then `config`. With the install folder below that is `C:\Services\config\appsettings.json`. It is not part of the published package, so a new release never overwrites it. Put each server's own values here (`Host`, `Credentials`, `WriterAccount`, certificate settings, filters' `Assembly`, ...). It is optional; the log says at startup whether it was found.
 
-A setting in the server file overrides the same setting in `appsettings.json`; settings it leaves out keep their shipped value. User secrets (in Development), environment variables (`Beryllium__Host`) and command-line arguments (`--Beryllium:Host=...`) override both. Changes take effect when the service is restarted. The repository has a template in `config\appsettings.json`, which `dotnet run` also picks up during development.
+A setting in the server file overrides the same setting in `appsettings.json`; settings it leaves out keep their shipped value. User secrets (in Development), environment variables (`Beryllium__Host`) and command-line arguments (`--Beryllium:Host=...`) override both. Changes take effect when the service is restarted. During development `dotnet run` looks for the same file in a `config` folder at the root of the repository; none is there by default, and one you create must not be committed.
 
 Lists such as `Filters` merge by position, not by name: the first filter in the server file overrides the first one in `appsettings.json` setting by setting (as the password environment variables below do). So either keep `Filters` in one file, or override single values by index. A list inside a filter, such as `ObjectClass`, merges the same way: a shorter list in the server file keeps the rest of the shipped one.
 
@@ -378,11 +378,13 @@ Publish each handler assembly into its own folder under `C:\Services\Beryllium\H
 e.g. `dotnet publish -c Release -o C:\Services\Beryllium\Handlers\Acme.Handlers` in the handler's project. A new
 release of Beryllium leaves that folder alone, since `dotnet publish` only adds and replaces files.
 
-Create the server settings file `C:\Services\config\appsettings.json` (copy the repository's `config\appsettings.json` as a start) with this server's values, and let only administrators, SYSTEM and the service read it:
+Create the server settings file `C:\Services\config\appsettings.json` with this server's values, and let only administrators, SYSTEM and the service read it. This starts it with the host only, unless the file is there already (another service may use it); add the other settings the server needs (see *Configure*):
 
 ```powershell
 New-Item -ItemType Directory -Force C:\Services\config
-Copy-Item config\appsettings.json C:\Services\config\appsettings.json
+if (-not (Test-Path C:\Services\config\appsettings.json)) {
+    '{ "Beryllium": { "Host": "ldap.example.com" } }' | Set-Content C:\Services\config\appsettings.json -Encoding utf8
+}
 icacls.exe C:\Services\config\appsettings.json /inheritance:r /grant "Administrators:F" "SYSTEM:F" "NT SERVICE\Beryllium:R"
 ```
 
