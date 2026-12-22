@@ -6,7 +6,7 @@ using Beryllium.Ldap;
 namespace Beryllium.Monitoring
 {
     /// <summary>
-    /// An event queued for one filter: what the worker needs to check the filter and build the change.
+    /// An event queued for one filter: what the worker needs to build the change.
     /// Kept on disk by <see cref="EventSpool"/> until the handler is done with it. The raw value bytes are not kept.
     /// </summary>
     /// <param name="ReceivedAt">When the event reader received the event (reported as DetectedAt).</param>
@@ -27,12 +27,6 @@ namespace Beryllium.Monitoring
         public Guid DeliveryId { get; init; }
 
         /// <summary>
-        /// The filter check passed: the event only waits for delivery. False for an event saved before it was checked
-        /// (the service stopped first); it is checked when read back.
-        /// </summary>
-        public bool Checked { get; init; }
-
-        /// <summary>
         /// The records the handler returned, saved before they are written back, so that a restart in the middle of the
         /// write-back finishes it without calling the handler again. Null until then, and for records that set a password
         /// attribute (password values are never written to disk).
@@ -51,13 +45,6 @@ namespace Beryllium.Monitoring
         /// <summary>Position in the spool (its row number); 0 when the event is not on disk.</summary>
         [JsonIgnore]
         public long Sequence { get; init; }
-
-        /// <summary>
-        /// A DeleteValue on an entry the event reader saw deleted moments before (<see cref="DeleteTracker"/>): gone, so the
-        /// filter check needs no search. Not saved: one read back from disk is searched, since the entry may exist again.
-        /// </summary>
-        [JsonIgnore]
-        public bool AfterDelete { get; init; }
 
         /// <summary>Read back from disk: queued in an earlier run of the service.</summary>
         [JsonIgnore]

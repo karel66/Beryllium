@@ -60,11 +60,31 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public void The_old_DN_of_a_move_is_gone_until_an_entry_is_created_there_and_the_new_DN_is_not()
+        {
+            const string moved = "cn=jane,ou=b,o=x";
+            this.Note(EdirEventType.MoveSourceEntry, new(DirectoryChangeType.ModDn, moved, Jane, null));
+
+            Assert.True(this.Note(EdirEventType.DeleteValue, Removed()));
+            Assert.False(this.Note(EdirEventType.DeleteValue, Removed() with { Dn = moved }));
+
+            this.Note(EdirEventType.CreateEntry, new(DirectoryChangeType.Add, Jane, null, null));
+            Assert.False(this.Note(EdirEventType.DeleteValue, Removed()));
+        }
+
+        [Fact]
+        public void Each_removal_extends_it_so_an_entry_with_very_many_values_is_covered_to_the_end()
+        {
+            this.Note(EdirEventType.DeleteEntry, Deleted());
+
+            Assert.All(Enumerable.Range(1, 10), i => Assert.True(this.Note(EdirEventType.DeleteValue, Removed("member", $"cn=m{i},o=x"), i)));
+        }
+
+        [Fact]
         public void It_ends_after_a_few_seconds_counted_from_when_the_events_were_received()
         {
             this.Note(EdirEventType.DeleteEntry, Deleted());
 
-            Assert.True(this.Note(EdirEventType.DeleteValue, Removed(), DeleteTracker.GoneFor.TotalSeconds - 0.001));
             Assert.False(this.Note(EdirEventType.DeleteValue, Removed(), DeleteTracker.GoneFor.TotalSeconds));
             Assert.False(this.Note(EdirEventType.DeleteValue, Removed(), 0)); // forgotten, not just expired
         }

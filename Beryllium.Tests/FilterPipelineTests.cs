@@ -187,6 +187,25 @@ namespace Beryllium.Tests
         }
 
         [Theory]
+        [InlineData("inetOrgPerson", true)]
+        [InlineData("INETORGPERSON", true)]
+        [InlineData("Person", true)]
+        [InlineData("groupOfNames", false)]
+        [InlineData("", false)]
+        [InlineData(null, false)] // a ChangePassword event names no class
+        public void Only_events_naming_one_of_the_filters_object_classes_are_taken(string? objectClass, bool taken)
+        {
+            const string dn = "cn=a,ou=users,o=x";
+            FilterOptions filter = new() { Name = "users", BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson", "Person"] };
+            using CancellationTokenSource session = new();
+            using FilterWorker worker = new(filter, new DelegateHandler(), NullLogger.Instance, session);
+            using FilterWorker anyWorker = new(Users, new DelegateHandler(), NullLogger.Instance, session);
+
+            Assert.Equal(taken, new FilterPipeline(filter, [worker], null).Accepts(Mail(dn, "1"), objectClass));
+            Assert.True(new FilterPipeline(Users, [anyWorker], null).Accepts(Mail(dn, "1"), objectClass)); // no classes: every entry
+        }
+
+        [Theory]
         [InlineData(0)]
         [InlineData(33)]
         public void Workers_outside_1_to_32_are_refused(int workers)

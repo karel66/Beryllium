@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 
 namespace Beryllium.Monitoring
@@ -15,7 +14,6 @@ namespace Beryllium.Monitoring
     {
         private readonly SpoolStore _store = store;
         private readonly bool _ownsStore;
-        private readonly ConcurrentDictionary<long, int> _failures = new();
 
         /// <summary>A spool with a store of its own in <paramref name="directory"/> (one filter; for tests and tools).</summary>
         /// <exception cref="InvalidOperationException">The folder cannot be written, or another process has it open.</exception>
@@ -102,29 +100,11 @@ namespace Beryllium.Monitoring
         /// <summary>Forgets an event the handler is done with. Does not wait: if it never reaches the disk, the event is handled again.</summary>
         public void Remove(PendingEvent e)
         {
-            if (e.Sequence <= 0)
+            if (e.Sequence > 0)
             {
-                return;
+                this._store.Delete(e.Sequence);
             }
-
-            _ = this._failures.TryRemove(e.Sequence, out _);
-            this._store.Delete(e.Sequence);
         }
-
-        /// <summary>Moves an event that will not be handled to the poison_events table, with the reason.</summary>
-        public void Poison(PendingEvent e, string reason)
-        {
-            if (e.Sequence <= 0)
-            {
-                return;
-            }
-
-            _ = this._failures.TryRemove(e.Sequence, out _);
-            this._store.Poison(e.Sequence, reason);
-        }
-
-        /// <summary>Counts a session that an event ended (kept in memory only); returns the count so far.</summary>
-        public int IncrementCheckFailureCount(PendingEvent e) => this._failures.AddOrUpdate(e.Sequence, 1, (_, n) => n + 1);
 
         /// <summary>
         /// The events on disk, oldest first. A row that cannot be read is moved to poison_events, with an error logged, so

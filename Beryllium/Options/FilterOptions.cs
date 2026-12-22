@@ -5,7 +5,7 @@ namespace Beryllium.Options
 {
     /// <summary>
     /// One filter, an entry in Beryllium:Filters: a subtree to report on. eDirectory events are server-wide; only events
-    /// for entries under <see cref="BaseDn"/> (per <see cref="Scope"/>) that match <see cref="LdapFilter"/> are reported.
+    /// for entries under <see cref="BaseDn"/> (per <see cref="Scope"/>) of the classes in <see cref="ObjectClass"/> are reported.
     /// </summary>
     public sealed class FilterOptions
     {
@@ -20,12 +20,13 @@ namespace Beryllium.Options
         public SearchScope Scope { get; set; } = SearchScope.Subtree;
 
         /// <summary>
-        /// LDAP filter an entry must match. Checked per event with a base search on the entry (skipped for
-        /// "(objectClass=*)"); deletes and entries that can no longer be read are reported on scope alone. Its setting is
-        /// <c>Filter</c>; the property says which kind of filter it is, since "filter" is also the whole entry.
+        /// Object classes to report on, as the event names the entry's class: one LDAP class name, its own structural class
+        /// (<c>inetOrgPerson</c>), never a superclass, so <c>Person</c> does not match an inetOrgPerson. Compared ignoring
+        /// case. Empty = every class. eDirectory's ChangePassword event names no class, so a filter with classes reports no
+        /// password changes. The first events of a new entry name none either; they wait for one that does
+        /// (<see cref="Beryllium.Monitoring.UnnamedClassHold"/>).
         /// </summary>
-        [ConfigurationKeyName("Filter")]
-        public string LdapFilter { get; set; } = "(objectClass=*)";
+        public List<string> ObjectClass { get; set; } = [];
 
         /// <summary>Attributes to monitor. Empty = all user attributes.</summary>
         public List<string> Attributes { get; set; } = [];
@@ -56,16 +57,15 @@ namespace Beryllium.Options
         /// <summary>
         /// Worker threads (lanes) for this filter, 1 to <see cref="MaxWorkers"/>. Each event goes to the lane chosen by its
         /// entry's DN, so changes to one entry are still handled one at a time and in order, while different entries are
-        /// handled in parallel. Workers only deliver changes; they hold no LDAP connection (the filter is checked earlier,
-        /// see <see cref="BerylliumOptions.FilterCheckWorkers"/>). Default 1: strict event order.
+        /// handled in parallel. Workers only deliver changes; they hold no LDAP connection. Default 1: strict
+        /// event order.
         /// </summary>
         public int Workers { get; set; } = 1;
 
         /// <summary>
         /// Configuration errors in the handler assembly (checked with <paramref name="loader"/> in
-        /// <paramref name="handlersPath"/>, and its constructor against <paramref name="services"/> when given), the LDAP
-        /// filter and workers of the filter at <paramref name="index"/>. A filter that does not parse would fail the check
-        /// of every event, so it stops the service instead. With no <paramref name="handlersPath"/> the assembly is not
+        /// <paramref name="handlersPath"/>, and its constructor against <paramref name="services"/> when given), the base
+        /// DN, object classes and workers of the filter at <paramref name="index"/>. With no <paramref name="handlersPath"/> the assembly is not
         /// looked for: the empty <c>Handlers:Path</c> is reported on its own, and looking in the service's folder instead
         /// would add a second, misleading error per filter.
         /// </summary>
@@ -90,9 +90,14 @@ namespace Beryllium.Options
                 yield return $"{at}:BaseDn (filter \"{this.Name}\"): \"{this.BaseDn}\" is not an LDAP DN (ou=unit,o=org).";
             }
 
-            if (FilterProblem(this.LdapFilter) is { } filterProblem)
+            if (this.ObjectClass.Any(static c => string.IsNullOrWhiteSpace(c) || c.Trim() != c))
             {
-                yield return $"{at}:Filter (filter \"{this.Name}\"): {filterProblem}";
+                yield return $"{at}:ObjectClass (filter \"{this.Name}\"): names must not be blank or begin or end with spaces; such a name matches no entry.";
+            }
+            if (this.ObjectClass.Count > 0 && this.ChangeTypes == ChangeTypes.PasswordChange)
+            {
+                yield return $"{at}:ObjectClass (filter \"{this.Name}\"): a filter for password changes only cannot have one. " +
+                    "eDirectory does not name the class of the entry in a password change, so nothing would be reported.";
             }
 
             if (this.Workers is < 1 or > MaxWorkers)
@@ -102,24 +107,5 @@ namespace Beryllium.Options
         }
 
         public override string ToString() => $"{this.Name} → {this.Assembly}";
-
-        /// <summary>Why an LDAP filter does not parse (as the filter check would send it), or null. Empty matches everything.</summary>
-        internal static string? FilterProblem(string? ldapFilter)
-        {
-            if (string.IsNullOrWhiteSpace(ldapFilter))
-            {
-                return null;
-            }
-
-            try
-            {
-                _ = new Novell.Directory.Ldap.Rfc2251.RfcFilter(ldapFilter);
-                return null;
-            }
-            catch (Novell.Directory.Ldap.LdapException ex)
-            {
-                return $"\"{ldapFilter}\" is not a valid LDAP filter: {ex.LdapErrorMessage ?? ex.Message}";
-            }
-        }
     }
 }

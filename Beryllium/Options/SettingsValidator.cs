@@ -7,10 +7,11 @@ namespace Beryllium.Options
     /// no name or base DN, when filter names repeat or hold characters a file name cannot, when the monitor's credentials are half configured, its user is not an LDAP DN or its password does
     /// not decrypt on this computer, when the WriterAccount is not an LDAP DN or has a password that does not decrypt, when
     /// a filter's handler assembly is missing, does not load, has no single handler class or (with <paramref name="services"/>)
-    /// no constructor the service can call, when a filter's base DN is not a DN, when a PasswordAttributes name is blank or has spaces around it, or when the connection, Handlers, Pool or
+    /// no constructor the service can call, when a filter's base DN is not a DN or its object classes can match nothing, when a PasswordAttributes name is blank or has spaces around it, or when the connection, Handlers, Pool or
     /// Metrics settings are out of range. With <paramref name="configuration"/>, it also refuses keys in the Credentials and
     /// WriterAccount sections other than User and Password: a misspelt key binds nothing, so the account would quietly be
-    /// anonymous, or the writer account would lose its password (no write-back) or its DN (no loopback prevention).
+    /// anonymous, or the writer account would lose its password (no write-back) or its DN (no loopback prevention). It
+    /// also refuses an ObjectClass given as one value, which binds nothing either.
     /// <paramref name="loader"/> is the service's own, so the assemblies checked here are the ones the filters then use.
     /// </summary>
     public sealed class SettingsValidator(HandlerAssemblyLoader? loader = null, IServiceProviderIsService? services = null,
@@ -26,6 +27,7 @@ namespace Beryllium.Options
             [
                 .. FilterListProblems(options),
                 .. options.ConnectionProblems(),
+                .. ObjectClassValues(),
                 .. UnknownAccountKeys(nameof(BerylliumOptions.Credentials)),
                 .. UnknownAccountKeys(nameof(BerylliumOptions.WriterAccount)),
                 .. options.Credentials?.Problems($"{BerylliumOptions.SectionName}:Credentials", "monitor account") ?? [],
@@ -39,10 +41,6 @@ namespace Beryllium.Options
             {
                 problems.Add($"{BerylliumOptions.SectionName}:PasswordAttributes: names must not be blank or begin or end with spaces. " +
                     "Such a name matches no attribute, so the values of the one meant would be reported, logged and spooled.");
-            }
-            if (options.FilterCheckWorkers is < 1 or > FilterOptions.MaxWorkers)
-            {
-                problems.Add($"{BerylliumOptions.SectionName}:FilterCheckWorkers: {options.FilterCheckWorkers} is not between 1 and {FilterOptions.MaxWorkers}.");
             }
             return problems.Count == 0
                 ? Microsoft.Extensions.Options.ValidateOptionsResult.Success
@@ -76,6 +74,18 @@ namespace Beryllium.Options
             {
                 yield return $"Names in {BerylliumOptions.SectionName}:Filters must not contain characters a file name cannot hold (\\ / : * ? \" < > |); they appear in logs, metrics and the --pending listing.";
             }
+        }
+
+        /// <summary>
+        /// Filters whose ObjectClass is one value instead of a list (<c>"ObjectClass": "inetOrgPerson"</c>): it binds to
+        /// nothing, so the filter would quietly report every class.
+        /// </summary>
+        private IEnumerable<string> ObjectClassValues()
+        {
+            return configuration?.GetSection($"{BerylliumOptions.SectionName}:{nameof(BerylliumOptions.Filters)}").GetChildren()
+                .Select(static f => f.GetSection(nameof(FilterOptions.ObjectClass)))
+                .Where(static c => !string.IsNullOrEmpty(c.Value))
+                .Select(static c => $"{c.Path} is a value; it is a list of class names, e.g. [ \"{c.Value}\" ].") ?? [];
         }
 
         /// <summary>

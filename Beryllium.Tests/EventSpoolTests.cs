@@ -51,18 +51,6 @@ namespace Beryllium.Tests
             PendingEvent.From(ValueEvent(value), Mail(value), new DateTimeOffset(2026, 12, 8, 10, 0, 0, TimeSpan.Zero));
 
         [Fact]
-        public void A_removal_read_back_from_disk_is_no_longer_taken_as_following_a_delete()
-        {
-            // The entry may have been created again while the service was down: the check searches it.
-            using (EventSpool spool = Spool())
-            {
-                spool.Add(Pending("a@x") with { AfterDelete = true });
-            }
-
-            Assert.False(Assert.Single(Spool().Load()).AfterDelete);
-        }
-
-        [Fact]
         public void Events_read_back_in_order_with_their_data()
         {
             PendingEvent saved = Pending("a@x");
@@ -163,20 +151,6 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void Failures_are_counted_per_event_until_it_is_removed()
-        {
-            EventSpool spool = Spool();
-            PendingEvent a = spool.Add(Pending("a@x"));
-            PendingEvent b = spool.Add(Pending("b@x"));
-
-            Assert.Equal(1, spool.IncrementCheckFailureCount(a));
-            Assert.Equal(2, spool.IncrementCheckFailureCount(a));
-            Assert.Equal(1, spool.IncrementCheckFailureCount(b));
-            spool.Remove(a);
-            Assert.Equal(1, spool.IncrementCheckFailureCount(a));
-        }
-
-        [Fact]
         public void A_second_process_cannot_open_the_same_folder()
         {
             Spool();
@@ -243,16 +217,16 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void Unreadable_and_poisoned_events_move_to_poison_events()
+        public void Events_that_cannot_be_read_back_move_to_poison_events()
         {
-            PendingEvent b;
+            PendingEvent a, b;
             using (EventSpool spool = Spool())
             {
-                PendingEvent a = spool.Add(Pending("a@x"));
+                a = spool.Add(Pending("a@x"));
                 b = spool.Add(Pending("b@x"));
                 spool.Add(Pending("c@x"));
-                spool.Poison(a, "test reason");
             }
+            Execute($"UPDATE events SET body = '{{\"was\":\"a@x\"}}' WHERE seq = {a.Sequence}");
             Execute($"UPDATE events SET body = 'not json' WHERE seq = {b.Sequence}");
 
             EventSpool reopened = Spool();
@@ -260,7 +234,7 @@ namespace Beryllium.Tests
             Assert.Equal(1, reopened.Count);
             reopened.Dispose();
             Assert.Equal(2, Rows("SELECT COUNT(*) FROM poison_events"));
-            Assert.Equal(1, Rows("SELECT COUNT(*) FROM poison_events WHERE reason = 'test reason' AND body LIKE '%a@x%'"));
+            Assert.Equal(1, Rows("SELECT COUNT(*) FROM poison_events WHERE reason LIKE 'Cannot be read: %' AND body LIKE '%a@x%'"));
             Assert.Equal((Pending: 1, Poison: 2), SpoolStore.CountsOf(this._dir)![""]); // c@x still pending
         }
 

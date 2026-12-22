@@ -9,15 +9,13 @@ namespace Beryllium.Monitoring
 {
     /// <summary>
     /// One of a filter's delivery workers: an async loop with its own queue, sharing the filter's handler. It runs for as
-    /// long as the service, across reconnects of the event stream. It gets
-    /// events that have passed the filter check (<see cref="FilterChecker"/>), builds the change and calls the handler, one
-    /// event at a time and in event order. It holds no LDAP connection, so a handler retrying for hours costs nothing on
-    /// the directory side. A slow handler only delays its own filter (with more workers, its own lane). With a
+    /// long as the service, across reconnects of the event stream. It gets the events its filter takes
+    /// (<see cref="FilterPipeline.Accepts"/>), builds the change and calls the handler, one event at a time and in event
+    /// order. It holds no LDAP connection, so a handler retrying for hours costs nothing on the directory side. A slow handler only delays its own filter (with more workers, its own lane). With a
     /// <see cref="EventSpool"/>, each event is saved before it is queued and deleted once the handler has returned, so
     /// events not handled yet survive a restart.
     ///
-    /// Unlike <see cref="FilterChecker"/> it needs no thread of its own: handlers are async, so a worker waiting on a slow
-    /// handler holds no thread.
+    /// It needs no thread of its own: handlers are async, so a worker waiting on a slow handler holds no thread.
     /// </summary>
     /// <param name="stop">Cancelled to stop the worker (the service stops).</param>
     /// <param name="spool">Keeps the filter's events on disk until handled (null: in memory only).</param>
@@ -58,10 +56,9 @@ namespace Beryllium.Monitoring
         public bool IsAlive => this._run is { IsCompleted: false };
 
         /// <summary>
-        /// Queues an event that passed the filter check once it is saved (as checked): a new event gets a row, one read
-        /// back unchecked has its row marked checked. Runs on a filter checker and does not wait for the disk: the spool's
-        /// writer queues the event when its batch is committed, so events keep their order and a burst costs one flush. One
-        /// read back already checked needs no write, but still goes through the writer, behind the events before it.
+        /// Queues an event once it is saved. Runs on the event reader and does not wait for the disk: the spool's writer
+        /// queues the event when its batch is committed, so events keep their order and a burst costs one flush. One read
+        /// back from disk needs no write, but still goes through the writer, behind the events before it.
         /// </summary>
         public void Post(PendingEvent e)
         {
@@ -70,17 +67,13 @@ namespace Beryllium.Monitoring
                 Enqueue(e);
                 return;
             }
-            if (e.Sequence > 0 && e.Checked)
+            if (e.Sequence > 0)
             {
                 this._spool.AfterCommitted(e, Enqueue);
             }
-            else if (e.Sequence == 0)
-            {
-                this._spool.Add(e with { Checked = true }, EnqueueAfterSave, ex => EnqueueAfterSaveFailure(e, ex));
-            }
             else
             {
-                this._spool.Update(e with { Checked = true }, EnqueueAfterSave, ex => EnqueueAfterSaveFailure(e, ex));
+                this._spool.Add(e, EnqueueAfterSave, ex => EnqueueAfterSaveFailure(e, ex));
             }
         }
 
@@ -96,8 +89,7 @@ namespace Beryllium.Monitoring
 
         private void EnqueueAfterSaveFailure(PendingEvent e, Exception ex)
         {
-            // Still handled, but lost if the service stops first (or checked again, if it was on disk). Logged once
-            // until saving works again.
+            // Still handled, but lost if the service stops first. Logged once until saving works again.
             if (!this._spoolFailing)
             {
                 this._logger.LogError(ex, "[{Filter}] Cannot save events to {Path}; they are kept in memory only until saving works again",
@@ -114,7 +106,7 @@ namespace Beryllium.Monitoring
             {
                 return;
             }
-            // The worker is stopping (the service stops while a check finishes).
+            // The worker is stopping (the service stops).
             if (e.Sequence > 0)
             {
                 this._logger.LogDebug("[{Filter}] {Type} on {Dn} is kept on disk for the next run", this._filter.Name, e.TypeName, e.Change.Dn);

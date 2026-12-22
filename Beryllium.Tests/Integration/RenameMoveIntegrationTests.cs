@@ -4,8 +4,6 @@ using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
 
-using Microsoft.Extensions.Logging.Abstractions;
-
 using Novell.Directory.Ldap;
 
 namespace Beryllium.Tests.Integration
@@ -45,14 +43,14 @@ namespace Beryllium.Tests.Integration
                     Name = "rename-move-test",
                     BaseDn = root,
                     Scope = SearchScope.Subtree,
-                    LdapFilter = "(objectClass=organizationalRole)",
+                    ObjectClass = ["organizationalRole"],
                 },
             ];
 
             CapturingHandler handler = new();
             EventMonitor monitor = new(options, live.Factory,
                 new DelegateHandlerFactory(handler),
-                NullLogger<EventMonitor>.Instance);
+                new TestOutputLogger<EventMonitor>(output));
 
             await live.CreateAsync(ct);
             LdapConnection admin = live.Admin;
@@ -96,6 +94,10 @@ namespace Beryllium.Tests.Integration
             // A move must not also show up as a delete of the old DN or an add of the new one.
             Assert.DoesNotContain(handler.Received, e => e.ChangeType == DirectoryChangeType.Delete && Same(e.Dn, renamed));
             Assert.DoesNotContain(handler.Received, e => e.ChangeType == DirectoryChangeType.Add && Same(e.Dn, moved));
+
+            // Nor as the removal of the entry's values from the old DN, which eDirectory sends after the move.
+            Assert.DoesNotContain(handler.Received, e => Same(e.Dn, renamed) && e.EventType == "DeleteValue"
+                && e.AttributeChanges.Any(static a => a.Attribute.Equals("GUID", StringComparison.OrdinalIgnoreCase)));
         }
 
         private static bool Same(string a, string b) => DN.Comparer.Equals(a, b);

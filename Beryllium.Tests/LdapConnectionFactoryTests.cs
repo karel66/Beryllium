@@ -14,8 +14,8 @@ using Novell.Directory.Ldap;
 namespace Beryllium.Tests
 {
     /// <summary>
-    /// Opening a connection for the monitor and the filter checks: a server that accepts the TCP connection and then
-    /// never answers must not hang the session start or a check thread.
+    /// Opening a connection for the monitor: a server that accepts the TCP connection and then never
+    /// answers must not hang the session start.
     /// </summary>
     public sealed class LdapConnectionFactoryTests : IDisposable
     {

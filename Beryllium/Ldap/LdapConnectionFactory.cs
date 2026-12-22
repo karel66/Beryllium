@@ -16,8 +16,7 @@ namespace Beryllium.Ldap
 
         /// <summary>
         /// Search constraints for general searches (the integration tests use them): no client-side result limit
-        /// (the library default is 1000), no time limit and no referral following. The per-event filter check
-        /// uses its own constraints with a time limit (see FilterChecker).
+        /// (the library default is 1000), no time limit and no referral following.
         /// </summary>
         public static LdapSearchConstraints SearchConstraints => new()
         {
@@ -105,7 +104,7 @@ namespace Beryllium.Ldap
         /// Waits for one step of opening <paramref name="connection"/> (or another request on it) for at most
         /// <paramref name="limit"/> (see <see cref="LdapWait"/>). Novell's TCP connect has a timeout, but the TLS handshake,
         /// the bind and other requests wait for the server's answer for ever, so a server that accepts the connection and
-        /// then stalls would hang the session start or a check thread. On timeout or cancellation the connection is
+        /// then stalls would hang the session start. On timeout or cancellation the connection is
         /// dropped, without waiting (a StartTLS under way holds the lock Disconnect needs, so that thread may stay blocked
         /// until the server closes the connection).
         /// </summary>

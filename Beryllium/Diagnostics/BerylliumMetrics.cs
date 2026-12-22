@@ -5,7 +5,7 @@ namespace Beryllium.Diagnostics
     /// <summary>
     /// Beryllium's metrics (meter <c>Beryllium</c>), for dotnet-counters, dotnet-monitor or OpenTelemetry
     /// (<see cref="Options.MetricsOptions"/>), so the service can be watched without reading its log or running
-    /// <c>--pending</c>. Tags: <c>filter</c> (the filter's name), <c>checker</c> (#1, #2, ...) and <c>outcome</c>.
+    /// <c>--pending</c>. Tags: <c>filter</c> (the filter's name) and <c>outcome</c>.
     /// <list type="bullet">
     /// <item><c>beryllium.stream.connected</c>: 1 while an event stream is open, 0 otherwise (reconnecting, stopped).</item>
     /// <item><c>beryllium.stream.idle</c> (s): time since the last event was read, or since the stream opened; only
@@ -13,7 +13,6 @@ namespace Beryllium.Diagnostics
     /// <item><c>beryllium.stream.events</c>: events read from eDirectory.</item>
     /// <item><c>beryllium.stream.sessions</c> / <c>beryllium.stream.failures</c>: streams opened, and sessions that
     /// ended with an error (each is followed by a reconnect).</item>
-    /// <item><c>beryllium.check.queue.depth</c> (per checker): events waiting for the filter check.</item>
     /// <item><c>beryllium.delivery.queue.depth</c> (per filter): events waiting for delivery in memory.</item>
     /// <item><c>beryllium.spool.pending</c> / <c>beryllium.spool.poison</c> (per filter): rows in pending.db, the same
     /// numbers as <c>--pending</c>; read at most every <see cref="SpoolCacheTime"/>.</item>
@@ -65,7 +64,7 @@ namespace Beryllium.Diagnostics
         private readonly Counter<long> _writeBackRefused;
         private volatile IPoolGauge? _pool;
 
-        private volatile Session? _session;
+        private volatile bool _connected;
         private volatile IReadOnlyList<IQueueGauge>? _filters;
         private volatile SpoolSource? _spool;
         private long _lastActivity; // TimeProvider timestamp of the last event read, or of the stream opening
@@ -87,7 +86,7 @@ namespace Beryllium.Diagnostics
             this._ownsMeter = ownsMeter;
             this._time = time;
 
-            _ = this._meter.CreateObservableGauge("beryllium.stream.connected", () => this._session is { Connected: true } ? 1 : 0, "{stream}",
+            _ = this._meter.CreateObservableGauge("beryllium.stream.connected", () => this._connected ? 1 : 0, "{stream}",
                 "1 while an eDirectory event stream is open, 0 while reconnecting or stopped.");
             _ = this._meter.CreateObservableGauge("beryllium.stream.idle", ObserveIdle, "s",
                 "Time since the last event was read (or since the stream opened), while a stream is open.");
@@ -95,8 +94,6 @@ namespace Beryllium.Diagnostics
             this._sessions = this._meter.CreateCounter<long>("beryllium.stream.sessions", "{session}", "Event streams opened (the first, then one per reconnect).");
             this._failures = this._meter.CreateCounter<long>("beryllium.stream.failures", "{session}", "Sessions that ended with an error; each is followed by a reconnect.");
 
-            _ = this._meter.CreateObservableUpDownCounter("beryllium.check.queue.depth", ObserveCheckQueues, "{event}",
-                "Events waiting for the filter check, per checker.");
             _ = this._meter.CreateObservableUpDownCounter("beryllium.delivery.queue.depth", ObserveDeliveryQueues, "{event}",
                 "Events waiting in memory for delivery, per filter.");
             _ = this._meter.CreateObservableUpDownCounter("beryllium.spool.pending", () => ObserveSpool(poison: false), "{event}",
@@ -126,13 +123,6 @@ namespace Beryllium.Diagnostics
         /// <summary>The meter the instruments belong to (tests listen to this one only).</summary>
         internal Meter Meter => this._meter;
 
-        /// <summary>A session's filter checkers, while they run.</summary>
-        private sealed class Session(IReadOnlyList<IQueueGauge> checkers)
-        {
-            public IReadOnlyList<IQueueGauge> Checkers { get; } = checkers;
-            public volatile bool Connected = true;
-        }
-
         /// <summary>The pending-events database and the filters to report (0 when they have no rows).</summary>
         private sealed class SpoolSource(Func<Dictionary<string, (int Pending, int Poison)>?> readCounts, IReadOnlyList<string> filters)
         {
@@ -146,25 +136,15 @@ namespace Beryllium.Diagnostics
 
         // ---- Event stream ----
 
-        /// <summary>A stream is open and its filter checkers run.</summary>
-        internal void SessionStarted(IReadOnlyList<IQueueGauge> checkers)
+        /// <summary>A stream is open.</summary>
+        internal void SessionStarted()
         {
             Volatile.Write(ref this._lastActivity, this._time.GetTimestamp());
-            this._session = new Session(checkers);
+            this._connected = true;
             this._sessions.Add(1);
         }
 
-        /// <summary>The stream is closed; the session's queues are still being drained.</summary>
-        internal void StreamClosed()
-        {
-            if (this._session is { } session)
-            {
-                session.Connected = false;
-            }
-        }
-
-        /// <summary>The session's checkers have stopped.</summary>
-        internal void SessionEnded() => this._session = null;
+        internal void StreamClosed() => this._connected = false;
 
         internal void SessionFailed() => this._failures.Add(1);
 
@@ -176,25 +156,9 @@ namespace Beryllium.Diagnostics
 
         private IEnumerable<Measurement<double>> ObserveIdle()
         {
-            return this._session is not { Connected: true }
+            return !this._connected
                 ? []
                 : [new Measurement<double>(this._time.GetElapsedTime(Volatile.Read(ref this._lastActivity)).TotalSeconds)];
-        }
-
-        private IEnumerable<Measurement<int>> ObserveCheckQueues()
-        {
-            if (this._session is not { } session)
-            {
-                return [];
-            }
-
-            List<Measurement<int>> measurements = new(session.Checkers.Count);
-            foreach (IQueueGauge checker in session.Checkers)
-            {
-                try { measurements.Add(new Measurement<int>(checker.Pending, new KeyValuePair<string, object?>("checker", checker.Name))); }
-                catch (ObjectDisposedException) { } // stopped and disposed while the session drains
-            }
-            return measurements;
         }
 
         /// <summary>The filters' delivery queues, reported from startup to shutdown: the workers keep running across reconnects.</summary>

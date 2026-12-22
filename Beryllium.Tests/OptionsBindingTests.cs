@@ -52,19 +52,20 @@ namespace Beryllium.Tests
             FilterOptions filter = Assert.Single(options.Filters);
             Assert.Equal(SearchScope.OneLevel, filter.Scope);
             Assert.Equal(ChangeTypes.Add | ChangeTypes.Modify | ChangeTypes.PasswordChange, filter.ChangeTypes);
-            Assert.Equal("(objectClass=*)", filter.LdapFilter);
+            Assert.Empty(filter.ObjectClass);
         }
 
         [Fact]
-        public void The_Filter_setting_binds_to_LdapFilter()
+        public void ObjectClass_binds_as_a_list()
         {
             BerylliumOptions options = Bind(new()
             {
                 ["Beryllium:Filters:0:Name"] = "users",
-                ["Beryllium:Filters:0:Filter"] = "(objectClass=inetOrgPerson)",
+                ["Beryllium:Filters:0:ObjectClass:0"] = "inetOrgPerson",
+                ["Beryllium:Filters:0:ObjectClass:1"] = "Person",
             });
 
-            Assert.Equal("(objectClass=inetOrgPerson)", Assert.Single(options.Filters).LdapFilter);
+            Assert.Equal(["inetOrgPerson", "Person"], Assert.Single(options.Filters).ObjectClass);
         }
 
         [Theory]

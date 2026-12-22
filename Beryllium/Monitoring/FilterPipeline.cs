@@ -6,8 +6,8 @@ using Beryllium.Options;
 namespace Beryllium.Monitoring
 {
     /// <summary>
-    /// One filter's pipeline: its LDAP filter (checked by the shared <see cref="CheckStage"/>) and its delivery
-    /// workers (lanes, <see cref="FilterOptions.Workers"/>), which share its handler and its events in pending.db.
+    /// One filter's pipeline: which events it takes (<see cref="Accepts"/>) and its delivery workers (lanes,
+    /// <see cref="FilterOptions.Workers"/>), which share its handler and its events in pending.db.
     /// Each event goes to the lane chosen by its entry's DN, so changes to one entry are handled one at a time and in
     /// event order, while changes to different entries run in parallel. A rename or move goes to the lane of the new DN,
     /// where the entry's later changes go too; changes still queued under the old DN may run alongside it.
@@ -15,16 +15,13 @@ namespace Beryllium.Monitoring
     /// </summary>
     internal sealed class FilterPipeline : IQueueGauge
     {
-        private const string MatchAllFilter = "(objectClass=*)";
-
         private readonly FilterOptions _filter;
         private readonly HashSet<string>? _monitored; // null: every attribute
+        private readonly HashSet<string>? _classes; // null: every object class
         private readonly FilterWorker[] _workers;
-        private readonly ILogger _logger;
-        private bool _spoolFailing;
 
         /// <param name="workers">The filter's workers, lane 0 first; all share the filter, handler and spool.</param>
-        public FilterPipeline(FilterOptions filter, IReadOnlyList<FilterWorker> workers, EventSpool? spool, ILogger? logger = null)
+        public FilterPipeline(FilterOptions filter, IReadOnlyList<FilterWorker> workers, EventSpool? spool)
         {
             if (workers.Count == 0)
             {
@@ -36,20 +33,12 @@ namespace Beryllium.Monitoring
             this._monitored = filter.Attributes.Count == 0 || filter.Attributes.Contains("*")
                 ? null
                 : new HashSet<string>(filter.Attributes, StringComparer.OrdinalIgnoreCase);
-            this.MatchAll = string.IsNullOrWhiteSpace(filter.LdapFilter) || filter.LdapFilter.Trim().Equals(MatchAllFilter, StringComparison.OrdinalIgnoreCase);
-            this.LdapFilter = this.MatchAll ? MatchAllFilter : filter.LdapFilter;
+            this._classes = filter.ObjectClass.Count == 0 ? null : new HashSet<string>(filter.ObjectClass, StringComparer.OrdinalIgnoreCase);
             this._workers = [.. workers];
             this.Spool = spool;
-            this._logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
         }
 
         public string Name { get; }
-
-        /// <summary>The LDAP filter an entry must match.</summary>
-        public string LdapFilter { get; }
-
-        /// <summary>The filter matches every entry, so only value events need a check (does the entry still exist).</summary>
-        public bool MatchAll { get; }
 
         public EventSpool? Spool { get; }
 
@@ -58,8 +47,23 @@ namespace Beryllium.Monitoring
         /// <summary>Events waiting in memory for delivery, in all workers.</summary>
         public int Pending => this._workers.Sum(static w => w.Pending);
 
-        /// <summary>Cheap checks done on the reader side: base DN and scope, change type and attribute.</summary>
-        public bool Accepts(ClassifiedEvent change) =>
+        /// <summary>The filter takes only some object classes (<see cref="FilterOptions.ObjectClass"/>).</summary>
+        public bool MatchesOnClass => this._classes is not null;
+
+        /// <summary>
+        /// Whether the filter reports a change: <see cref="AcceptsAnyClass"/> and <see cref="TakesClass"/>, all taken from
+        /// the event. <paramref name="objectClass"/> is the class the event names for the entry.
+        /// </summary>
+        public bool Accepts(ClassifiedEvent change, string? objectClass) => TakesClass(objectClass) && AcceptsAnyClass(change);
+
+        /// <summary>
+        /// Whether the filter takes entries of a class. eDirectory names none in a ChangePassword event, so a filter with
+        /// <see cref="FilterOptions.ObjectClass"/> takes no password changes.
+        /// </summary>
+        public bool TakesClass(string? objectClass) => this._classes is null || (objectClass is not null && this._classes.Contains(objectClass));
+
+        /// <summary>Whether the filter reports a change if the entry's class is right: base DN and scope, change type and attribute.</summary>
+        public bool AcceptsAnyClass(ClassifiedEvent change) =>
             (DN.IsInScope(change.Dn, this._filter.BaseDn, this._filter.Scope)
              || (change.PreviousDn is not null && DN.IsInScope(change.PreviousDn, this._filter.BaseDn, this._filter.Scope)))
             && this._filter.ChangeTypes.HasFlag(ToFlag(change.ChangeType))
@@ -75,76 +79,14 @@ namespace Beryllium.Monitoring
             _ => ChangeTypes.Modify,
         };
 
-        /// <summary>An event passed the filter check: saved (as checked) and queued on its entry's lane.</summary>
+        /// <summary>Saves an event the filter takes and queues it on its entry's lane.</summary>
         public void Deliver(PendingEvent e) => this._workers[LaneOf(e.Change.Dn, this._workers.Length)].Post(e);
 
-        /// <summary>An event did not pass the filter check: forgotten (its file deleted if it was read back from disk).</summary>
-        public void Discard(PendingEvent e) => this.Spool?.Remove(e);
-
         /// <summary>
-        /// Saves an event that has not been checked yet, so it is checked when read back. Returns it with its place on disk,
-        /// or unchanged (not on disk) when there is no spool or the disk cannot be written (logged).
+        /// Queues the events an earlier run left in the spool, in the order they were saved, and returns how many there
+        /// were. Call before any new event is delivered, so they stay ahead of it.
         /// </summary>
-        public PendingEvent SaveUnchecked(PendingEvent e) => SaveUnchecked([e])[0];
-
-        /// <summary>
-        /// Saves events not checked yet, like <see cref="SaveUnchecked(PendingEvent)"/>, but without waiting for each one:
-        /// they go to the spool's writer together and are committed in batches, so thousands cost a few flushes rather than
-        /// one each. A session's leftovers are saved this way when it ends, which must finish within the host's shutdown
-        /// timeout. Returns the events in the same order, each with its place on disk (those saved before keep theirs), or
-        /// unchanged when there is no spool or it could not be written (logged).
-        /// </summary>
-        public IReadOnlyList<PendingEvent> SaveUnchecked(IReadOnlyList<PendingEvent> events)
-        {
-            if (this.Spool is null)
-            {
-                return events;
-            }
-
-            PendingEvent[] result = [.. events];
-            int saved = 0;
-            Exception? error = null;
-            for (int i = 0; i < result.Length; i++)
-            {
-                if (result[i].Sequence > 0)
-                {
-                    continue;
-                }
-
-                // The callbacks run on the writer thread; Flush below waits for them.
-                int at = i;
-                this.Spool.Add(result[i] with { Checked = false }, s =>
-                {
-                    result[at] = s;
-                    _ = Interlocked.Increment(ref saved);
-                }, ex => Interlocked.CompareExchange(ref error, ex, null));
-            }
-
-            this.Spool.Flush();
-            if (error is not null)
-            {
-                if (!this._spoolFailing)
-                {
-                    this._logger.LogError(error, "[{Filter}] Cannot save events to {Path}; events not checked yet are lost", this.Name, this.Spool.Path);
-                }
-
-                this._spoolFailing = true;
-            }
-            else if (saved > 0)
-            {
-                this._spoolFailing = false;
-            }
-
-            return result;
-        }
-
-        /// <summary>
-        /// Queues the events left in the spool by an earlier session or run, in the order they were saved, ahead of new ones.
-        /// All go through <paramref name="checks"/>, where those checked before are not checked again: queued straight on
-        /// their lanes they would overtake an entry's earlier events still waiting for their check. Call before starting
-        /// the lanes and checkers. Returns how many there were.
-        /// </summary>
-        public int RestorePending(CheckStage checks)
+        public int RestorePending()
         {
             if (this.Spool is null)
             {
@@ -154,8 +96,10 @@ namespace Beryllium.Monitoring
             List<PendingEvent> pending = this.Spool.Load();
             foreach (PendingEvent e in pending)
             {
-                checks.Restore(this, e);
+                Deliver(e);
             }
+
+            this.Spool.Flush(); // queued on the writer thread: on the lanes once this returns
             return pending.Count;
         }
 

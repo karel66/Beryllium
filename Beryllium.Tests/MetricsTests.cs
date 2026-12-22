@@ -69,7 +69,7 @@ namespace Beryllium.Tests
             using MetricCapture capture = new(metrics);
 
             this._time.SetUtcNow(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
-            metrics.SessionStarted([]);
+            metrics.SessionStarted();
             this._time.Advance(TimeSpan.FromSeconds(12));
 
             Assert.Equal(12, capture.Value("beryllium.stream.idle"));
@@ -85,7 +85,7 @@ namespace Beryllium.Tests
                 EventSpool users = store.For("users");
                 users.Add(Mail("cn=a,ou=users,o=x", "1"));
                 users.Add(Mail("cn=b,ou=users,o=x", "2"));
-                users.Poison(users.Add(Mail("cn=c,ou=users,o=x", "3")), "test");
+                store.Poison(users.Add(Mail("cn=c,ou=users,o=x", "3")).Sequence, "test");
                 store.For("old").Add(Mail("cn=d,ou=users,o=x", "4"));
                 store.Flush();
 
@@ -156,38 +156,26 @@ namespace Beryllium.Tests
             DelegateHandler handler = new();
             using FilterWorker worker = new(Users, handler, NullLogger.Instance, session);
             FilterPipeline pipeline = new(Users, [worker], spool: null);
-            using FilterChecker checker = new(null, null, NullLogger.Instance, session);
-            CheckStage checks = new([checker]);
-            // Nothing is started, so everything posted stays queued.
-            checks.Post(pipeline, Mail("cn=a,ou=users,o=x", "1"));
-            checks.Post(pipeline, Mail("cn=b,ou=users,o=x", "2"));
+            // The worker is not started, so the event stays queued.
             pipeline.Deliver(Mail("cn=c,ou=users,o=x", "3"));
 
             Assert.Equal(0, this._capture.Value("beryllium.stream.connected"));
             Assert.Null(this._capture.Value("beryllium.stream.idle"));
-            Assert.Empty(this._capture.Observe("beryllium.check.queue.depth"));
 
             this._metrics.TrackFilters([pipeline]);
-            this._metrics.SessionStarted([checker]);
+            this._metrics.SessionStarted();
             this._metrics.EventRead();
             this._metrics.EventRead();
 
             Assert.Equal(1, this._capture.Value("beryllium.stream.connected"));
             Assert.InRange(this._capture.Value("beryllium.stream.idle")!.Value, 0, 60);
-            Assert.Equal(2, this._capture.Value("beryllium.check.queue.depth", "checker", "#1"));
             Assert.Equal(1, this._capture.Value("beryllium.delivery.queue.depth", "filter", "users"));
             Assert.Equal(2, this._capture.Sum("beryllium.stream.events"));
             Assert.Equal(1, this._capture.Sum("beryllium.stream.sessions"));
 
-            this._metrics.StreamClosed(); // draining: queues still reported
+            this._metrics.StreamClosed();
             Assert.Equal(0, this._capture.Value("beryllium.stream.connected"));
             Assert.Null(this._capture.Value("beryllium.stream.idle"));
-            Assert.Equal(1, this._capture.Value("beryllium.delivery.queue.depth", "filter", "users"));
-
-            checker.Dispose(); // a disposed checker is skipped, not an error
-            Assert.Empty(this._capture.Observe("beryllium.check.queue.depth"));
-
-            this._metrics.SessionEnded();
             Assert.Equal(1, this._capture.Value("beryllium.delivery.queue.depth", "filter", "users")); // the workers outlive the session
             this._metrics.UntrackFilters();
             Assert.Empty(this._capture.Observe("beryllium.delivery.queue.depth"));

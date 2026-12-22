@@ -7,8 +7,6 @@ using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
 
-using Microsoft.Extensions.Logging.Abstractions;
-
 using Novell.Directory.Ldap;
 
 namespace Beryllium.Tests.Integration
@@ -48,7 +46,7 @@ namespace Beryllium.Tests.Integration
                 Name = "users",
                 BaseDn = root,
                 Scope = SearchScope.Subtree,
-                LdapFilter = "(objectClass=inetOrgPerson)",
+                ObjectClass = ["inetOrgPerson"],
                 Assembly = TestPlugin.Name,
             };
             options.Filters = [filter];
@@ -79,7 +77,7 @@ namespace Beryllium.Tests.Integration
                 return null;
             });
             PluginFilterHandler handler = new(filter, scripted, options, new TestOutputLogger<PluginFilterHandler>(output), metrics, pool);
-            EventMonitor monitor = new(options, live.Factory, new DelegateHandlerFactory(handler), NullLogger<EventMonitor>.Instance);
+            EventMonitor monitor = new(options, live.Factory, new DelegateHandlerFactory(handler), new TestOutputLogger<EventMonitor>(output));
 
             await live.CreateAsync(ct);
             LdapConnection admin = live.Admin;

@@ -182,13 +182,6 @@ namespace Beryllium.Options
         /// </summary>
         public string PendingEventsDirectory { get; set; } = "";
 
-        /// <summary>
-        /// Threads that check events against the filters' LDAP filters as they arrive, shared by all filters, 1 to
-        /// <see cref="FilterOptions.MaxWorkers"/>. Each has one LDAP connection. An entry's events always go to the same
-        /// thread, so they are checked in event order. Default 2.
-        /// </summary>
-        public int FilterCheckWorkers { get; set; } = 2;
-
         public string EffectivePendingEventsDirectory => string.IsNullOrWhiteSpace(this.PendingEventsDirectory)
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Beryllium", "PendingEvents")
             : Path.GetFullPath(this.PendingEventsDirectory, AppContext.BaseDirectory);

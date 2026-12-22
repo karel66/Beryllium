@@ -15,23 +15,6 @@ namespace Beryllium.Tests
             new(type, "cn=a,ou=users,o=x", null,
                 type == DirectoryChangeType.Modify ? new AttributeChange("mail", AttributeChangeKind.Removed, [], ["a@x"]) : null);
 
-        [Theory]
-        [InlineData(DirectoryChangeType.Modify, false)]
-        [InlineData(DirectoryChangeType.Other, false)]
-        [InlineData(DirectoryChangeType.Add, true)]
-        [InlineData(DirectoryChangeType.ModDn, true)]
-        [InlineData(DirectoryChangeType.PasswordChange, true)]
-        public void Value_events_on_a_gone_entry_are_skipped(DirectoryChangeType type, bool reported) =>
-            Assert.Equal(reported, FilterChecker.ShouldReport(Change(type), FilterCheckResult.Gone));
-
-        [Fact]
-        public void Filter_results_decide_the_rest()
-        {
-            Assert.True(FilterChecker.ShouldReport(Change(DirectoryChangeType.Modify), FilterCheckResult.Match));
-            Assert.True(FilterChecker.ShouldReport(Change(DirectoryChangeType.Modify), FilterCheckResult.Unreadable));
-            Assert.False(FilterChecker.ShouldReport(Change(DirectoryChangeType.Add), FilterCheckResult.NoMatch));
-        }
-
         [Fact]
         public void A_worker_that_never_started_joins_at_once()
         {

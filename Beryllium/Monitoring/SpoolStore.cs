@@ -14,8 +14,8 @@ namespace Beryllium.Monitoring
     /// of events costs one flush to disk rather than one per event. A save waits for its commit; removes and updates do not.
     ///
     /// The folder is locked while the store is open, so a second Beryllium process (a console run next to the service)
-    /// cannot replay or delete this one's events. Events that will not be handled (unreadable, or dropped after repeated
-    /// failures) move to the poison_events table.
+    /// cannot replay or delete this one's events. Events that cannot be read back move to the
+    /// poison_events table.
     /// </summary>
     internal sealed class SpoolStore : IDisposable
     {
