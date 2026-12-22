@@ -378,15 +378,20 @@ Publish each handler assembly into its own folder under `C:\Services\Beryllium\H
 e.g. `dotnet publish -c Release -o C:\Services\Beryllium\Handlers\Acme.Handlers` in the handler's project. A new
 release of Beryllium leaves that folder alone, since `dotnet publish` only adds and replaces files.
 
-Create the server settings file `C:\Services\config\appsettings.json` with this server's values, and let only administrators, SYSTEM and the service read it. This starts it with the host only, unless the file is there already (another service may use it); add the other settings the server needs (see *Configure*):
+Create the server settings file `C:\Services\config\appsettings.json` with this server's values. A new file starts with a placeholder host and can be read only by administrators, SYSTEM and the service. A file that is there already (another service may use it) keeps its contents and permissions; the service is only given read access to it:
 
 ```powershell
 New-Item -ItemType Directory -Force C:\Services\config
-if (-not (Test-Path C:\Services\config\appsettings.json)) {
-    '{ "Beryllium": { "Host": "ldap.example.com" } }' | Set-Content C:\Services\config\appsettings.json -Encoding utf8
+$settings = "C:\Services\config\appsettings.json"
+if (Test-Path $settings) {
+    icacls.exe $settings /grant "NT SERVICE\Beryllium:R"
+} else {
+    '{ "Beryllium": { "Host": "ldap.example.com" } }' | Set-Content $settings -Encoding utf8
+    icacls.exe $settings /inheritance:r /grant "Administrators:F" "SYSTEM:F" "NT SERVICE\Beryllium:R"
 }
-icacls.exe C:\Services\config\appsettings.json /inheritance:r /grant "Administrators:F" "SYSTEM:F" "NT SERVICE\Beryllium:R"
 ```
+
+Then edit the file: in a new one, replace `ldap.example.com` with the eDirectory server; in one that was there already, add a `Beryllium` section with `Host`, which is required and empty in the shipped settings. Add the other settings the server needs too (see *Configure*). If an existing file is readable by more accounts than the services that use it, narrow its permissions yourself, keeping every one of those services.
 
 Run it under a dedicated service account. It needs write access to the log folder (`C:\Services\Beryllium\logs`) and creates `%ProgramData%\Beryllium\PendingEvents` (see *Pending events*). Grant the log folder, for example:
 

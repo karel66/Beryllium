@@ -363,3 +363,4 @@ MigrationBackup/
 FodyWeavers.xsd
 *.out
 /Beryllium/appsettings.Development.json
+/config/appsettings.json
