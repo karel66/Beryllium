@@ -39,6 +39,7 @@ namespace Beryllium.Monitoring
         private readonly BerylliumMetrics? _metrics;
         private readonly HashSet<string> _ignored;
         private readonly HashSet<string> _passwordAttributes;
+        private readonly HashSet<string>? _classes; // the classes the filters list; null: a filter takes every class
         private readonly string? _writerDn; // normalized WriterAccount DN, or null
         private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private DateTimeOffset? _gapStart;
@@ -70,6 +71,9 @@ namespace Beryllium.Monitoring
             this._metrics = metrics;
             this._ignored = new HashSet<string>(options.IgnoredAttributes, StringComparer.OrdinalIgnoreCase);
             this._passwordAttributes = options.PasswordAttributeSet();
+            this._classes = options.Filters.Any(static f => f.ObjectClass.Count == 0)
+                ? null
+                : new HashSet<string>(options.Filters.SelectMany(static f => f.ObjectClass), StringComparer.OrdinalIgnoreCase);
             this._writerDn = options.WriterDn is { } writerDn ? DN.Normalize(writerDn) : null;
             this.StartStream = async (writer, ct) =>
             {
@@ -413,13 +417,20 @@ namespace Beryllium.Monitoring
             this._logger.LogDebug("Event {Type} {Entry} attr={Attribute} newDn={NewDn} class={Class} by {Perpetrator}",
                 e.TypeName, e.Entry, e.Attribute, e.NewDn, e.ClassId, e.Perpetrator);
 
+            hold.Observe(e); // before any check: an event that is not reported may still name the entry's class
+
+            // Most events of a busy server are about entries no filter wants. One that names no class goes on: a new entry's
+            // first events, or a password change.
+            if (!string.IsNullOrEmpty(e.ClassId) && this._classes?.Contains(e.ClassId) == false)
+            {
+                return;
+            }
+
             if (!this._warnedAboutDnFormat && !string.IsNullOrEmpty(e.Entry) && !DN.LooksLikeLdapDn(e.Entry))
             {
                 this._warnedAboutDnFormat = true;
                 this._logger.LogWarning("eDirectory reported a name that is not an LDAP DN ({Entry}); base DN matching will not work for such events", e.Entry);
             }
-
-            hold.Observe(e); // first: an event that is not reported may still name the entry's class
 
             ClassifiedEvent? change = EventClassifier.Classify(e, this._passwordAttributes);
             if (change is null)
@@ -428,7 +439,8 @@ namespace Beryllium.Monitoring
             }
 
             // Every event counts here, also those no filter takes (or made by the writer): any of them may show that a
-            // deleted entry exists again.
+            // deleted entry exists again. Those skipped above for their class do not matter: a CreateEntry names none, and
+            // the later value removals of an entry of such a class are skipped too.
             DateTimeOffset receivedAt = this._time.GetUtcNow();
             if (deletes.IsRemovalAfterDelete(e.EventType, change, receivedAt))
             {

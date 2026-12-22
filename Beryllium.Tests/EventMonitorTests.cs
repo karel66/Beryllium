@@ -7,6 +7,7 @@ using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
 
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 
@@ -645,7 +646,10 @@ namespace Beryllium.Tests
         }
 
         /// <summary>Runs a monitor of <paramref name="options"/> on <paramref name="events"/> until a change to <paramref name="last"/> is handled.</summary>
-        private static async Task<List<DirectoryChangeEvent>> HandledAsync(BerylliumOptions options, string last, params EdirEvent[] events)
+        private static Task<List<DirectoryChangeEvent>> HandledAsync(BerylliumOptions options, string last, params EdirEvent[] events) =>
+            HandledAsync(options, NullLogger<EventMonitor>.Instance, last, events);
+
+        private static async Task<List<DirectoryChangeEvent>> HandledAsync(BerylliumOptions options, ILogger<EventMonitor> logger, string last, params EdirEvent[] events)
         {
             TaskCompletionSource lastHandled = new(TaskCreationOptions.RunContinuationsAsynchronously);
             List<DirectoryChangeEvent> handled = [];
@@ -665,7 +669,7 @@ namespace Beryllium.Tests
             using CancellationTokenSource stop = new();
             EventMonitor monitor = new(options,
                 new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
-                new DelegateHandlerFactory(handler), NullLogger<EventMonitor>.Instance)
+                new DelegateHandlerFactory(handler), logger)
             {
                 StartStream = (writer, _) =>
                 {
@@ -784,6 +788,52 @@ namespace Beryllium.Tests
                 Value(EdirEventType.AddValue, renamed, "cn", "inetOrgPerson"));
 
             Assert.Equal([(jane, DirectoryChangeType.Add), (renamed, DirectoryChangeType.ModDn)], handled.Select(static c => (c.Dn, c.ChangeType)));
+        }
+
+        [Theory]
+        [InlineData("device", false, false)] // listed by no filter
+        [InlineData("GroupOfNames", false, true)] // listed by another filter
+        [InlineData("device", true, true)] // a filter takes every class
+        [InlineData("", false, true)] // not named (yet)
+        public async Task An_event_of_a_class_no_filter_lists_is_skipped_before_anything_else(string objectClass, bool filterForEveryClass, bool looksAtIt)
+        {
+            const string after = "cn=after,ou=users,o=x";
+            BerylliumOptions options = new()
+            {
+                Host = "localhost",
+                PersistPendingEvents = false,
+                Filters =
+                [
+                    new() { Name = "users", BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] },
+                    new() { Name = "groups", BaseDn = "ou=groups,o=x", ObjectClass = filterForEveryClass ? [] : ["groupOfNames"] },
+                ],
+            };
+            RecordingLogger<EventMonitor> logger = new();
+
+            // The first check after the class: a name that is not an LDAP DN is warned about.
+            await HandledAsync(options, logger, after, Create(@"\\TREE\x\thing", objectClass), Create(after, "inetOrgPerson"));
+
+            Assert.Equal(looksAtIt, logger.Lines.Any(static l => l.ToString().Contains("not an LDAP DN", StringComparison.Ordinal)));
+        }
+
+        [Fact]
+        public async Task An_event_of_a_class_no_filter_lists_still_ends_the_wait_for_a_new_entrys_class()
+        {
+            const string printer = "cn=printer,ou=users,o=x";
+            const string after = "cn=after,ou=users,o=x";
+            BerylliumOptions options = new()
+            {
+                Host = "localhost",
+                PersistPendingEvents = false,
+                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] }],
+            };
+            RecordingLogger<EventMonitor> logger = new();
+
+            List<DirectoryChangeEvent> handled = await HandledAsync(options, logger, after,
+                Create(printer), Value(EdirEventType.DeleteValue, printer, "cn", "device"), Create(after, "inetOrgPerson"));
+
+            Assert.Equal(after, Assert.Single(handled).Dn);
+            Assert.DoesNotContain(logger.Lines, static l => l.ToString().Contains("did not name the class", StringComparison.Ordinal));
         }
 
         [Fact]
