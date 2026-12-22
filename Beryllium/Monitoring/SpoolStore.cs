@@ -103,35 +103,17 @@ namespace Beryllium.Monitoring
 
         // ---- operations (all run on the writer thread) ----
 
-        /// <summary>An operation for the writer thread, with what to call once its batch is committed or has failed.</summary>
-        private abstract class Operation
-        {
-            public abstract void Run(SqliteConnection db, SqliteTransaction tx);
-            public abstract void Committed();
-            public abstract void Failed(Exception ex);
-        }
-
         /// <summary>
-        /// Calls <c>committed</c> with the result, or <c>failed</c> with the error (a SQLite error as an IOException
-        /// naming the database), on the writer thread. A callback that throws is logged and never stops the writer.
+        /// An operation for the writer thread, with what to call there once its batch is committed or has failed. An
+        /// operation with a result leaves it in a variable of its own, which <paramref name="committed"/> then reads.
         /// </summary>
-        private sealed class Operation<T>(SpoolStore store, Func<SqliteConnection, SqliteTransaction, T> run, Action<T> committed, Action<Exception> failed) : Operation
+        private sealed class Operation(Action<SqliteConnection, SqliteTransaction> run, Action committed, Action<Exception> failed)
         {
-            private T _result = default!;
+            public Action<SqliteConnection, SqliteTransaction> Run { get; } = run;
 
-            public override void Run(SqliteConnection db, SqliteTransaction tx) => this._result = run(db, tx);
+            public Action Committed { get; } = committed;
 
-            public override void Committed() => Call(() => committed(this._result));
-
-            public override void Failed(Exception ex) => Call(() => failed(ex is SqliteException sql
-                ? new IOException($"Cannot write the pending-events database {store.DatabasePath} (SQLite error {sql.SqliteErrorCode}: {sql.Message}).", sql)
-                : ex));
-
-            private void Call(Action callback)
-            {
-                try { callback(); }
-                catch (Exception ex) { store.Logger.LogError(ex, "A pending-events callback failed"); }
-            }
+            public Action<Exception> Failed { get; } = failed;
         }
 
         /// <summary>
@@ -139,12 +121,12 @@ namespace Beryllium.Monitoring
         /// once its batch is committed or has failed. When the store is closed, <paramref name="failed"/> is called at once,
         /// unless <paramref name="closedIsFailure"/> is false.
         /// </summary>
-        private void Queue<T>(Func<SqliteConnection, SqliteTransaction, T> run, Action<T> committed, Action<Exception> failed,
+        private void Queue(Action<SqliteConnection, SqliteTransaction> run, Action committed, Action<Exception> failed,
             bool closedIsFailure = true)
         {
             try
             {
-                this._ops.Add(new Operation<T>(this, run, committed, failed));
+                this._ops.Add(new Operation(run, committed, failed));
             }
             catch (InvalidOperationException ex) when (closedIsFailure) // completed or disposed: the store is closed
             {
@@ -159,7 +141,8 @@ namespace Beryllium.Monitoring
         private T RunAndWait<T>(Func<SqliteConnection, SqliteTransaction, T> run)
         {
             TaskCompletionSource<T> done = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            Queue(run, r => done.TrySetResult(r), ex => done.TrySetException(ex));
+            T result = default!;
+            Queue((db, tx) => result = run(db, tx), () => done.TrySetResult(result), ex => done.TrySetException(ex));
             return done.Task.GetAwaiter().GetResult();
         }
 
@@ -168,15 +151,14 @@ namespace Beryllium.Monitoring
         /// is ignored: the event stays on disk as it was and is handled again.
         /// </summary>
         private void QueueUnwatched(Action<SqliteConnection, SqliteTransaction> run, string what) =>
-            Queue((db, tx) =>
-            {
-                run(db, tx);
-                return true;
-            }, static _ => { }, ex => this.Logger.LogError(ex, "Cannot {What} in the pending-events database; the event may be handled again", what),
+            Queue(run, static () => { }, ex => this.Logger.LogError(ex, "Cannot {What} in the pending-events database; the event may be handled again", what),
                 closedIsFailure: false);
 
-        internal void Insert(string filterName, string body, Action<long> committed, Action<Exception> failed) =>
-            Queue((db, tx) => InsertRow(db, tx, filterName, body), committed, failed);
+        internal void Insert(string filterName, string body, Action<long> committed, Action<Exception> failed)
+        {
+            long sequence = 0;
+            Queue((db, tx) => sequence = InsertRow(db, tx, filterName, body), () => committed(sequence), failed);
+        }
 
         /// <summary>
         /// Rewrites an event's row, and calls back like <see cref="Insert"/>. The body has the event's RecordsDone: a
@@ -187,10 +169,9 @@ namespace Beryllium.Monitoring
             {
                 Run(db, tx, "UPDATE events SET body = $b WHERE seq = $s", ("$b", body), ("$s", sequence));
                 Run(db, tx, "DELETE FROM progress WHERE seq = $s", ("$s", sequence));
-                return true;
-            }, _ => committed(), failed);
+            }, committed, failed);
 
-        internal void AfterCommitted(Action then) => Queue(static (_, _) => true, _ => then(), _ => then());
+        internal void AfterCommitted(Action then) => Queue(static (_, _) => { }, then, _ => then());
 
         internal void Flush()
         {
@@ -319,7 +300,7 @@ namespace Beryllium.Monitoring
                     Exception cause = failed.Values.FirstOrDefault() ?? ex;
                     foreach (Operation op in batch)
                     {
-                        op.Failed(cause);
+                        Fail(op, cause);
                     }
 
                     continue;
@@ -328,14 +309,30 @@ namespace Beryllium.Monitoring
                 {
                     if (failed.TryGetValue(op, out Exception? ex))
                     {
-                        op.Failed(ex);
+                        Fail(op, ex);
                     }
                     else
                     {
-                        op.Committed();
+                        Call(op.Committed);
                     }
                 }
             }
+        }
+
+        /// <summary>Reports a failed operation, a SQLite error as an IOException naming the database.</summary>
+        private void Fail(Operation op, Exception ex)
+        {
+            Exception reported = ex is SqliteException sql
+                ? new IOException($"Cannot write the pending-events database {this.DatabasePath} (SQLite error {sql.SqliteErrorCode}: {sql.Message}).", sql)
+                : ex;
+            Call(() => op.Failed(reported));
+        }
+
+        /// <summary>Runs an operation's callback. One that throws is logged and never stops the writer.</summary>
+        private void Call(Action callback)
+        {
+            try { callback(); }
+            catch (Exception ex) { this.Logger.LogError(ex, "A pending-events callback failed"); }
         }
 
         private int _disposed;

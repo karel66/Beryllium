@@ -52,6 +52,23 @@ namespace Beryllium.Tests
         }
 
         [Theory]
+        [InlineData(@"cn=\4Bx", "cn=kx")] // a hex escape, in either case
+        [InlineData(@"cn=\4bx", "cn=kx")]
+        [InlineData(@"cn=\C3\84", "cn=\u00e4")] // two escapes, one character
+        [InlineData(@"cn=\FFx", @"cn=\ffx")] // not UTF-8: stays escaped
+        [InlineData(@"cn=\4gx", "cn=4gx")] // not hex: an escaped character
+        [InlineData(@"cn=\g4x", "cn=g4x")]
+        [InlineData(@"cn=\+4", @"cn=\+4")]
+        [InlineData(@"cn=a\4", "cn=a4")] // cut short
+        [InlineData("cn=\\4\0", @"cn=4\00")]
+        [InlineData(@"cn=\ ", @"cn=\ ")] // a space at the end stays escaped, once
+        [InlineData(@"cn=x\ ", @"cn=x\ ")]
+        [InlineData(@"cn=x\20", @"cn=x\ ")]
+        [InlineData(@"cn=x\\\ ", @"cn=x\\\ ")] // after an escaped backslash
+        [InlineData(@"cn=x\\ ", @"cn=x\\")]
+        public void Normalize_handles_escapes(string dn, string expected) => Assert.Equal(expected, DN.Normalize(dn));
+
+        [Theory]
         [InlineData("cn=jdoe,o=xiam", true)]
         [InlineData("cn=jane.doe,ou=users,o=xiam", true)]
         [InlineData("cn=jane.doe", true)]

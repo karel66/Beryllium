@@ -40,8 +40,7 @@ namespace Beryllium.Monitoring
                 ? null
                 : new HashSet<string>(filter.Attributes, StringComparer.OrdinalIgnoreCase);
             this._classes = filter.ObjectClass.Count == 0 ? null : new HashSet<string>(filter.ObjectClass, StringComparer.OrdinalIgnoreCase);
-            int lanes = Math.Clamp(filter.Workers, 1, FilterOptions.MaxWorkers);
-            this._workers = [.. Enumerable.Range(0, lanes).Select(lane => new FilterWorker(filter, handler, logger, stop, spool, lane, lanes, time))];
+            this._workers = [.. Enumerable.Range(0, filter.Workers).Select(lane => new FilterWorker(filter, handler, logger, stop, spool, lane, filter.Workers, time))];
         }
 
         public string Name { get; }

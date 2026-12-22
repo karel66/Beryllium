@@ -18,6 +18,29 @@ namespace Beryllium.Tests
             Assert.Equal(2, result.Failures!.Count());
         }
 
+        [Theory]
+        [InlineData("users")]
+        [InlineData("Users")] // the trace files and pending.db tell filters apart by name
+        public void Filters_with_the_same_name_are_refused(string second)
+        {
+            BerylliumOptions options = new() { Host = "ldap.test", Filters = [Users(), Users(name: second)] };
+
+            Assert.Equal("Names in Beryllium:Filters must be unique.", Assert.Single(new SettingsValidator().Validate(null, options).Failures!));
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(FilterOptions.MaxWorkers + 1)]
+        public void A_number_of_workers_out_of_range_is_refused(int workers)
+        {
+            FilterOptions filter = Users();
+            filter.Workers = workers;
+            BerylliumOptions options = new() { Host = "ldap.test", Filters = [filter] };
+
+            Assert.Equal($"Beryllium:Filters:0:Workers (filter \"users\"): {workers} is not between 1 and 32.",
+                Assert.Single(new SettingsValidator().Validate(null, options).Failures!));
+        }
+
         [Fact]
         public void The_monitor_account_and_its_password_are_checked()
         {

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 
 using Beryllium.Options;
@@ -159,12 +160,8 @@ namespace Beryllium.Ldap
             {
                 raw = raw[AppendNext(sb, raw)..];
             }
-            if (sb.Length > 0 && sb[^1] == ' ' && !IsEscaped(sb, sb.Length - 1))
-            {
-                _ = sb.Insert(sb.Length - 1, '\\');
-            }
-
-            return sb.ToString();
+            string value = sb.ToString();
+            return value.EndsWith(' ') && !IsEscaped(value, value.Length - 1) ? value[..^1] + @"\ " : value;
         }
 
         /// <summary>
@@ -195,9 +192,9 @@ namespace Beryllium.Ldap
         private static byte[] LeadingHexEscapes(ReadOnlySpan<char> text)
         {
             List<byte> bytes = [];
-            while (text.Length >= HexEscapeLength && text[0] == '\\' && TryParseHexByte(text[1], text[2], out byte value))
+            while (text.Length >= HexEscapeLength && text[0] == '\\' && char.IsAsciiHexDigit(text[1]) && char.IsAsciiHexDigit(text[2]))
             {
-                bytes.Add(value);
+                bytes.Add(byte.Parse(text[1..HexEscapeLength], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture));
                 text = text[HexEscapeLength..];
             }
             return [.. bytes];
@@ -234,27 +231,6 @@ namespace Beryllium.Ldap
             }
         }
 
-        private static bool TryParseHexByte(char highDigit, char lowDigit, out byte value)
-        {
-            int high = HexValue(highDigit);
-            int low = HexValue(lowDigit);
-            if (high < 0 || low < 0)
-            {
-                value = 0;
-                return false;
-            }
-            value = (byte)((high << 4) | low);
-            return true;
-        }
-
-        private static int HexValue(char c) => c switch
-        {
-            >= '0' and <= '9' => c - '0',
-            >= 'a' and <= 'f' => c - 'a' + 10,
-            >= 'A' and <= 'F' => c - 'A' + 10,
-            _ => -1,
-        };
-
         private static ReadOnlySpan<char> TrimUnescapedSpaces(ReadOnlySpan<char> s)
         {
             int start = 0;
@@ -276,17 +252,6 @@ namespace Beryllium.Ldap
         {
             int backslashes = 0;
             for (int i = index - 1; i >= 0 && s[i] == '\\'; i--)
-            {
-                backslashes++;
-            }
-
-            return (backslashes & 1) != 0;
-        }
-
-        private static bool IsEscaped(StringBuilder sb, int index)
-        {
-            int backslashes = 0;
-            for (int i = index - 1; i >= 0 && sb[i] == '\\'; i--)
             {
                 backslashes++;
             }

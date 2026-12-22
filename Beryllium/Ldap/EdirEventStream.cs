@@ -37,7 +37,7 @@ namespace Beryllium.Ldap
 
             LdapResponseQueue queue = await LdapConnectionFactory.Limited(
                 token => this._connection.ExtendedOperationAsync(request, null, null, token),
-                this._connection, TimeSpan.FromSeconds(Math.Max(1, this._options.ConnectTimeoutSeconds)), "Monitor Events request", ct, this._time);
+                this._connection, TimeSpan.FromSeconds(this._options.ConnectTimeoutSeconds), "Monitor Events request", ct, this._time);
 
             this._logger.LogInformation("Monitoring eDirectory events on {Host}:{Port}: {Types}",
                 this._options.Host, this._options.Port, string.Join(", ", eventTypes.Select(EdirEvent.FormatTypeName)));

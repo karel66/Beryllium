@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-
 using Beryllium.Diagnostics;
 using Beryllium.Options;
 
@@ -58,7 +56,6 @@ namespace Beryllium.Ldap
         private readonly TimeSpan _operationTimeout;
         private readonly TimeSpan _openTimeout;
         private readonly TimeSpan _bindPause;
-        private readonly ConditionalWeakTable<IPooledLdapConnection, TimedConnection> _timed = [];
         private readonly ITimer _reaper;
         private volatile bool _disposed;
 
@@ -79,7 +76,7 @@ namespace Beryllium.Ldap
             this._metrics = metrics;
             this._validateAfter = TimeSpan.FromSeconds(options.Pool.ValidateAfterSeconds);
             this._idleTimeout = TimeSpan.FromSeconds(options.Pool.IdleTimeoutSeconds);
-            this._pingTimeout = TimeSpan.FromSeconds(Math.Max(1, options.ConnectTimeoutSeconds));
+            this._pingTimeout = TimeSpan.FromSeconds(options.ConnectTimeoutSeconds);
             this._operationTimeout = TimeSpan.FromSeconds(options.Pool.OperationTimeoutSeconds);
             this._openTimeout = this._pingTimeout + this._operationTimeout;
             this._bindPause = TimeSpan.FromSeconds(options.Pool.BindPauseSeconds);
@@ -142,8 +139,7 @@ namespace Beryllium.Ldap
                         : await OpenNewAsync(cancellationToken);
                     try
                     {
-                        TimedConnection timed = this._timed.GetValue(connection, c => new TimedConnection(c, this._operationTimeout, this._time));
-                        await work(timed, cancellationToken);
+                        await work(new TimedConnection(connection, this._operationTimeout, this._time), cancellationToken);
                         Return(connection);
                         return;
                     }

@@ -59,23 +59,6 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task Filters_with_the_same_name_are_refused()
-        {
-            BerylliumOptions options = new()
-            {
-                Host = "localhost",
-                PendingEventsDirectory = this._dir,
-                Filters = [new() { Name = "users", BaseDn = "o=x" }, new() { Name = "users", BaseDn = "ou=y,o=x" }],
-            };
-
-            InvalidOperationException ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                Monitor(options, new DelegateHandlerFactory(new DisposableFilterHandler())).RunAsync(TestContext.Current.CancellationToken));
-
-            Assert.Contains("More than one filter is named \"users\"", ex.Message);
-            Assert.False(Directory.Exists(this._dir));
-        }
-
-        [Fact]
         public async Task A_handler_that_fails_to_dispose_keeps_neither_the_next_one_nor_the_spool_open()
         {
             DisposableFilterHandler second = new();

@@ -209,6 +209,17 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public void A_callback_that_throws_does_not_stop_the_writer()
+        {
+            using SpoolStore store = new(this._dir, NullLogger.Instance);
+            store.AfterCommitted(static () => throw new InvalidOperationException("callback"));
+
+            _ = store.Insert("users", "next");
+
+            Assert.Equal(1, store.Count("users"));
+        }
+
+        [Fact]
         public void Each_filter_sees_only_its_own_events()
         {
             using SpoolStore store = new(this._dir, NullLogger.Instance);

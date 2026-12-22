@@ -1,5 +1,3 @@
-using System.Text;
-
 using Beryllium.API;
 using Beryllium.Diagnostics;
 using Beryllium.Ldap;
@@ -31,8 +29,6 @@ namespace Beryllium.Handlers
     /// </summary>
     public sealed class PluginFilterHandler : IFilterHandler, IAsyncDisposable
     {
-        private const int MaxValueLength = 200;
-
         private readonly FilterOptions _filter;
         private readonly IDirectoryChangeHandler _handler;
         private readonly ILogger _logger;
@@ -54,7 +50,7 @@ namespace Beryllium.Handlers
             this._logger = logger;
             this._metrics = metrics;
             this._time = time ?? TimeProvider.System;
-            TimeSpan maxDelay = TimeSpan.FromSeconds(Math.Max(1, options.Handlers.MaxRetryDelaySeconds));
+            TimeSpan maxDelay = TimeSpan.FromSeconds(options.Handlers.MaxRetryDelaySeconds);
             this._gate = new RetryGate(maxDelay) { Time = this._time };
             this.Delay = (wait, ct) => Task.Delay(wait, this._time, ct);
             this._options = options;
@@ -100,7 +96,7 @@ namespace Beryllium.Handlers
                 change.EventType,
                 change.Dn,
                 change.PreviousDn is null ? "" : $" (was {change.PreviousDn})",
-                Describe(change.AttributeChanges),
+                AttributeChangeText.Describe(change.AttributeChanges),
                 change.Perpetrator ?? "?",
                 change.ChangeTime,
                 change.EventId);
@@ -253,61 +249,6 @@ namespace Beryllium.Handlers
             this._logger.LogError("[{Filter}] The handler returned records for {ChangeType} {Dn} ({DeliveryId}) that are not applied: {Why}. Nothing was written.",
                 this._filter.Name, change.ChangeType, change.Dn, change.DeliveryId, why);
         }
-
-        internal static string Describe(IReadOnlyList<AttributeChange> changes)
-        {
-            StringBuilder details = new();
-            foreach (AttributeChange attr in changes)
-            {
-                _ = details.Append(' ').Append(attr.Attribute).Append(' ').Append(attr.Kind);
-                if (attr.AddedValues.Count > 0)
-                {
-                    _ = details.Append(" +").Append(Join(attr.AddedValues));
-                }
-                if (attr.RemovedValues.Count > 0)
-                {
-                    _ = details.Append(" -").Append(Join(attr.RemovedValues));
-                }
-                if (attr.Kind == AttributeChangeKind.Removed && attr.RemovedValues.Count == 0)
-                {
-                    _ = details.Append(" (all values)");
-                }
-            }
-            return details.ToString();
-        }
-
-        private static string Join(IReadOnlyList<string> values) =>
-            "[" + string.Join(", ", values.Select(static v => ForLog(v.Length > MaxValueLength ? v[..MaxValueLength] + "…" : v))) + "]";
-
-        /// <summary>
-        /// A value as it goes into a log line: anyone who can change an attribute in a filter's scope chooses its value, and
-        /// the log writes message text as it is, so a line break in a value would start a line that looks like the
-        /// service's own. CR and LF become <c>\r</c> and <c>\n</c>, other line breaks and control characters (but tab)
-        /// <c>\uXXXX</c>, and a backslash is doubled, so the escapes cannot be mistaken for the value's own text.
-        /// </summary>
-        internal static string ForLog(string value)
-        {
-            if (!value.Any(static c => c == '\\' || NeedsEscape(c)))
-            {
-                return value;
-            }
-
-            StringBuilder text = new(value.Length + 8);
-            foreach (char c in value)
-            {
-                _ = c switch
-                {
-                    '\\' => text.Append(@"\\"),
-                    '\r' => text.Append(@"\r"),
-                    '\n' => text.Append(@"\n"),
-                    _ when NeedsEscape(c) => text.Append(@"\u").Append(((int)c).ToString("x4", System.Globalization.CultureInfo.InvariantCulture)),
-                    _ => text.Append(c),
-                };
-            }
-            return text.ToString();
-        }
-
-        private static bool NeedsEscape(char c) => (char.IsControl(c) && c != '\t') || c is '\u2028' or '\u2029';
 
         /// <summary>Disposes the filter's handler, if it is disposable.</summary>
         public async ValueTask DisposeAsync()

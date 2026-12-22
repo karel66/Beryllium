@@ -389,7 +389,7 @@ namespace Beryllium.Tests
 
             for (int i = 0; i < 3; i++)
             {
-                await pool.ExecuteAsync((c, _) => { used.Add(c); return Task.CompletedTask; }, TestContext.Current.CancellationToken);
+                await pool.ExecuteAsync((c, _) => { used.Add(LdapConnectionPool.Unwrap(c)); return Task.CompletedTask; }, TestContext.Current.CancellationToken);
             }
 
             Assert.Equal(1, this._directory.Connects);

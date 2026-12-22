@@ -228,12 +228,6 @@ namespace Beryllium.Monitoring
                 return null;
             }
 
-            IGrouping<string, FilterOptions>? shared = this._options.Filters.GroupBy(f => f.Name, StringComparer.Ordinal).FirstOrDefault(g => g.Count() > 1);
-            if (shared is not null)
-            {
-                throw new InvalidOperationException($"More than one filter is named \"{shared.Key}\"; filter names must be unique.");
-            }
-
             string root = this._options.EffectivePendingEventsDirectory;
             SpoolStore.CreateRoot(root);
             SpoolStore store = new(root, this._logger);

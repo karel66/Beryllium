@@ -72,7 +72,7 @@ namespace Beryllium.Ldap
             }
 
             LdapConnection connection = new(connectionOptions) { ConnectionTimeout = this._options.ConnectTimeoutSeconds * 1000 };
-            TimeSpan limit = TimeSpan.FromSeconds(Math.Max(1, this._options.ConnectTimeoutSeconds));
+            TimeSpan limit = TimeSpan.FromSeconds(this._options.ConnectTimeoutSeconds);
             try
             {
                 await Limited(token => connection.ConnectAsync(this._options.Host, this._options.Port, token), connection, limit, "connect", ct, this._time);
