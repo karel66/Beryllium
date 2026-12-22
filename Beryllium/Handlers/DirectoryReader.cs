@@ -32,11 +32,11 @@ namespace Beryllium.Handlers
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested && IsTransient(ex))
             {
-                throw new TransientHandlerException($"Reading {dn} failed for now: {Describe(ex)}", null, ex);
+                throw new TransientHandlerException($"Reading {dn} failed for now: {LdapErrors.Describe(ex)}", null, ex);
             }
             catch (LdapException ex) when (!cancellationToken.IsCancellationRequested)
             {
-                throw new DirectoryReadException($"Reading {dn} was refused: {Describe(ex)}", ex.ResultCode, ex);
+                throw new DirectoryReadException($"Reading {dn} was refused: {LdapErrors.Describe(ex)}", ex.ResultCode, ex);
             }
 
             if (entry is null)
@@ -72,13 +72,8 @@ namespace Beryllium.Handlers
         /// WriterAccount, which is the service's settings, not the handler's change, so the change waits for it.
         /// </summary>
         private static bool IsTransient(Exception ex) =>
-            LdapConnectionPool.IsConnectionError(ex)
-            || ex is LdapException { ResultCode: LdapException.Busy or LdapException.Unavailable or LdapException.InvalidCredentials };
+            LdapErrors.IsTransient(ex) || ex is LdapException { ResultCode: LdapException.InvalidCredentials };
 
         private bool IsPassword(string attribute) => options.IsPasswordAttribute(attribute);
-
-        private static string Describe(Exception ex) => ex is LdapException ldap
-            ? $"{ldap.ResultCode} {ldap.Message}{(string.IsNullOrEmpty(ldap.LdapErrorMessage) ? "" : $" ({ldap.LdapErrorMessage})")}"
-            : ex.Message;
     }
 }

@@ -175,35 +175,20 @@ namespace Beryllium.Monitoring
             }, static _ => { }, ex => this.Logger.LogError(ex, "Cannot {What} in the pending-events database; the event may be handled again", what),
                 closedIsFailure: false);
 
-        internal long Insert(string filterName, string body) => RunAndWait((db, tx) => InsertRow(db, tx, filterName, body));
-
         internal void Insert(string filterName, string body, Action<long> committed, Action<Exception> failed) =>
             Queue((db, tx) => InsertRow(db, tx, filterName, body), committed, failed);
 
         /// <summary>
-        /// Rewrites an event's row. With <paramref name="failed"/>, calls back like <see cref="Insert(string, string, Action{long}, Action{Exception})"/>;
-        /// without, nobody waits and a failure is logged.
+        /// Rewrites an event's row, and calls back like <see cref="Insert"/>. The body has the event's RecordsDone: a
+        /// progress row noted before is replaced by it.
         /// </summary>
-        internal void Update(long sequence, string body, Action? committed = null, Action<Exception>? failed = null)
-        {
-            // The body has the event's RecordsDone: a progress row noted before is replaced by it.
-            void UpdateRow(SqliteConnection db, SqliteTransaction tx)
+        internal void Update(long sequence, string body, Action committed, Action<Exception> failed) =>
+            Queue((db, tx) =>
             {
                 Run(db, tx, "UPDATE events SET body = $b WHERE seq = $s", ("$b", body), ("$s", sequence));
                 Run(db, tx, "DELETE FROM progress WHERE seq = $s", ("$s", sequence));
-            }
-            if (failed is null)
-            {
-                QueueUnwatched(UpdateRow, "update an event");
-                return;
-            }
-
-            Queue((db, tx) =>
-            {
-                UpdateRow(db, tx);
                 return true;
-            }, _ => committed?.Invoke(), failed);
-        }
+            }, _ => committed(), failed);
 
         internal void AfterCommitted(Action then) => Queue(static (_, _) => true, _ => then(), _ => then());
 
@@ -425,12 +410,6 @@ namespace Beryllium.Monitoring
         {
             if (System.IO.Directory.Exists(root))
             {
-                return;
-            }
-
-            if (!OperatingSystem.IsWindows())
-            {
-                _ = System.IO.Directory.CreateDirectory(root);
                 return;
             }
 

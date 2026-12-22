@@ -37,14 +37,6 @@ namespace Beryllium.Handlers
     /// </summary>
     public sealed class WriteBack(LdapConnectionPool pool, ILogger logger, BerylliumMetrics? metrics, TimeSpan maxDelay)
     {
-        /// <summary>
-        /// LDAP errors worth trying again: about the server or the connection, not the record. A refused bind is not one:
-        /// trying it again and again could lock the account.
-        /// </summary>
-        internal static bool IsTransient(Exception ex) =>
-            LdapConnectionPool.IsConnectionError(ex)
-            || ex is LdapException { ResultCode: LdapException.Busy or LdapException.Unavailable };
-
         /// <summary>Randomness of the waits (tests set it).</summary>
         internal Func<double> Random { get; set; } = System.Random.Shared.NextDouble;
 
@@ -80,14 +72,14 @@ namespace Beryllium.Handlers
                                 await ApplyAsync(connection, records[recordIndex], mayAlreadyBeApplied, ct);
                                 metrics?.WriteBackRecords(filter.Name, records[recordIndex].ChangeType, "applied");
                             }
-                            catch (LdapException ex) when (!IsTransient(ex) && !ct.IsCancellationRequested)
+                            catch (LdapException ex) when (!LdapErrors.IsTransient(ex) && !ct.IsCancellationRequested)
                             {
                                 // About this record, not the server: the connection is fine, so go on with the next one.
                                 failedCount++;
                                 metrics?.WriteBackRecords(filter.Name, records[recordIndex].ChangeType, "failed");
                                 logger.LogError("[{Filter}] Write-back for {ChangeType} {Dn} ({DeliveryId}) as {Account}: {Record} failed with {Error}. " +
                                     "Going on with the {Left} record(s) after it.",
-                                    filter.Name, change.ChangeType, change.Dn, change.DeliveryId, pool.AccountDn, Describe(recordIndex + 1, records[recordIndex]), Describe(ex),
+                                    filter.Name, change.ChangeType, change.Dn, change.DeliveryId, pool.AccountDn, Describe(recordIndex + 1, records[recordIndex]), LdapErrors.Describe(ex),
                                     records.Count - recordIndex - 1);
                             }
                             recordIndex++;
@@ -105,14 +97,14 @@ namespace Beryllium.Handlers
                         start > 0 ? $" (the {start} before them were done before a restart)" : "");
                     return;
                 }
-                catch (Exception ex) when (IsTransient(ex) && !cancellationToken.IsCancellationRequested)
+                catch (Exception ex) when (LdapErrors.IsTransient(ex) && !cancellationToken.IsCancellationRequested)
                 {
                     TimeSpan wait = Backoff.Jitter(backoff, maxDelay, this.Random());
                     backoff = Backoff.Double(backoff, maxDelay);
                     logger.Log(attempt == 1 ? LogLevel.Warning : LogLevel.Error,
                         "[{Filter}] Write-back for {ChangeType} {Dn} as {Account} failed at {Record} (attempt {Attempt}): {Error}. " +
                         "{Done} of {Count} record(s) done; trying again from there in {Wait}.",
-                        filter.Name, change.ChangeType, change.Dn, pool.AccountDn, Describe(recordIndex + 1, records[recordIndex]), attempt, Describe(ex),
+                        filter.Name, change.ChangeType, change.Dn, pool.AccountDn, Describe(recordIndex + 1, records[recordIndex]), attempt, LdapErrors.Describe(ex),
                         recordIndex, records.Count, wait);
                     await delay(wait, cancellationToken);
                 }
@@ -125,7 +117,7 @@ namespace Beryllium.Handlers
                     }
                     logger.LogError("[{Filter}] Write-back for {ChangeType} {Dn} ({DeliveryId}) as {Account} cannot bind: {Error}. " +
                         "{Applied} of {Count} record(s) applied; the other {Left} are not, and are not tried again.",
-                        filter.Name, change.ChangeType, change.Dn, change.DeliveryId, pool.AccountDn, Describe(ex),
+                        filter.Name, change.ChangeType, change.Dn, change.DeliveryId, pool.AccountDn, LdapErrors.Describe(ex),
                         recordIndex - start - failedCount, records.Count - start, records.Count - recordIndex);
                     return;
                 }
@@ -179,7 +171,7 @@ namespace Beryllium.Handlers
                         throw new InvalidOperationException($"Unknown change record type {record.GetType().Name}.");
                 }
             }
-            catch (LdapException ex) when (mayAlreadyBeApplied && !LdapConnectionPool.IsConnectionError(ex))
+            catch (LdapException ex) when (mayAlreadyBeApplied && !LdapErrors.IsConnectionError(ex))
             {
                 if (!await AlreadyAppliedAsync(connection, record, ex, ct))
                 {
@@ -203,7 +195,7 @@ namespace Beryllium.Handlers
                     _ => false,
                 };
             }
-            catch (LdapException check) when (!LdapConnectionPool.IsConnectionError(check))
+            catch (LdapException check) when (!LdapErrors.IsConnectionError(check))
             {
                 // The entry cannot be read as needed: the record's own error stands.
                 return false;
@@ -329,10 +321,5 @@ namespace Beryllium.Handlers
 
         /// <summary>Names a record for the log by its number, DN and change type. Never <c>{record}</c>: its text is LDIF with the values.</summary>
         internal static string Describe(int number, ChangeRecord record) => $"record {number} ({record.Dn}, {record.ChangeType})";
-
-        // The result code and the server's message: eDirectory's messages name the error, not the values.
-        private static string Describe(Exception ex) => ex is LdapException ldap
-            ? $"{ldap.ResultCode} {ldap.Message}{(string.IsNullOrEmpty(ldap.LdapErrorMessage) ? "" : $" ({ldap.LdapErrorMessage})")}"
-            : ex.Message;
     }
 }

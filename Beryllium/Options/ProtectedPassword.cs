@@ -243,7 +243,6 @@ namespace Beryllium.Options
 
         internal static string Describe(X509Certificate2 certificate) => $"\"{certificate.Subject}\" ({certificate.Thumbprint})";
 
-        private static string Account() =>
-            OperatingSystem.IsWindows() ? System.Security.Principal.WindowsIdentity.GetCurrent().Name : System.Environment.UserName;
+        private static string Account() => System.Security.Principal.WindowsIdentity.GetCurrent().Name;
     }
 }

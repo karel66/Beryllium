@@ -10,23 +10,9 @@ namespace Beryllium.Monitoring
     ///
     /// Delivery is at least once: an event whose handler was running when the service stopped is handled again.
     /// </summary>
-    internal sealed class EventSpool(SpoolStore store, string filterName) : IDisposable
+    internal sealed class EventSpool(SpoolStore store, string filterName)
     {
         private readonly SpoolStore _store = store;
-        private readonly bool _ownsStore;
-
-        /// <summary>A spool with a store of its own in <paramref name="directory"/> (one filter; for tests and tools).</summary>
-        /// <exception cref="InvalidOperationException">The folder cannot be written, or another process has it open.</exception>
-        public EventSpool(string directory, ILogger logger, string filterName = "")
-            : this(new SpoolStore(directory, logger), filterName) => this._ownsStore = true;
-
-        public void Dispose()
-        {
-            if (this._ownsStore)
-            {
-                this._store.Dispose();
-            }
-        }
 
         /// <summary>The filter whose events these are.</summary>
         public string FilterName { get; } = filterName;
@@ -37,13 +23,6 @@ namespace Beryllium.Monitoring
         /// <summary>Events on disk.</summary>
         public int Count => this._store.Count(this.FilterName);
 
-        /// <summary>Saves an event and waits until it is on disk; returns it with its sequence number. Throws IOException on failure.</summary>
-        public PendingEvent Add(PendingEvent e)
-        {
-            long sequence = this._store.Insert(this.FilterName, SpoolStore.Serialize(e));
-            return e with { Sequence = sequence };
-        }
-
         /// <summary>
         /// Saves an event without waiting: <paramref name="saved"/> gets it with its sequence number once it is committed,
         /// <paramref name="failed"/> the error if it could not be. Both run on the writer thread, in the order the events
@@ -51,10 +30,6 @@ namespace Beryllium.Monitoring
         /// </summary>
         public void Add(PendingEvent e, Action<PendingEvent> saved, Action<Exception> failed) =>
             this._store.Insert(this.FilterName, SpoolStore.Serialize(e), sequence => saved(e with { Sequence = sequence }), failed);
-
-        /// <summary>Like <see cref="Update(PendingEvent)"/>, then calls <paramref name="saved"/> once committed (or failed).</summary>
-        public void Update(PendingEvent e, Action<PendingEvent> saved, Action<Exception> failed) =>
-            this._store.Update(e.Sequence, SpoolStore.Serialize(e), () => saved(e), failed);
 
         /// <summary>
         /// Calls <paramref name="then"/> with <paramref name="e"/> on the writer thread once everything saved or updated
@@ -69,19 +44,8 @@ namespace Beryllium.Monitoring
         public Task UpdateAsync(PendingEvent e)
         {
             TaskCompletionSource done = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            Update(e, _ => done.TrySetResult(), ex => done.TrySetException(ex));
+            this._store.Update(e.Sequence, SpoolStore.Serialize(e), () => done.TrySetResult(), ex => done.TrySetException(ex));
             return done.Task;
-        }
-
-        /// <summary>Rewrites an event already on disk, keeping its place. Does not wait for the disk.</summary>
-        public PendingEvent Update(PendingEvent e)
-        {
-            if (e.Sequence > 0)
-            {
-                this._store.Update(e.Sequence, SpoolStore.Serialize(e));
-            }
-
-            return e;
         }
 
         /// <summary>

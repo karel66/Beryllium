@@ -16,13 +16,13 @@ namespace Beryllium.Tests
 
         private readonly string _dir = Path.Combine(Path.GetTempPath(), "beryllium-spool-" + Guid.NewGuid().ToString("N"));
 
-        private readonly List<EventSpool> _open = [];
+        private readonly List<SpoolStore> _open = [];
 
         public void Dispose()
         {
-            foreach (EventSpool spool in this._open)
+            foreach (SpoolStore store in this._open)
             {
-                spool.Dispose();
+                store.Dispose();
             }
 
             if (Directory.Exists(this._dir))
@@ -31,12 +31,20 @@ namespace Beryllium.Tests
             }
         }
 
-        /// <summary>Opens the spool; closed at the end of the test (or earlier with Dispose, to "restart").</summary>
+        /// <summary>Opens the spool; closed at the end of the test.</summary>
         private EventSpool Spool()
         {
-            EventSpool spool = new(this._dir, NullLogger.Instance);
-            this._open.Add(spool);
+            _ = Open(out EventSpool spool);
             return spool;
+        }
+
+        /// <summary>Opens the spool and returns its store, to close it earlier ("restart").</summary>
+        private SpoolStore Open(out EventSpool spool)
+        {
+            SpoolStore store = new(this._dir, NullLogger.Instance);
+            this._open.Add(store);
+            spool = store.For("");
+            return store;
         }
 
         private static EdirEvent ValueEvent(string value) =>
@@ -54,7 +62,7 @@ namespace Beryllium.Tests
         public void Events_read_back_in_order_with_their_data()
         {
             PendingEvent saved = Pending("a@x");
-            using (EventSpool spool = Spool())
+            using (Open(out EventSpool spool))
             {
                 spool.Add(saved);
                 spool.Add(Pending("b@x"));
@@ -80,7 +88,7 @@ namespace Beryllium.Tests
         public void Removed_events_are_gone_and_numbering_continues_after_a_restart()
         {
             PendingEvent b;
-            using (EventSpool spool = Spool())
+            using (Open(out EventSpool spool))
             {
                 PendingEvent a = spool.Add(Pending("a@x"));
                 b = spool.Add(Pending("b@x"));
@@ -154,7 +162,7 @@ namespace Beryllium.Tests
         public void A_second_process_cannot_open_the_same_folder()
         {
             Spool();
-            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => new EventSpool(this._dir, NullLogger.Instance));
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => new SpoolStore(this._dir, NullLogger.Instance));
             Assert.Contains("in use by another Beryllium process", ex.Message);
         }
 
@@ -171,7 +179,7 @@ namespace Beryllium.Tests
         [Fact]
         public void Removes_not_waited_for_are_committed_when_the_store_closes()
         {
-            using (EventSpool spool = Spool())
+            using (Open(out EventSpool spool))
             {
                 PendingEvent a = spool.Add(Pending("a@x"));
                 spool.Add(Pending("b@x"));
@@ -220,7 +228,7 @@ namespace Beryllium.Tests
         public void Events_that_cannot_be_read_back_move_to_poison_events()
         {
             PendingEvent a, b;
-            using (EventSpool spool = Spool())
+            using (Open(out EventSpool spool))
             {
                 a = spool.Add(Pending("a@x"));
                 b = spool.Add(Pending("b@x"));
@@ -229,10 +237,10 @@ namespace Beryllium.Tests
             Execute($"UPDATE events SET body = '{{\"was\":\"a@x\"}}' WHERE seq = {a.Sequence}");
             Execute($"UPDATE events SET body = 'not json' WHERE seq = {b.Sequence}");
 
-            EventSpool reopened = Spool();
+            SpoolStore store = Open(out EventSpool reopened);
             Assert.Equal(["c@x"], reopened.Load().Select(e => e.Change.Attribute!.AddedValues.Single()));
             Assert.Equal(1, reopened.Count);
-            reopened.Dispose();
+            store.Dispose();
             Assert.Equal(2, Rows("SELECT COUNT(*) FROM poison_events"));
             Assert.Equal(1, Rows("SELECT COUNT(*) FROM poison_events WHERE reason LIKE 'Cannot be read: %' AND body LIKE '%a@x%'"));
             Assert.Equal((Pending: 1, Poison: 2), SpoolStore.CountsOf(this._dir)![""]); // c@x still pending
@@ -275,7 +283,7 @@ namespace Beryllium.Tests
             Directory.CreateDirectory(this._dir);
             File.WriteAllText(Path.Combine(this._dir, SpoolStore.DatabaseName), new string('x', 4096));
 
-            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => new EventSpool(this._dir, NullLogger.Instance));
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => new SpoolStore(this._dir, NullLogger.Instance));
             Assert.Contains("cannot be opened", ex.Message);
             File.Delete(Path.Combine(this._dir, SpoolStore.DatabaseName)); // moved aside: the folder is usable again
             Spool().Add(Pending("a@x"));
@@ -284,8 +292,7 @@ namespace Beryllium.Tests
         [Fact]
         public void A_closed_store_refuses_saves_with_an_IO_error()
         {
-            EventSpool spool = Spool();
-            spool.Dispose();
+            Open(out EventSpool spool).Dispose();
             Assert.Throws<IOException>(() => spool.Add(Pending("a@x")));
             spool.Remove(Pending("a@x") with { Sequence = 1 }); // ignored
         }
@@ -298,7 +305,7 @@ namespace Beryllium.Tests
         {
             // The event holds all the records a handler returned, maybe thousands: rewriting it after each one would cost
             // the square of their number.
-            using (EventSpool spool = Spool())
+            using (Open(out EventSpool spool))
             {
                 PendingEvent saved = spool.Add(WithRecords(Pending("a@x"), 3));
                 string body = this.Body(saved.Sequence);
@@ -315,14 +322,14 @@ namespace Beryllium.Tests
         [Fact]
         public void Rewriting_or_removing_an_event_drops_its_progress()
         {
-            using (EventSpool spool = Spool())
+            using (Open(out EventSpool spool))
             {
                 PendingEvent a = spool.Add(WithRecords(Pending("a@x"), 3));
                 PendingEvent b = spool.Add(WithRecords(Pending("b@x"), 3));
                 spool.SaveProgress(a, 2);
                 spool.SaveProgress(b, 1);
 
-                spool.Update(WithRecords(a, 5)); // the records saved again: written back from the first
+                _ = spool.UpdateAsync(WithRecords(a, 5)); // the records saved again: written back from the first
                 spool.Remove(b);
                 spool.Flush();
             }

@@ -80,7 +80,7 @@ namespace Beryllium.Tests
 
             LdapException ex = await Assert.ThrowsAsync<LdapException>(() => run.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
             Assert.Equal(LdapException.LdapTimeout, ex.ResultCode);
-            Assert.True(LdapConnectionPool.IsConnectionError(ex));
+            Assert.True(LdapErrors.IsConnectionError(ex));
             Assert.All(this._directory.Opened, static c => Assert.True(c.WaitClosed()));
             Assert.Equal((Account: A1, Busy: 0, Idle: 0), pool.Snapshot());
         }

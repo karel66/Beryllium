@@ -146,8 +146,9 @@ namespace Beryllium.Tests
         public void Pending_events_are_replayed_on_their_entry_lane_in_saved_order()
         {
             (string? a, string? b) = DnsOnDifferentLanes();
-            using (EventSpool spool = new(this._dir, NullLogger.Instance))
+            using (SpoolStore store = new(this._dir, NullLogger.Instance))
             {
+                EventSpool spool = store.For("");
                 // Saved by a session whose workers never ran.
                 using CancellationTokenSource first = new();
                 FilterPipeline pipeline = Pipeline(new DelegateHandler(), first, spool);
@@ -160,7 +161,8 @@ namespace Beryllium.Tests
                 }
             }
 
-            using EventSpool reopened = new(this._dir, NullLogger.Instance);
+            using SpoolStore reopenedStore = new(this._dir, NullLogger.Instance);
+            EventSpool reopened = reopenedStore.For("");
             ConcurrentQueue<(string Dn, string Value, bool Replayed)> handled = new();
             DelegateHandler handler = new((change, _) =>
             {

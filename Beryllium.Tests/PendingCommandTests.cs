@@ -1,3 +1,4 @@
+using Beryllium.Commands;
 using Beryllium.Monitoring;
 
 using Microsoft.Extensions.Configuration;
@@ -22,7 +23,7 @@ namespace Beryllium.Tests
             }
         }
 
-        private int Run(params string[] args) => Program.RunPending(args, this._output, this._error, new ConfigurationBuilder()
+        private int Run(params string[] args) => PendingCommand.Run(args, this._output, this._error, new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Beryllium:PendingEventsDirectory"] = this._dir,
@@ -46,7 +47,7 @@ namespace Beryllium.Tests
             int before = Environment.ExitCode;
             try
             {
-                Program.Main([Program.PendingCommand, "--help"]); // returns: a started service would run on
+                Program.Main([PendingCommand.Name, "--help"]); // returns: a started service would run on
                 Assert.Equal(2, Environment.ExitCode);
             }
             finally

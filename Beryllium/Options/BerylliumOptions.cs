@@ -153,7 +153,7 @@ namespace Beryllium.Options
         public string[] EffectivePasswordAttributes => this.PasswordAttributes.Length > 0 ? this.PasswordAttributes : DefaultPasswordAttributes;
 
         /// <summary>userPassword's OID (RFC 4519), which an event, record or read may name in its place.</summary>
-        internal const string UserPasswordOid = "2.5.4.35";
+        private const string UserPasswordOid = "2.5.4.35";
 
         /// <summary>
         /// The attribute name without options (<c>;binary</c>) or spaces before them, and with <c>2.5.4.35</c> mapped to
@@ -166,6 +166,7 @@ namespace Beryllium.Options
             return name == UserPasswordOid ? "userPassword" : name;
         }
 
+        /// <summary>The password attributes by their canonical names (<see cref="CanonicalAttribute"/>).</summary>
         internal HashSet<string> PasswordAttributeSet() =>
             this.EffectivePasswordAttributes.Select(CanonicalAttribute).ToHashSet(StringComparer.OrdinalIgnoreCase);
 

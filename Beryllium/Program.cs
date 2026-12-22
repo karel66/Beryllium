@@ -1,7 +1,4 @@
-using System.Security.Cryptography.X509Certificates;
-using System.Text;
-
-using Beryllium.Options;
+using Beryllium.Commands;
 
 using Microsoft.Extensions.Configuration.Json;
 using Microsoft.Extensions.Options;
@@ -18,23 +15,17 @@ namespace Beryllium
     {
         public const string ServiceName = "Beryllium";
 
-        /// <summary>The command that encrypts a password for Credentials:Password.</summary>
-        public const string ProtectCommand = "--protect";
-
-        /// <summary>The command that lists the events waiting in the pending-events database.</summary>
-        public const string PendingCommand = "--pending";
-
         public static void Main(string[] args)
         {
-            if (args is [ProtectCommand, .. var protectArgs])
+            if (args is [ProtectCommand.Name, .. var protectArgs])
             {
-                System.Environment.ExitCode = RunProtect(protectArgs, Console.In, Console.Out, Console.Error, interactive: !Console.IsInputRedirected);
+                System.Environment.ExitCode = ProtectCommand.Run(protectArgs, Console.In, Console.Out, Console.Error, interactive: !Console.IsInputRedirected);
                 return;
             }
 
-            if (args is [PendingCommand, .. var pendingArgs])
+            if (args is [PendingCommand.Name, .. var pendingArgs])
             {
-                System.Environment.ExitCode = RunPending(pendingArgs, Console.Out, Console.Error);
+                System.Environment.ExitCode = PendingCommand.Run(pendingArgs, Console.Out, Console.Error);
                 return;
             }
 
@@ -81,113 +72,12 @@ namespace Beryllium
             }
         }
 
-        /// <summary>The option of <c>--protect</c> that names a certificate (a thumbprint or a certificate file).</summary>
-        public const string CertificateOption = "--certificate";
-
-        /// <summary>
-        /// <c>Beryllium.exe --protect [--certificate &lt;thumbprint or .cer file&gt;]...</c>: without <c>--certificate</c>,
-        /// encrypts for the certificates in Beryllium:Encryption:Certificates (appsettings.json and the server settings file).
-        /// Returns the exit code.
-        /// </summary>
-        public static int RunProtect(string[] args, TextReader input, TextWriter output, TextWriter error, bool interactive,
-            IConfiguration? configuration = null)
-        {
-            List<string> names = [];
-            for (int i = 0; i < args.Length; i++)
-            {
-                if (args[i] == CertificateOption && i + 1 < args.Length)
-                {
-                    names.Add(args[++i]);
-                    continue;
-                }
-                error.WriteLine($"Unknown argument \"{args[i]}\". Usage: Beryllium.exe {ProtectCommand} [{CertificateOption} <thumbprint or .cer file>]...");
-                return 2;
-            }
-
-            if (names.Count == 0)
-            {
-                configuration ??= LoadServiceConfiguration();
-                EncryptionOptions encryption = new();
-                configuration.GetSection($"{Options.BerylliumOptions.SectionName}:Encryption").Bind(encryption);
-                names.AddRange(encryption.Certificates.Where(c => !string.IsNullOrWhiteSpace(c)));
-            }
-            if (names.Count == 0)
-            {
-                error.WriteLine($"No certificate to encrypt for. Set Beryllium:Encryption:Certificates (thumbprints or .cer files) " +
-                                $"in the settings, or pass {CertificateOption} <thumbprint or .cer file>.");
-                return 2;
-            }
-
-            List<X509Certificate2> certificates = [];
-            try
-            {
-                foreach (string name in names)
-                {
-                    certificates.Add(Options.ProtectedPassword.LoadCertificate(name));
-                }
-
-                return Protect(input, output, error, interactive, certificates);
-            }
-            catch (InvalidOperationException ex)
-            {
-                error.WriteLine(ex.Message);
-                return 2;
-            }
-            finally
-            {
-                certificates.ForEach(c => c.Dispose());
-            }
-        }
-
-        /// <summary>
-        /// <c>Beryllium.exe --pending</c>: events waiting per filter, and events set aside (poison_events), read from the
-        /// pending-events database of the configured folder. Works while the service runs. It takes no arguments: any is
-        /// refused, never ignored. Returns the exit code.
-        /// </summary>
-        public static int RunPending(string[] args, TextWriter output, TextWriter error, IConfiguration? configuration = null)
-        {
-            if (args.Length > 0)
-            {
-                error.WriteLine($"Unknown argument \"{args[0]}\". Usage: Beryllium.exe {PendingCommand}");
-                return 2;
-            }
-
-            configuration ??= LoadServiceConfiguration();
-            BerylliumOptions options = new();
-            configuration.GetSection(Options.BerylliumOptions.SectionName).Bind(options);
-            string directory = options.EffectivePendingEventsDirectory;
-            try
-            {
-                Dictionary<string, (int Pending, int Poison)>? counts = Monitoring.SpoolStore.CountsOf(directory);
-                if (counts is null)
-                {
-                    error.WriteLine($"No pending-events database in {directory}.");
-                    return 1;
-                }
-                output.WriteLine($"{System.IO.Path.Combine(directory, Monitoring.SpoolStore.DatabaseName)}");
-                output.WriteLine($"{"Filter",-24} {"Pending",8} {"Poison",8}");
-                List<string> names = [.. options.Filters.Select(f => f.Name).Union(counts.Keys)];
-                foreach (string name in names)
-                {
-                    (int pending, int poison) = counts.GetValueOrDefault(name);
-                    bool configured = options.Filters.Any(f => f.Name == name);
-                    output.WriteLine($"{name,-24} {pending,8} {poison,8}{(configured ? "" : "  (not configured)")}");
-                }
-                return 0;
-            }
-            catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException)
-            {
-                error.WriteLine($"Cannot read the pending-events database in {directory}: {ex.Message}");
-                return 2;
-            }
-        }
-
         /// <summary>
         /// The settings as the service would read them, without starting it. The content root is this exe's folder, as it is
-        /// for the service, so the commands work from any folder. Under <c>dotnet run</c> (the Development environment) it is
+        /// for the service, so the commands (<see cref="ProtectCommand"/>, <see cref="PendingCommand"/>) work from any folder. Under <c>dotnet run</c> (the Development environment) it is
         /// the current folder, the project's, as in <see cref="CreateHostBuilder"/>.
         /// </summary>
-        private static IConfiguration LoadServiceConfiguration()
+        internal static IConfiguration LoadServiceConfiguration()
         {
             bool development = System.Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT") == Environments.Development;
             using IHost host = Host.CreateDefaultBuilder()
@@ -197,73 +87,6 @@ namespace Beryllium
                 .Build();
             IConfiguration configuration = host.Services.GetRequiredService<IConfiguration>();
             return new ConfigurationBuilder().AddInMemoryCollection(configuration.AsEnumerable()).Build(); // outlives the host
-        }
-
-        /// <summary>
-        /// Reads a password (typed twice without echo, or one line from redirected input) and writes the value for
-        /// Credentials:Password, encrypted for <paramref name="certificates"/>. Returns the exit code.
-        /// </summary>
-        public static int Protect(TextReader input, TextWriter output, TextWriter error, bool interactive,
-            IReadOnlyCollection<System.Security.Cryptography.X509Certificates.X509Certificate2> certificates)
-        {
-            string? password;
-            if (interactive)
-            {
-                error.Write("Password: ");
-                password = ReadHidden();
-                error.Write("Again: ");
-                if (ReadHidden() != password)
-                {
-                    error.WriteLine("The passwords differ; nothing was written.");
-                    return 1;
-                }
-            }
-            else
-            {
-                // Windows PowerShell starts piped text with a byte-order mark; it is never part of the password.
-                password = input.ReadLine()?.TrimStart('\uFEFF');
-            }
-
-            if (string.IsNullOrEmpty(password))
-            {
-                error.WriteLine("No password given; nothing was written.");
-                return 1;
-            }
-            output.WriteLine(Options.ProtectedPassword.Protect(password, certificates));
-            if (interactive)
-            {
-                error.WriteLine("Put this value in Credentials:Password or WriterAccount:Password. Only accounts that can use the private key of " +
-                                string.Join(" or ", certificates.Select(Options.ProtectedPassword.Describe)) + " can decrypt it.");
-            }
-
-            return 0;
-        }
-
-        private static string ReadHidden()
-        {
-            StringBuilder text = new();
-            while (true)
-            {
-                ConsoleKeyInfo key = Console.ReadKey(intercept: true);
-                if (key.Key == ConsoleKey.Enter)
-                {
-                    break;
-                }
-
-                if (key.Key == ConsoleKey.Backspace)
-                {
-                    if (text.Length > 0)
-                    {
-                        text.Length--;
-                    }
-                }
-                else if (!char.IsControl(key.KeyChar))
-                {
-                    _ = text.Append(key.KeyChar);
-                }
-            }
-            Console.Error.WriteLine();
-            return text.ToString();
         }
 
         /// <summary>Logs where the settings came from.</summary>

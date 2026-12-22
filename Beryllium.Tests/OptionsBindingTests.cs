@@ -68,13 +68,6 @@ namespace Beryllium.Tests
             Assert.Equal(["inetOrgPerson", "Person"], Assert.Single(options.Filters).ObjectClass);
         }
 
-        [Theory]
-        [InlineData(SearchScope.Base, 0)]
-        [InlineData(SearchScope.OneLevel, 1)]
-        [InlineData(SearchScope.Subtree, 2)]
-        public void Scope_maps_to_ldap_constants(SearchScope scope, int expected) =>
-            Assert.Equal(expected, scope.ToLdapScope());
-
         private static Dictionary<string, string?> Minimal(params (string Key, string Value)[] more)
         {
             Dictionary<string, string?> values = new()

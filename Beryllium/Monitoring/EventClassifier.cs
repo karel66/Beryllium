@@ -93,12 +93,8 @@ namespace Beryllium.Monitoring
             return parent is null ? newName : $"{newName},{parent}";
         }
 
-        private static bool IsPasswordAttribute(string attribute, ISet<string> passwordAttributes)
-        {
-            string name = BerylliumOptions.CanonicalAttribute(attribute);
-            return passwordAttributes.Contains(name)
-                || (name == "userPassword" && passwordAttributes.Contains(BerylliumOptions.UserPasswordOid));
-        }
+        private static bool IsPasswordAttribute(string attribute, ISet<string> passwordAttributes) =>
+            passwordAttributes.Contains(BerylliumOptions.CanonicalAttribute(attribute));
 
         private static bool IsOtherDn(string? name, string dn) =>
             !string.IsNullOrEmpty(name) && name.Contains('=') && DN.Parent(name) is not null && !DN.Comparer.Equals(name, dn);

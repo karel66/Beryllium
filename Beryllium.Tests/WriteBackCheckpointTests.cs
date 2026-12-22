@@ -87,7 +87,8 @@ namespace Beryllium.Tests
         /// <summary>Hands one event to the filter's worker and stops the service at the write-back's first wait.</summary>
         private async Task StopDuringWriteBackAsync(HandlerResponse response)
         {
-            using EventSpool spool = new(this._dir, NullLogger.Instance, Filter.Name);
+            using SpoolStore store = new(this._dir, NullLogger.Instance);
+            EventSpool spool = store.For(Filter.Name);
             using CancellationTokenSource stop = new();
             using FilterWorker worker = new(Filter, this.Handler(response, stop), NullLogger.Instance, stop, spool);
             worker.Start();
@@ -100,7 +101,8 @@ namespace Beryllium.Tests
         /// <summary>Starts again: the filter's worker handles what is left on disk.</summary>
         private async Task RestartAsync(HandlerResponse response)
         {
-            using EventSpool spool = new(this._dir, NullLogger.Instance, Filter.Name);
+            using SpoolStore store = new(this._dir, NullLogger.Instance);
+            EventSpool spool = store.For(Filter.Name);
             using CancellationTokenSource stop = new();
             using FilterWorker worker = new(Filter, this.Handler(response), NullLogger.Instance, stop, spool);
             Assert.Equal(1, worker.RestorePending(spool));
@@ -113,7 +115,8 @@ namespace Beryllium.Tests
 
         private List<PendingEvent> Saved()
         {
-            using EventSpool spool = new(this._dir, NullLogger.Instance, Filter.Name);
+            using SpoolStore store = new(this._dir, NullLogger.Instance);
+            EventSpool spool = store.For(Filter.Name);
             return spool.Load();
         }
 
@@ -149,8 +152,9 @@ namespace Beryllium.Tests
             // The rename gets no answer; the service stops while it waits for one.
             bool hang = true;
             this._directory.Hangs = op => hang && op.StartsWith("rename ", StringComparison.Ordinal);
-            using (EventSpool spool = new(this._dir, NullLogger.Instance, Filter.Name))
+            using (SpoolStore store = new(this._dir, NullLogger.Instance))
             {
+                EventSpool spool = store.For(Filter.Name);
                 using CancellationTokenSource stop = new();
                 using FilterWorker worker = new(Filter, this.Handler(Response), NullLogger.Instance, stop, spool);
                 worker.Start();

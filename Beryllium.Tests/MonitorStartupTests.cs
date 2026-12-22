@@ -78,7 +78,8 @@ namespace Beryllium.Tests
             Assert.True(second.Disposed);
             LogLine error = Assert.Single(logger.Lines, static l => l.Exception?.Message == "dispose failed");
             Assert.Equal("first", error.Filter);
-            using EventSpool spool = new(this._dir, NullLogger.Instance, "first"); // the folder is no longer locked
+            using SpoolStore store = new(this._dir, NullLogger.Instance); // the folder is no longer locked
+            EventSpool spool = store.For("first");
         }
     }
 }

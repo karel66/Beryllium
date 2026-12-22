@@ -64,7 +64,8 @@ namespace Beryllium.Tests
             Assert.True(sw.Elapsed < TimeSpan.FromSeconds(3), $"Shutdown took {sw.Elapsed}, expected immediate cancellation.");
 
             // Both the in-flight event and the buffered second event remain on disk for the next run.
-            using EventSpool spool = new(this._dir, NullLogger.Instance, "users");
+            using SpoolStore store = new(this._dir, NullLogger.Instance);
+            EventSpool spool = store.For("users");
             Assert.Equal(["cn=first,ou=users,o=x", "cn=second,ou=users,o=x"], spool.Load().Select(e => e.Change.Dn));
         }
 
@@ -962,8 +963,9 @@ namespace Beryllium.Tests
                 PendingEventsDirectory = this._dir,
                 Filters = [new() { Name = "users", BaseDn = "ou=users,o=x" }],
             };
-            using (EventSpool spool = new(this._dir, NullLogger.Instance, "users"))
+            using (SpoolStore store = new(this._dir, NullLogger.Instance))
             {
+                EventSpool spool = store.For("users");
                 spool.Add(PendingEvent.From(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData),
                     new ClassifiedEvent(DirectoryChangeType.Add, "cn=jane,ou=users,o=x", null, null), DateTimeOffset.UtcNow));
             }

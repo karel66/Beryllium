@@ -1,4 +1,3 @@
-using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 
 using Beryllium.Diagnostics;
@@ -148,7 +147,7 @@ namespace Beryllium.Ldap
                         Return(connection);
                         return;
                     }
-                    catch (LdapException ex) when (!IsConnectionError(ex) && !cancellationToken.IsCancellationRequested)
+                    catch (LdapException ex) when (!LdapErrors.IsConnectionError(ex) && !cancellationToken.IsCancellationRequested)
                     {
                         Return(connection);
                         throw;
@@ -158,13 +157,13 @@ namespace Beryllium.Ldap
                         // Broken, or stopped while a request was out: its state is unknown, so it is not used again. A
                         // request may still be under way on it, so the caller does not wait for it to close.
                         Close(connection, wait: false);
-                        if (attempt > 1 || !IsConnectionError(ex) || cancellationToken.IsCancellationRequested)
+                        if (attempt > 1 || !LdapErrors.IsConnectionError(ex) || cancellationToken.IsCancellationRequested)
                         {
                             throw;
                         }
                         this._metrics?.PoolReconnected(this._dn!, "connection-error");
                         this._logger.LogWarning("LDAP connection of {Account} failed ({Error}); trying again on a new connection",
-                            this._dn, Describe(ex));
+                            this._dn, LdapErrors.Describe(ex));
                     }
                 }
             }
@@ -173,17 +172,6 @@ namespace Beryllium.Ldap
                 _ = this._slots.Release();
             }
         }
-
-        /// <summary>
-        /// Errors of the connection rather than of the operation: the server or network dropped it (idle timeout,
-        /// firewall, server restart) or it timed out.
-        /// </summary>
-        public static bool IsConnectionError(Exception ex) => ex switch
-        {
-            LdapException ldap => ldap.ResultCode is LdapException.ServerDown or LdapException.ConnectError or LdapException.LdapTimeout,
-            IOException or SocketException or ObjectDisposedException => true,
-            _ => false,
-        };
 
         /// <summary>Open connections, busy and idle, with the account (for the metrics); null without one.</summary>
         public (string Account, int Busy, int Idle)? Snapshot()
@@ -244,7 +232,7 @@ namespace Beryllium.Ldap
                     Close(candidate.Connection, wait: false);
                     this._metrics?.PoolReconnected(this._dn!, "stale");
                     this._logger.LogInformation("Idle LDAP connection of {Account} no longer works ({Error}); opening a new one",
-                        this._dn, Describe(ex));
+                        this._dn, LdapErrors.Describe(ex));
                 }
                 catch
                 {
@@ -308,7 +296,7 @@ namespace Beryllium.Ldap
                         this._bindRefusedAt = this._time.GetTimestamp();
                     }
                     this._logger.LogError("eDirectory refused the bind as {Account} ({Error}); write-back does not bind as it again for {Pause}. " +
-                        "Check the WriterAccount's Password and whether the account is locked or expired.", this._dn, Describe(ex), this._bindPause);
+                        "Check the WriterAccount's Password and whether the account is locked or expired.", this._dn, LdapErrors.Describe(ex), this._bindPause);
                 }
                 throw;
             }
@@ -433,8 +421,6 @@ namespace Beryllium.Ldap
                 this._logger.LogDebug("Closed {Count} idle LDAP connection(s) of {Account}", expired.Count, this._dn);
             }
         }
-
-        private static string Describe(Exception ex) => ex is LdapException ldap ? $"{ldap.ResultCode} {ldap.Message}" : ex.Message;
 
         public void Dispose()
         {

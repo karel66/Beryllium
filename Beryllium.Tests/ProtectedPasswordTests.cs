@@ -1,5 +1,6 @@
 using System.Security.Cryptography.X509Certificates;
 
+using Beryllium.Commands;
 using Beryllium.Options;
 
 using Microsoft.Extensions.Configuration;
@@ -105,7 +106,7 @@ namespace Beryllium.Tests
             File.WriteAllBytes(cer, certificate.Export(X509ContentType.Cert));
             StringWriter output = new();
 
-            int exit = Program.RunProtect([Program.CertificateOption, cer], new StringReader("s3cr3t\n"), output, new StringWriter(),
+            int exit = ProtectCommand.Run([ProtectCommand.CertificateOption, cer], new StringReader("s3cr3t\n"), output, new StringWriter(),
                 interactive: false);
 
             Assert.Equal(0, exit);
@@ -116,7 +117,7 @@ namespace Beryllium.Tests
         public void A_byte_order_mark_from_piped_input_is_not_part_of_the_password()
         {
             StringWriter output = new();
-            Assert.Equal(0, Program.Protect(new StringReader("\uFEFFs3cr3t\r\n"), output, new StringWriter(), interactive: false,
+            Assert.Equal(0, ProtectCommand.Encrypt(new StringReader("\uFEFFs3cr3t\r\n"), output, new StringWriter(), interactive: false,
                 [TestCertificates.Default]));
             Assert.Equal("s3cr3t", ProtectedPassword.Unprotect(output.ToString().Trim()));
         }
@@ -133,7 +134,7 @@ namespace Beryllium.Tests
             }).Build();
             StringWriter output = new();
 
-            Assert.Equal(0, Program.RunProtect([], new StringReader("s3cr3t\n"), output, new StringWriter(), interactive: false, settings));
+            Assert.Equal(0, ProtectCommand.Run([], new StringReader("s3cr3t\n"), output, new StringWriter(), interactive: false, settings));
             Assert.Equal("s3cr3t", ProtectedPassword.Unprotect(output.ToString().Trim(), [certificate]));
         }
 
@@ -143,10 +144,10 @@ namespace Beryllium.Tests
             StringWriter error = new();
             IConfigurationRoot empty = new ConfigurationBuilder().Build();
 
-            Assert.Equal(2, Program.RunProtect([], new StringReader("s3cr3t\n"), new StringWriter(), error, interactive: false, empty));
+            Assert.Equal(2, ProtectCommand.Run([], new StringReader("s3cr3t\n"), new StringWriter(), error, interactive: false, empty));
             Assert.Contains("Beryllium:Encryption:Certificates", error.ToString());
 
-            Assert.Equal(2, Program.RunProtect(["--other"], new StringReader("s3cr3t\n"), new StringWriter(), error, interactive: false, empty));
+            Assert.Equal(2, ProtectCommand.Run(["--other"], new StringReader("s3cr3t\n"), new StringWriter(), error, interactive: false, empty));
             Assert.Contains("Unknown argument \"--other\"", error.ToString());
         }
 
@@ -165,13 +166,13 @@ namespace Beryllium.Tests
             StringWriter output = new();
             StringWriter error = new();
 
-            int exit = Program.Protect(new StringReader("s3cr3t\n"), output, error, interactive: false, [TestCertificates.Default]);
+            int exit = ProtectCommand.Encrypt(new StringReader("s3cr3t\n"), output, error, interactive: false, [TestCertificates.Default]);
 
             Assert.Equal(0, exit);
             string value = output.ToString().Trim();
             Assert.DoesNotContain("s3cr3t", value);
             Assert.Equal("s3cr3t", ProtectedPassword.Unprotect(value));
-            Assert.Equal(1, Program.Protect(new StringReader(""), new StringWriter(), error, interactive: false, [TestCertificates.Default]));
+            Assert.Equal(1, ProtectCommand.Encrypt(new StringReader(""), new StringWriter(), error, interactive: false, [TestCertificates.Default]));
         }
 
         [Fact]
