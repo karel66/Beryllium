@@ -433,5 +433,43 @@ namespace Beryllium.Tests
 
             Assert.Empty(this._directory.Applied);
         }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task A_modify_that_names_the_attribute_by_OID_is_checked_by_its_values(bool applied)
+        {
+            this._directory.Aliases["2.5.4.42"] = "givenName"; // a read returns the schema name
+            this._directory.SetValues(Jane, "givenName", "Jan");
+            this._directory.SetValues(Jane, "title", "Engineer");
+            this._directory.FailOnce("modify ", LdapException.ServerDown, afterApply: applied);
+            PluginFilterHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane,
+                [AttributeModification.Delete("2.5.4.42"), AttributeModification.Delete("title", "Engineer")])));
+            if (!applied)
+            {
+                this._directory.SetValues(Jane, "title"); // something else removed it, so the second try fails
+            }
+
+            await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+            Assert.Equal(applied ? [] : ["Jan"], this._directory.ValuesOf(Jane, "givenName"));
+            Assert.Equal(applied ? 1 : 0, this.Records("applied"));
+            Assert.Equal(applied ? 0 : 1, this.Records("failed"));
+        }
+
+        [Fact]
+        public async Task A_replace_by_OID_whose_answer_was_lost_counts_as_done()
+        {
+            this._directory.Aliases["2.5.4.42"] = "givenName";
+            this._directory.SetValues(Jane, "givenName", "Jan");
+            this._directory.SetValues(Jane, "title", "Engineer");
+            this._directory.FailOnce("modify ", LdapException.ServerDown, afterApply: true);
+            PluginFilterHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane,
+                [AttributeModification.Replace("2.5.4.42", "Jane"), AttributeModification.Delete("title", "Engineer")])));
+
+            await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+            Assert.Equal(1, this.Records("applied"));
+        }
     }
 }

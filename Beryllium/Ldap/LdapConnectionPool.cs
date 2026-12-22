@@ -136,7 +136,11 @@ namespace Beryllium.Ldap
                 {
                     ObjectDisposedException.ThrowIf(this._disposed, this);
                     ThrowIfBindPaused();
-                    IPooledLdapConnection connection = await TakeAsync(cancellationToken);
+                    // Not an idle one the second time: whatever broke the first connection has likely broken those too, and
+                    // one idle for less than ValidateAfterSeconds is not checked.
+                    IPooledLdapConnection connection = attempt == 1
+                        ? await TakeAsync(cancellationToken)
+                        : await OpenNewAsync(cancellationToken);
                     try
                     {
                         TimedConnection timed = this._timed.GetValue(connection, c => new TimedConnection(c, this._operationTimeout, this._time));

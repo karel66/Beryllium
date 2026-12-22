@@ -65,11 +65,67 @@ namespace Beryllium.Ldap
         {
             string start = dn.TrimStart();
             string trimmed = start.TrimEnd();
-            return trimmed.Length < start.Length && IsEscaped(trimmed, trimmed.Length) ? start[..(trimmed.Length + 1)] : trimmed;
+            return trimmed.Length < start.Length && start[trimmed.Length] == ' ' && IsEscaped(trimmed, trimmed.Length) ? start[..(trimmed.Length + 1)] : trimmed;
         }
 
-        /// <summary>True for LDAP-style names (cn=x,o=y); false for NDS backslash or dotted names.</summary>
-        public static bool LooksLikeLdapDn(string dn) => dn.Contains('=') && !dn.StartsWith('\\');
+        /// <summary>
+        /// True for LDAP-style names (cn=x,o=y), where every part has a type and a value; false for NDS backslash or dotted
+        /// names, also typed ones (.CN=x.O=y or CN=x.O=y), and for malformed DNs. Dots in values are fine (cn=jane.doe,o=y).
+        /// </summary>
+        public static bool LooksLikeLdapDn(string dn)
+        {
+            if (IsEscaped(dn, dn.Length))
+            {
+                return false; // nothing follows the last backslash
+            }
+            string[] rdns = [.. SplitUnescaped(dn, ',')];
+            return rdns.All(static rdn => SplitUnescaped(rdn, '+').All(IsAva)) && !(rdns.Length == 1 && HasTypedDottedPart(dn));
+        }
+
+        /// <summary>type=value: a type of letters, digits, '-' and, in an OID, '.'; and a value that is not empty.</summary>
+        private static bool IsAva(string ava)
+        {
+            int equals = FirstUnescaped(ava, '=');
+            if (equals < 0)
+            {
+                return false;
+            }
+            ReadOnlySpan<char> type = ava.AsSpan(0, equals).Trim();
+            if (type.IsEmpty || !char.IsAsciiLetterOrDigit(type[0]) || ava.AsSpan(equals + 1).Trim().IsEmpty)
+            {
+                return false;
+            }
+            foreach (char c in type)
+            {
+                if (!char.IsAsciiLetterOrDigit(c) && c is not ('-' or '.'))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>Whether ".type=" follows the first value, as in CN=a1.OU=accounts.O=sys.</summary>
+        private static bool HasTypedDottedPart(string dn)
+        {
+            for (int i = dn.IndexOf('=') + 1; i < dn.Length; i++)
+            {
+                if (dn[i] != '=' || IsEscaped(dn, i))
+                {
+                    continue;
+                }
+                int typeStart = i;
+                while (char.IsAsciiLetter(dn[typeStart - 1]))
+                {
+                    typeStart--;
+                }
+                if (typeStart < i && dn[typeStart - 1] == '.')
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
 
         private static void NormalizeRdn(string rdn, StringBuilder sb)
         {

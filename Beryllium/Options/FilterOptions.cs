@@ -90,6 +90,18 @@ namespace Beryllium.Options
                 yield return $"{at}:BaseDn (filter \"{this.Name}\"): \"{this.BaseDn}\" is not an LDAP DN (ou=unit,o=org).";
             }
 
+            if (!Enum.IsDefined(this.Scope))
+            {
+                yield return $"{at}:Scope (filter \"{this.Name}\"): {this.Scope} is not one of {string.Join(", ", Enum.GetNames<SearchScope>())}.";
+            }
+            if (this.ChangeTypes == 0 || (this.ChangeTypes & ~ChangeTypes.All) != 0)
+            {
+                yield return $"{at}:ChangeTypes (filter \"{this.Name}\"): {this.ChangeTypes} is not one or more of {string.Join(", ", Enum.GetNames<ChangeTypes>())}.";
+            }
+            if (this.Attributes.Any(static a => string.IsNullOrWhiteSpace(a) || a.Trim() != a))
+            {
+                yield return $"{at}:Attributes (filter \"{this.Name}\"): names must not be blank or begin or end with spaces; such a name matches no attribute.";
+            }
             if (this.ObjectClass.Any(static c => string.IsNullOrWhiteSpace(c) || c.Trim() != c))
             {
                 yield return $"{at}:ObjectClass (filter \"{this.Name}\"): names must not be blank or begin or end with spaces; such a name matches no entry.";

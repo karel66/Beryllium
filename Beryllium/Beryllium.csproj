@@ -20,30 +20,20 @@
     <ProjectReference Include="..\Beryllium.Tests.Plugin\Beryllium.Tests.Plugin.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
-  <Target Name="CopyTestPlugin" AfterTargets="Build" Condition="'$(Configuration)' == 'Debug'">
-    <MSBuild Projects="..\Beryllium.Tests.Plugin\Beryllium.Tests.Plugin.csproj" Targets="GetTargetPath">
-      <Output TaskParameter="TargetOutputs" ItemName="TestPluginAssembly" />
-    </MSBuild>
-    <ItemGroup>
-      <TestPluginFile Include="@(TestPluginAssembly)" />
-      <TestPluginFile Include="@(TestPluginAssembly->'%(RootDir)%(Directory)Beryllium.Tests.Plugin.deps.json')" />
-      <TestPluginFile Include="@(TestPluginAssembly->'%(RootDir)%(Directory)Beryllium.API.dll')" />
-    </ItemGroup>
-    <Copy SourceFiles="@(TestPluginFile)" DestinationFolder="$(OutDir)Handlers\Beryllium.Tests.Plugin" SkipUnchangedFiles="true" />
-  </Target>
+  <Import Project="..\Beryllium.Tests.Plugin\CopyTestPlugin.targets" Condition="'$(Configuration)' == 'Debug'" />
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
-    <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
-    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="11.0.1" />
-    <PackageReference Include="Novell.Directory.Ldap.NETStandard" Version="4.1.0" />
-    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
-    <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
-    <PackageReference Include="Serilog.Extensions.Hosting" Version="11.0.1" />
-    <PackageReference Include="Serilog.Sinks.Console" Version="6.1.2" />
-    <PackageReference Include="Serilog.Sinks.File" Version="8.0.0" />
-    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="11.0.1" />
-    <PackageReference Include="System.Text.Json" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" />
+    <PackageReference Include="Novell.Directory.Ldap.NETStandard" />
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" />
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
+    <PackageReference Include="Serilog.Extensions.Hosting" />
+    <PackageReference Include="Serilog.Sinks.Console" />
+    <PackageReference Include="Serilog.Sinks.File" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" />
+    <PackageReference Include="System.Text.Json" />
   </ItemGroup>
 </Project>
 

@@ -81,5 +81,44 @@ namespace Beryllium.Tests
             Assert.True(string.IsNullOrEmpty(options.Credentials?.Password));
             Assert.True(new Beryllium.Options.SettingsValidator().Validate(null, options).Failed);
         }
+
+        [Fact]
+        public void A_server_file_with_one_filter_gives_exactly_that_filter_over_the_shipped_settings()
+        {
+            // Lists merge by position, so anything in a shipped list would stay behind the server's items.
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "appsettings.json"), Path.Combine(this.AppFolder, "appsettings.json"), overwrite: true);
+            Directory.CreateDirectory(Path.Combine(this._root, "config"));
+            File.WriteAllText(Path.Combine(this._root, "config", "appsettings.json"), $$"""
+            { "Beryllium": { "Host": "server", "EventTypes": [ "AddValue" ], "PasswordAttributes": [ "userPassword" ], "IgnoredAttributes": [ "loginTime" ],
+              "Filters": [ { "Name": "passwords", "BaseDn": "o=org", "ChangeTypes": "PasswordChange", "Assembly": "{{TestPlugin.Name}}" } ] } }
+            """);
+
+            using IHost host = Build();
+            IConfiguration config = host.Services.GetRequiredService<IConfiguration>();
+            BerylliumOptions options = new();
+            config.GetSection(BerylliumOptions.SectionName).Bind(options);
+
+            FilterOptions filter = Assert.Single(options.Filters);
+            Assert.Equal("passwords", filter.Name);
+            Assert.Empty(filter.ObjectClass);
+            Assert.Empty(filter.Attributes);
+            Assert.Equal([Ldap.EdirEventType.AddValue], options.EffectiveEventTypes);
+            Assert.Equal(["userPassword"], options.EffectivePasswordAttributes);
+            Assert.Equal(["loginTime"], options.EffectiveIgnoredAttributes);
+            Assert.True(new SettingsValidator(configuration: config).Validate(null, options).Succeeded);
+        }
+
+        [Fact]
+        public void Shipped_lists_are_empty_and_mean_the_defaults()
+        {
+            BerylliumOptions options = new();
+            new ConfigurationBuilder().AddJsonFile(Path.Combine(AppContext.BaseDirectory, "appsettings.json")).Build()
+                .GetSection(BerylliumOptions.SectionName).Bind(options);
+
+            Assert.Empty(options.Filters);
+            Assert.Equal(BerylliumOptions.DefaultEventTypes, options.EffectiveEventTypes);
+            Assert.Equal(BerylliumOptions.DefaultPasswordAttributes, options.EffectivePasswordAttributes);
+            Assert.Equal(["modifyTimestamp", "modifiersName", "loginTime", "lastLoginTime"], options.EffectiveIgnoredAttributes);
+        }
     }
 }

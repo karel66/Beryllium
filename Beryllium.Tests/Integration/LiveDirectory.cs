@@ -40,6 +40,9 @@ namespace Beryllium.Tests.Integration
             return options;
         }
 
+        /// <summary>Longest wait for one step of cleaning up; deleting an entry eDirectory is still moving is retried for 30 s.</summary>
+        public static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(60);
+
         /// <summary>The entry the temporary containers are created under.</summary>
         public static string TempParent(IConfiguration config)
         {
@@ -69,28 +72,42 @@ namespace Beryllium.Tests.Integration
         /// <summary>Deletes <paramref name="root"/> and everything under it, deepest entries first. Missing entries are fine.</summary>
         public static async Task DeleteTreeAsync(LdapConnection connection, string root, ITestOutputHelper? output)
         {
-            List<string> dns = [];
+            List<string> dns;
             try
             {
-                ILdapSearchResults results = await connection.SearchAsync(root, LdapConnection.ScopeSub, "(objectClass=*)", ["1.1"],
-                    false, LdapConnectionFactory.SearchConstraints, CancellationToken.None);
-                while (await results.HasMoreAsync(CancellationToken.None))
-                {
-                    try { dns.Add((await results.NextAsync(CancellationToken.None)).Dn); }
-                    catch (LdapReferralException) { }
-                }
+                dns = await LdapConnectionFactory.Limited(token => EntriesUnderAsync(connection, root, token),
+                    connection, CleanupTimeout, "clean-up search", CancellationToken.None);
             }
             catch (LdapException ex) when (ex.ResultCode == LdapException.NoSuchObject)
             {
                 return;
             }
+            catch (Exception ex) when (ex is LdapException or IOException or System.Net.Sockets.SocketException)
+            {
+                // Reported, not thrown: it would hide why the test itself failed.
+                output?.WriteLine($"Cleanup: could not search {root}, which is left behind: {ex.Message}");
+                return;
+            }
 
             foreach (string dn in dns.OrderByDescending(Depth))
             {
-                try { await DeleteAsync(connection, dn, CancellationToken.None); }
+                try { await LdapConnectionFactory.Limited(token => DeleteAsync(connection, dn, token), connection, CleanupTimeout, "clean-up delete", CancellationToken.None); }
                 catch (LdapException ex) when (ex.ResultCode == LdapException.NoSuchObject) { }
                 catch (LdapException ex) { output?.WriteLine($"Cleanup: could not delete {dn}: {ex.ResultCode} {ex.Message}"); }
             }
+        }
+
+        private static async Task<List<string>> EntriesUnderAsync(LdapConnection connection, string root, CancellationToken ct)
+        {
+            List<string> dns = [];
+            ILdapSearchResults results = await connection.SearchAsync(root, LdapConnection.ScopeSub, "(objectClass=*)", ["1.1"],
+                false, LdapConnectionFactory.SearchConstraints, ct);
+            while (await results.HasMoreAsync(ct))
+            {
+                try { dns.Add((await results.NextAsync(ct)).Dn); }
+                catch (LdapReferralException) { }
+            }
+            return dns;
         }
 
         private static int Depth(string dn)

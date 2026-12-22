@@ -275,7 +275,13 @@ namespace Beryllium.Handlers
             {
                 return null;
             }
-            return entry.GetAttributeSet().TryGetValue(attribute, out LdapAttribute? values) ? values.Size() : 0;
+            LdapAttributeSet attributes = entry.GetAttributeSet();
+            if (attributes.TryGetValue(attribute, out LdapAttribute? values))
+            {
+                return values.Size();
+            }
+            // Asked for by OID or another of its names, the attribute comes back under its schema name. Only one was asked for.
+            return attributes.Count == 1 ? attributes.Single().Value.Size() : 0;
         }
 
         private static bool Contains(IEnumerable<byte[]> values, byte[] value) => values.Any(v => v.AsSpan().SequenceEqual(value));

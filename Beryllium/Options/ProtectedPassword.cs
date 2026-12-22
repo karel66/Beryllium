@@ -66,7 +66,7 @@ namespace Beryllium.Options
         /// was made for (tests use this to choose the certificates).
         /// </summary>
         internal static string Unprotect(string value, IEnumerable<X509Certificate2> certificates) =>
-            Unprotect(value, id => certificates.FirstOrDefault(c => Matches(c, id)));
+            Unprotect(value, id => certificates.FirstOrDefault(c => Matches(c, id)) is { } found ? new X509Certificate2(found) : null);
 
         /// <summary>Why this account cannot decrypt <paramref name="value"/>, or null when it can.</summary>
         public static string? Problem(string value)
@@ -96,9 +96,7 @@ namespace Beryllium.Options
                 return X509CertificateLoader.LoadCertificateFromFile(fileOrThumbprint);
             }
 
-            // Thumbprints copied from the certificate dialog often carry spaces and an invisible left-to-right mark.
-            string thumbprint = new([.. fileOrThumbprint.Where(Uri.IsHexDigit)]);
-            if (thumbprint.Length != 40)
+            if (NormalizeThumbprint(fileOrThumbprint) is not { } thumbprint)
             {
                 throw new InvalidOperationException($"\"{fileOrThumbprint}\" is neither a certificate file nor a certificate thumbprint (40 hex digits).");
             }
@@ -107,7 +105,10 @@ namespace Beryllium.Options
             {
                 using X509Store store = new(StoreName.My, location);
                 store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
-                if (store.Certificates.Find(X509FindType.FindByThumbprint, thumbprint, validOnly: false) is [var found, ..])
+                X509Certificate2Collection certificates = store.Certificates;
+                X509Certificate2? found = certificates.FirstOrDefault(c => string.Equals(c.Thumbprint, thumbprint, StringComparison.OrdinalIgnoreCase));
+                DisposeAllBut(certificates, found);
+                if (found is not null)
                 {
                     return found;
                 }
@@ -115,6 +116,30 @@ namespace Beryllium.Options
             throw new InvalidOperationException($"No certificate with thumbprint {thumbprint} in LocalMachine\\My or CurrentUser\\My.");
         }
 
+        /// <summary>
+        /// The 40 hex digits of a SHA-1 certificate thumbprint, or null when <paramref name="thumbprint"/> is not one.
+        /// Those copied from the certificate dialog often carry spaces and an invisible left-to-right mark; other tools
+        /// put ':' or '-' between the bytes.
+        /// </summary>
+        internal static string? NormalizeThumbprint(string thumbprint)
+        {
+            string digits = new([.. thumbprint.Where(static c => !char.IsWhiteSpace(c) && c is not (':' or '-')
+                && char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format)]);
+            return digits.Length == 40 && digits.All(char.IsAsciiHexDigit) ? digits : null;
+        }
+
+        private static void DisposeAllBut(X509Certificate2Collection certificates, X509Certificate2? kept)
+        {
+            foreach (X509Certificate2 certificate in certificates)
+            {
+                if (!ReferenceEquals(certificate, kept))
+                {
+                    certificate.Dispose();
+                }
+            }
+        }
+
+        /// <param name="find">Gives the installed certificate of a recipient; it is disposed here.</param>
         private static string Unprotect(string value, Func<X509IssuerSerial, X509Certificate2?> find)
         {
             value = value.Trim();
@@ -135,7 +160,10 @@ namespace Beryllium.Options
                 throw new InvalidOperationException("the value is damaged (not a complete Beryllium.exe --protect output). Run --protect again.", ex);
             }
 
+            // Any one of the certificates is enough: one that is here but cannot be used (its key was not imported, or the
+            // account has no access to it) must not stop the next from being tried, as while certificates are replaced.
             List<string> wanted = [];
+            InvalidOperationException? unusable = null;
             foreach (RecipientInfo recipient in envelope.RecipientInfos)
             {
                 if (recipient.RecipientIdentifier.Value is not X509IssuerSerial id)
@@ -143,7 +171,7 @@ namespace Beryllium.Options
                     continue;
                 }
 
-                X509Certificate2? certificate = find(id);
+                using X509Certificate2? certificate = find(id);
                 if (certificate is null)
                 {
                     wanted.Add($"serial number {id.SerialNumber} issued by {id.IssuerName}");
@@ -155,9 +183,10 @@ namespace Beryllium.Options
                 catch (CryptographicException) { key = null; } // "Keyset does not exist": no access to the key
                 if (key is null)
                 {
-                    throw new InvalidOperationException(
+                    unusable ??= new InvalidOperationException(
                         $"the account {Account()} cannot use the private key of certificate {Describe(certificate)}. " +
                         "Grant it read access in certlm.msc (the certificate's All Tasks, Manage Private Keys).");
+                    continue;
                 }
 
                 using (key)
@@ -168,23 +197,25 @@ namespace Beryllium.Options
                     }
                     catch (CryptographicException ex)
                     {
-                        throw new InvalidOperationException($"decrypting with certificate {Describe(certificate)} failed: {ex.Message}", ex);
+                        unusable ??= new InvalidOperationException($"decrypting with certificate {Describe(certificate)} failed: {ex.Message}", ex);
+                        continue;
                     }
                 }
                 return Encoding.UTF8.GetString(envelope.ContentInfo.Content);
             }
-            throw new InvalidOperationException(
+            throw unusable ?? new InvalidOperationException(
                 $"it was made for a certificate that is not installed here ({string.Join("; ", wanted)}). " +
                 "Install that certificate with its private key in LocalMachine\\My, or run Beryllium.exe --protect for this server's certificate.");
         }
 
+        /// <summary>The installed certificate <paramref name="id"/> names, for the caller to dispose; null when there is none.</summary>
         private static X509Certificate2? FindCertificate(X509IssuerSerial id)
         {
             lock (ExtraCertificates)
             {
                 if (ExtraCertificates.FirstOrDefault(c => Matches(c, id)) is { } extra)
                 {
-                    return extra;
+                    return new X509Certificate2(extra);
                 }
             }
 
@@ -194,8 +225,11 @@ namespace Beryllium.Options
                 try { store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly); }
                 catch (CryptographicException) { continue; }
                 // Prefer a copy that has the private key, when the same certificate is there twice.
-                List<X509Certificate2> matches = [.. store.Certificates.Where(c => Matches(c, id))];
-                if ((matches.FirstOrDefault(c => c.HasPrivateKey) ?? matches.FirstOrDefault()) is { } found)
+                X509Certificate2Collection certificates = store.Certificates;
+                List<X509Certificate2> matches = [.. certificates.Where(c => Matches(c, id))];
+                X509Certificate2? found = matches.FirstOrDefault(static c => c.HasPrivateKey) ?? matches.FirstOrDefault();
+                DisposeAllBut(certificates, found);
+                if (found is not null)
                 {
                     return found;
                 }

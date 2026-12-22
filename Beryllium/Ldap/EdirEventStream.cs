@@ -20,7 +20,9 @@ namespace Beryllium.Ldap
         private readonly TimeProvider _time = time ?? TimeProvider.System;
         private readonly CancellationTokenSource _cts = new();
         private LdapConnection? _connection;
-        private Thread? _pumpThread;
+        private readonly TaskCompletionSource _pumpEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private bool _pumping;
+        private int _disposed;
         private Task? _keepAlive;
 
         /// <summary>Connects, binds and registers for events. Returns once the server accepted the request.</summary>
@@ -34,15 +36,15 @@ namespace Beryllium.Ldap
                 EdirEvents.EncodeMonitorRequest(eventTypes, EdirEventResultType.Success));
 
             LdapResponseQueue queue = await LdapConnectionFactory.Limited(
-                () => this._connection.ExtendedOperationAsync(request, null, null, ct),
+                token => this._connection.ExtendedOperationAsync(request, null, null, token),
                 this._connection, TimeSpan.FromSeconds(Math.Max(1, this._options.ConnectTimeoutSeconds)), "Monitor Events request", ct, this._time);
 
             this._logger.LogInformation("Monitoring eDirectory events on {Host}:{Port}: {Types}",
                 this._options.Host, this._options.Port, string.Join(", ", eventTypes.Select(EdirEvent.FormatTypeName)));
 
             // GetResponse() blocks, so read on a dedicated thread.
-            this._pumpThread = new Thread(() => Pump(queue, writer)) { IsBackground = true, Name = "eDirectory event stream" };
-            this._pumpThread.Start();
+            new Thread(() => Pump(queue, writer)) { IsBackground = true, Name = "eDirectory event stream" }.Start();
+            this._pumping = true;
 
             if (this._options.KeepAliveSeconds > 0)
             {
@@ -56,7 +58,7 @@ namespace Beryllium.Ldap
             {
                 while (!this._cts.IsCancellationRequested)
                 {
-                    LdapMessage message = queue.GetResponse();
+                    LdapMessage? message = queue.GetResponse();
                     switch (message)
                     {
                         case LdapIntermediateResponse intermediate when intermediate.GetId() == EdirEvents.EventNotificationOid:
@@ -84,16 +86,13 @@ namespace Beryllium.Ldap
 
                         case LdapExtendedResponse final:
                             // An extended response always ends the operation: the stream is over.
-                            List<(int EventType, int ResultType)> rejected = EdirEvents.DecodeMonitorResponse(final.Value);
-                            string detail = rejected.Count == 0
-                                ? ""
-                                : " Rejected event types: " + string.Join(", ", rejected.Select(r => EdirEvent.FormatTypeName(r.EventType))) + ".";
-                            throw new LdapException(
-                                $"eDirectory ended the event stream (result {final.ResultCode}: {final.ErrorMessage}).{detail}",
-                                final.ResultCode, final.ErrorMessage);
+                            throw StreamEnded(final.Id, final.Value, final.ResultCode, final.ErrorMessage);
 
                         case LdapResponse response when response.ResultCode != LdapException.Success:
                             throw new LdapException(response.ErrorMessage, response.ResultCode, response.ErrorMessage);
+
+                        case null:
+                            throw new IOException("The eDirectory event connection was closed.");
 
                         default:
                             this._logger.LogDebug("Ignoring LDAP message type {Type}", message.Type);
@@ -106,6 +105,35 @@ namespace Beryllium.Ldap
             {
                 _ = writer.TryComplete(this._cts.IsCancellationRequested ? null : ex);
             }
+            finally
+            {
+                _ = this._pumpEnded.TrySetResult();
+            }
+        }
+
+        /// <summary>
+        /// The error for an extended response that ends the stream. Only a Monitor Events response lists the event types it
+        /// rejected; any other (a notice of disconnection), or one that does not decode, still gives its result and message.
+        /// </summary>
+        internal static LdapException StreamEnded(string? oid, byte[]? value, int resultCode, string? message)
+        {
+            string detail = "";
+            if (oid == EdirEvents.MonitorEventsResponseOid)
+            {
+                try
+                {
+                    List<(int EventType, int ResultType)> rejected = EdirEvents.DecodeMonitorResponse(value);
+                    if (rejected.Count > 0)
+                    {
+                        detail = " Rejected event types: " + string.Join(", ", rejected.Select(r => EdirEvent.FormatTypeName(r.EventType))) + ".";
+                    }
+                }
+                catch (FormatException ex)
+                {
+                    detail = $" Its list of rejected event types could not be decoded: {ex.Message}";
+                }
+            }
+            return new LdapException($"eDirectory ended the event stream (result {resultCode}: {message}).{detail}", resultCode, message);
         }
 
         /// <summary>Reads the root DSE now and then, so a dead connection is noticed and idle firewalls keep it open.</summary>
@@ -123,7 +151,7 @@ namespace Beryllium.Ldap
                     LdapConnection connection = this._connection!;
                     TimeSpan limit = TimeSpan.FromSeconds(Math.Max(10, this._options.ConnectTimeoutSeconds));
                     string timeout = $"No answer to the keep-alive read within {limit.TotalSeconds:0} s.";
-                    _ = await LdapWait.LimitAsync(_ => connection.ReadAsync("", ["vendorVersion"], ct), limit, this._time, timeout, late =>
+                    _ = await LdapWait.LimitAsync(token => connection.ReadAsync("", ["vendorVersion"], token), limit, this._time, timeout, late =>
                     {
                         if (!ct.IsCancellationRequested)
                         {
@@ -146,17 +174,46 @@ namespace Beryllium.Ldap
 
         private static IOException KeepAliveFailed(Exception ex) => new("eDirectory event connection keep-alive failed.", ex);
 
+        /// <summary>
+        /// Ends the stream and waits for its reader thread, for at most 5 s. The connection is closed on the thread pool,
+        /// without waiting: after a timeout, a request still under way may hold the lock that closing needs.
+        /// </summary>
         public async ValueTask DisposeAsync()
         {
-            this._cts.Cancel();
-            try { this._connection?.Disconnect(); } catch { /* ignore */ }
+            if (Interlocked.Exchange(ref this._disposed, 1) == 1)
+            {
+                return;
+            }
+
+            await this._cts.CancelAsync();
+            if (this._connection is { } connection)
+            {
+                LdapConnectionFactory.Drop(connection);
+            }
             if (this._keepAlive is not null)
             {
                 await this._keepAlive;
             }
 
-            _ = (this._pumpThread?.Join(TimeSpan.FromSeconds(5)));
-            this._connection?.Dispose();
+            if (this._pumping)
+            {
+                try
+                {
+                    await this._pumpEnded.Task.WaitAsync(TimeSpan.FromSeconds(5), this._time);
+                }
+                catch (TimeoutException)
+                {
+                    this._logger.LogWarning("The event stream's reader did not stop within 5 s of closing its connection");
+                }
+            }
+
+            if (this._connection is { } closing)
+            {
+                _ = Task.Run(() =>
+                {
+                    try { closing.Dispose(); } catch { /* already broken */ }
+                }, CancellationToken.None);
+            }
             this._cts.Dispose();
         }
     }

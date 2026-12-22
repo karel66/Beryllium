@@ -58,5 +58,27 @@ namespace Beryllium.Tests
             Assert.Contains("More than one filter is named \"users\"", ex.Message);
             Assert.False(Directory.Exists(this._dir));
         }
+
+        [Fact]
+        public async Task A_handler_that_fails_to_dispose_keeps_neither_the_next_one_nor_the_spool_open()
+        {
+            DisposableFilterHandler second = new();
+            BerylliumOptions options = new()
+            {
+                Host = "localhost",
+                PendingEventsDirectory = this._dir,
+                Filters = [new() { Name = "first", BaseDn = "o=x" }, new() { Name = "second", BaseDn = "o=x" }],
+            };
+            RecordingLogger<EventMonitor> logger = new();
+            EventMonitor monitor = new(options, new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
+                new DelegateHandlerFactory(f => f.Name == "first" ? new ThrowingDisposeHandler() : second), logger);
+
+            await monitor.RunAsync(new CancellationToken(canceled: true));
+
+            Assert.True(second.Disposed);
+            LogLine error = Assert.Single(logger.Lines, static l => l.Exception?.Message == "dispose failed");
+            Assert.Equal("first", error.Filter);
+            using EventSpool spool = new(this._dir, NullLogger.Instance, "first"); // the folder is no longer locked
+        }
     }
 }

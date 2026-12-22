@@ -10,7 +10,8 @@ namespace Beryllium.Handlers
     /// naming the filter, rather than when the monitor starts.
     /// <para>
     /// A constructor can be called when the service can give each of its parameters: the filter's section
-    /// (<c>IConfigurationSection</c>), a registered service, or the parameter's default value. Of those, the one with the
+    /// (<c>IConfigurationSection</c>), one of the services a handler may take (<see cref="IsForHandlers"/>), or the
+    /// parameter's default value. One whose parameter types do not load is passed over. Of those, the one with the
     /// most parameters is used, or the one marked <see cref="ActivatorUtilitiesConstructorAttribute"/>. ActivatorUtilities
     /// itself is not used: given the section, it insists on a constructor that takes it, so a class with a second
     /// constructor for its tests (<c>(IConfigurationSection, FakeDependency)</c>) could not be created at all.
@@ -46,22 +47,52 @@ namespace Beryllium.Handlers
 
         private static ConstructorInfo? Choose(Type type, IServiceProviderIsService services, out string? problem)
         {
-            ConstructorInfo[] all = type.GetConstructors();
+            ConstructorInfo[] all;
+            try
+            {
+                all = type.GetConstructors();
+            }
+            catch (Exception ex) when (IsLoadError(ex))
+            {
+                problem = $"the constructors of {type.FullName} cannot be read: {ex.Message}";
+                return null;
+            }
             ConstructorInfo[] marked = [.. all.Where(static c => c.IsDefined(typeof(ActivatorUtilitiesConstructorAttribute), false))];
             ConstructorInfo[] candidates = marked.Length > 0 ? marked : all;
-            ConstructorInfo[] usable = [.. candidates
+            // Reading a constructor's parameters loads their types: a test constructor may name an assembly that is not
+            // deployed, or the handler may be built against a newer Microsoft.Extensions.* than the service has.
+            List<ConstructorInfo> readable = [];
+            string? loadError = null;
+            foreach (ConstructorInfo candidate in candidates)
+            {
+                try
+                {
+                    _ = candidate.GetParameters();
+                    readable.Add(candidate);
+                }
+                catch (Exception ex) when (IsLoadError(ex))
+                {
+                    loadError ??= ex.Message;
+                }
+            }
+            ConstructorInfo[] usable = [.. readable
                 .Where(c => c.GetParameters().All(p => CanGive(p, services)))
                 .OrderByDescending(static c => c.GetParameters().Length)];
             if (usable.Length == 0)
             {
-                IEnumerable<string> missing = candidates
+                if (readable.Count == 0 && loadError is not null)
+                {
+                    problem = $"no constructor of {type.FullName} can be called: a parameter's type does not load. {loadError}";
+                    return null;
+                }
+                IEnumerable<string> missing = readable
                     .SelectMany(c => c.GetParameters().Where(p => !CanGive(p, services)))
                     .Select(static p => p.ParameterType.FullName ?? p.ParameterType.Name)
                     .Distinct();
                 problem = candidates.Length == 0
                     ? $"{type.FullName} has no public constructor."
                     : $"no constructor of {type.FullName} can be called: the service has no {string.Join(", ", missing)}. A handler's " +
-                        "constructor may take IConfigurationSection (the filter's settings), ILogger<T>, TimeProvider, IConfiguration and IDirectoryReader.";
+                        "constructor may take IConfigurationSection (the filter's settings), ILogger<T>, ILoggerFactory, TimeProvider, IConfiguration and IDirectoryReader.";
                 return null;
             }
             if (usable.Length > 1 && usable[1].GetParameters().Length == usable[0].GetParameters().Length)
@@ -75,11 +106,24 @@ namespace Beryllium.Handlers
         }
 
         private static bool CanGive(ParameterInfo parameter, IServiceProviderIsService services) =>
-            parameter.ParameterType == typeof(IConfigurationSection) || services.IsService(parameter.ParameterType) || parameter.HasDefaultValue;
+            parameter.ParameterType == typeof(IConfigurationSection)
+            || (IsForHandlers(parameter.ParameterType) && services.IsService(parameter.ParameterType))
+            || parameter.HasDefaultValue;
+
+        /// <summary>
+        /// The services a handler may take. Not whatever else the host has registered: its own parts are no contract, and
+        /// some (IOptionsSnapshot&lt;T&gt;) count as registered but cannot be resolved outside a scope.
+        /// </summary>
+        private static bool IsForHandlers(Type type) =>
+            type == typeof(IConfiguration) || type == typeof(TimeProvider) || type == typeof(IDirectoryReader) || type == typeof(ILoggerFactory)
+            || (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(ILogger<>));
+
+        private static bool IsLoadError(Exception ex) => ex is IOException or TypeLoadException or BadImageFormatException;
 
         private static object? Argument(ParameterInfo parameter, IServiceProvider services, IConfigurationSection section) =>
             parameter.ParameterType == typeof(IConfigurationSection)
                 ? section
-                : services.GetService(parameter.ParameterType) ?? (parameter.HasDefaultValue ? parameter.DefaultValue : null);
+                : (IsForHandlers(parameter.ParameterType) ? services.GetService(parameter.ParameterType) : null)
+                    ?? (parameter.HasDefaultValue ? parameter.DefaultValue : null);
     }
 }

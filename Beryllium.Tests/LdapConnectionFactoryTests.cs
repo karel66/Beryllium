@@ -121,10 +121,57 @@ namespace Beryllium.Tests
         {
             using LdapConnection connection = new();
 
-            string result = await LdapConnectionFactory.Limited(() => Task.FromResult("done"), connection, TimeSpan.FromSeconds(5), "test",
+            string result = await LdapConnectionFactory.Limited(static _ => Task.FromResult("done"), connection, TimeSpan.FromSeconds(5), "test",
                 TestContext.Current.CancellationToken);
 
             Assert.Equal("done", result);
+        }
+
+        [Fact]
+        public async Task A_step_that_times_out_has_its_token_cancelled()
+        {
+            using LdapConnection connection = new();
+            TaskCompletionSource cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            await Assert.ThrowsAsync<LdapException>(() => LdapConnectionFactory.Limited(async token =>
+            {
+                using CancellationTokenRegistration registration = token.Register(cancelled.SetResult);
+                await Task.Delay(Timeout.Infinite, token);
+            }, connection, TimeSpan.FromMilliseconds(50), "test", TestContext.Current.CancellationToken));
+
+            await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        }
+
+        [Fact]
+        public async Task An_event_stream_can_be_closed_twice()
+        {
+            BerylliumOptions options = new()
+            {
+                Host = "127.0.0.1",
+                Port = ((IPEndPoint)this._silent.LocalEndpoint).Port,
+                UseSsl = false,
+            };
+            EdirEventStream stream = new(options, new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance), NullLogger.Instance);
+            Channel<EdirEvent> events = Channel.CreateUnbounded<EdirEvent>();
+            await stream.StartAsync(events.Writer, TestContext.Current.CancellationToken);
+
+            await stream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(4), TestContext.Current.CancellationToken);
+            await stream.DisposeAsync();
+
+            await events.Reader.Completion.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken); // without an error
+        }
+
+        [Theory]
+        [InlineData("1.3.6.1.4.1.1466.20036")] // notice of disconnection
+        [InlineData(EdirEvents.MonitorEventsResponseOid)]
+        [InlineData(null)]
+        public void The_end_of_the_event_stream_is_reported_with_its_result_whatever_else_the_response_holds(string? oid)
+        {
+            LdapException ex = EdirEventStream.StreamEnded(oid, [0x04, 0x7F, 0x01], LdapException.Unavailable, "shutting down");
+
+            Assert.Equal(LdapException.Unavailable, ex.ResultCode);
+            Assert.Contains("shutting down", ex.LdapErrorMessage);
+            Assert.Contains("eDirectory ended the event stream", ex.ToString());
         }
 
         [Fact]

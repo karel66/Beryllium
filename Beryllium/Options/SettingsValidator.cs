@@ -7,11 +7,11 @@ namespace Beryllium.Options
     /// no name or base DN, when filter names repeat or hold characters a file name cannot, when the monitor's credentials are half configured, its user is not an LDAP DN or its password does
     /// not decrypt on this computer, when the WriterAccount is not an LDAP DN or has a password that does not decrypt, when
     /// a filter's handler assembly is missing, does not load, has no single handler class or (with <paramref name="services"/>)
-    /// no constructor the service can call, when a filter's base DN is not a DN or its object classes can match nothing, when a PasswordAttributes name is blank or has spaces around it, or when the connection, Handlers, Pool or
+    /// no constructor the service can call, when a filter's base DN is not a DN its scope or change types are unknown, or its object classes or attributes can match nothing, when a PasswordAttributes or IgnoredAttributes name is blank or has spaces around it, or when the connection, Handlers, Pool or
     /// Metrics settings are out of range. With <paramref name="configuration"/>, it also refuses keys in the Credentials and
     /// WriterAccount sections other than User and Password: a misspelt key binds nothing, so the account would quietly be
     /// anonymous, or the writer account would lose its password (no write-back) or its DN (no loopback prevention). It
-    /// also refuses an ObjectClass given as one value, which binds nothing either.
+    /// also refuses a list given as one value, which binds nothing either, and filters not numbered from 0 without gaps.
     /// <paramref name="loader"/> is the service's own, so the assemblies checked here are the ones the filters then use.
     /// </summary>
     public sealed class SettingsValidator(HandlerAssemblyLoader? loader = null, IServiceProviderIsService? services = null,
@@ -27,7 +27,8 @@ namespace Beryllium.Options
             [
                 .. FilterListProblems(options),
                 .. options.ConnectionProblems(),
-                .. ObjectClassValues(),
+                .. ListValues(),
+                .. FilterKeys(),
                 .. UnknownAccountKeys(nameof(BerylliumOptions.Credentials)),
                 .. UnknownAccountKeys(nameof(BerylliumOptions.WriterAccount)),
                 .. options.Credentials?.Problems($"{BerylliumOptions.SectionName}:Credentials", "monitor account") ?? [],
@@ -41,6 +42,10 @@ namespace Beryllium.Options
             {
                 problems.Add($"{BerylliumOptions.SectionName}:PasswordAttributes: names must not be blank or begin or end with spaces. " +
                     "Such a name matches no attribute, so the values of the one meant would be reported, logged and spooled.");
+            }
+            if (options.IgnoredAttributes.Any(static a => string.IsNullOrWhiteSpace(a) || a.Trim() != a))
+            {
+                problems.Add($"{BerylliumOptions.SectionName}:IgnoredAttributes: names must not be blank or begin or end with spaces; such a name matches no attribute.");
             }
             return problems.Count == 0
                 ? Microsoft.Extensions.Options.ValidateOptionsResult.Success
@@ -77,15 +82,40 @@ namespace Beryllium.Options
         }
 
         /// <summary>
-        /// Filters whose ObjectClass is one value instead of a list (<c>"ObjectClass": "inetOrgPerson"</c>): it binds to
-        /// nothing, so the filter would quietly report every class.
+        /// Lists given as one value (<c>"ObjectClass": "inetOrgPerson"</c>): it binds to nothing, so the filter would quietly
+        /// report every class or attribute, or the service fall back to its default list.
         /// </summary>
-        private IEnumerable<string> ObjectClassValues()
+        private IEnumerable<string> ListValues()
         {
-            return configuration?.GetSection($"{BerylliumOptions.SectionName}:{nameof(BerylliumOptions.Filters)}").GetChildren()
-                .Select(static f => f.GetSection(nameof(FilterOptions.ObjectClass)))
-                .Where(static c => !string.IsNullOrEmpty(c.Value))
-                .Select(static c => $"{c.Path} is a value; it is a list of class names, e.g. [ \"{c.Value}\" ].") ?? [];
+            if (configuration?.GetSection(BerylliumOptions.SectionName) is not { } section)
+            {
+                return [];
+            }
+            IEnumerable<IConfigurationSection> filters = section.GetSection(nameof(BerylliumOptions.Filters)).GetChildren();
+            IEnumerable<(IConfigurationSection List, string Of)> lists =
+            [
+                .. filters.Select(static f => (f.GetSection(nameof(FilterOptions.ObjectClass)), "class names")),
+                .. filters.Select(static f => (f.GetSection(nameof(FilterOptions.Attributes)), "attribute names")),
+                (section.GetSection(nameof(BerylliumOptions.IgnoredAttributes)), "attribute names"),
+                (section.GetSection(nameof(BerylliumOptions.PasswordAttributes)), "attribute names"),
+                (section.GetSection(nameof(BerylliumOptions.EventTypes)), "event types"),
+            ];
+            return lists.Where(static l => !string.IsNullOrEmpty(l.List.Value))
+                .Select(static l => $"{l.List.Path} is a value; it is a list of {l.Of}, e.g. [ \"{l.List.Value}\" ].");
+        }
+
+        /// <summary>
+        /// Filters not numbered 0, 1, 2 and so on, as an environment variable can name them (<c>Beryllium__Filters__5__Name</c>).
+        /// They bind by position, so the trace file and the handler's own settings would be looked for under another number.
+        /// </summary>
+        private IEnumerable<string> FilterKeys()
+        {
+            string[] keys = [.. configuration?.GetSection($"{BerylliumOptions.SectionName}:{nameof(BerylliumOptions.Filters)}").GetChildren().Select(static f => f.Key) ?? []];
+            if (keys.Select(static (key, i) => key == i.ToString(System.Globalization.CultureInfo.InvariantCulture)).All(static inPlace => inPlace))
+            {
+                return [];
+            }
+            return [$"{BerylliumOptions.SectionName}:{nameof(BerylliumOptions.Filters)} has the keys {string.Join(", ", keys)}; filters are numbered 0, 1, 2 and so on, without gaps."];
         }
 
         /// <summary>

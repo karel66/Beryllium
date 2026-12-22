@@ -366,5 +366,36 @@ namespace Beryllium.Tests
             Assert.True(new BerylliumOptions().PersistPendingEvents);
             Assert.EndsWith(Path.Combine("Beryllium", "PendingEvents"), new BerylliumOptions().EffectivePendingEventsDirectory);
         }
+
+        [Fact]
+        public void An_error_that_rolls_the_whole_batch_back_leaves_nothing_on_disk_that_was_reported_as_failed()
+        {
+            // SQLite ends the transaction itself on some errors (disk full, I/O error); a trigger does the same here. What
+            // follows in the batch must not be saved on its own, outside the transaction, and then be reported as failed.
+            using SpoolStore store = new(this._dir, NullLogger.Instance);
+            using (SqliteConnection db = new($"Data Source={store.DatabasePath};Pooling=False"))
+            {
+                db.Open();
+                using SqliteCommand trigger = db.CreateCommand();
+                trigger.CommandText = "CREATE TRIGGER full BEFORE INSERT ON events WHEN NEW.body = 'boom' BEGIN SELECT RAISE(ROLLBACK, 'disk full'); END";
+                _ = trigger.ExecuteNonQuery();
+            }
+            using ManualResetEventSlim queued = new();
+            ConcurrentQueue<string> committed = new(), failed = new();
+            store.AfterCommitted(() => queued.Wait(TimeSpan.FromSeconds(10))); // so that the next ones are one batch
+            foreach (string body in new[] { "before", "boom", "after" })
+            {
+                store.Insert("users", body, _ => committed.Enqueue(body), ex => failed.Enqueue($"{body}: {ex.GetType().Name} {ex.Message.Contains("disk full", StringComparison.Ordinal)}"));
+            }
+            queued.Set();
+            store.Flush();
+
+            Assert.Empty(committed);
+            Assert.Equal(["before: IOException True", "boom: IOException True", "after: IOException True"], failed);
+            Assert.Equal(0, store.Count("users"));
+
+            _ = store.Insert("users", "later"); // and it goes on
+            Assert.Equal(1, store.Count("users"));
+        }
     }
 }

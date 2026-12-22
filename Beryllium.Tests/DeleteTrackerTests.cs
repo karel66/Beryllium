@@ -7,12 +7,13 @@ namespace Beryllium.Tests
     public sealed class DeleteTrackerTests
     {
         private const string Jane = "cn=jane,ou=users,o=x";
-        private static readonly DateTimeOffset T0 = new(2026, 12, 20, 10, 0, 0, TimeSpan.Zero);
 
-        private readonly DeleteTracker _deletes = new();
+        private readonly WatchedTimeProvider _time = new();
+        private readonly DeleteTracker _deletes;
 
-        private bool Note(EdirEventType type, ClassifiedEvent change, double seconds = 0) =>
-            this._deletes.IsRemovalAfterDelete((int)type, change, T0.AddSeconds(seconds));
+        public DeleteTrackerTests() => this._deletes = new DeleteTracker(this._time);
+
+        private bool Note(EdirEventType type, ClassifiedEvent change) => this._deletes.IsRemovalAfterDelete((int)type, change);
 
         private static ClassifiedEvent Deleted(string dn = Jane) => new(DirectoryChangeType.Delete, dn, null, null);
 
@@ -77,7 +78,11 @@ namespace Beryllium.Tests
         {
             this.Note(EdirEventType.DeleteEntry, Deleted());
 
-            Assert.All(Enumerable.Range(1, 10), i => Assert.True(this.Note(EdirEventType.DeleteValue, Removed("member", $"cn=m{i},o=x"), i)));
+            Assert.All(Enumerable.Range(1, 10), i =>
+            {
+                this._time.Advance(TimeSpan.FromSeconds(1));
+                Assert.True(this.Note(EdirEventType.DeleteValue, Removed("member", $"cn=m{i},o=x")));
+            });
         }
 
         [Fact]
@@ -85,8 +90,30 @@ namespace Beryllium.Tests
         {
             this.Note(EdirEventType.DeleteEntry, Deleted());
 
-            Assert.False(this.Note(EdirEventType.DeleteValue, Removed(), DeleteTracker.GoneFor.TotalSeconds));
-            Assert.False(this.Note(EdirEventType.DeleteValue, Removed(), 0)); // forgotten, not just expired
+            this._time.ClockChange = TimeSpan.FromHours(1); // a change of the system clock does not count
+            Assert.True(this.Note(EdirEventType.DeleteValue, Removed()));
+
+            this._time.Advance(DeleteTracker.GoneFor);
+            Assert.False(this.Note(EdirEventType.DeleteValue, Removed()));
+            Assert.Equal(0, this._deletes.Count); // forgotten, not just expired
+        }
+
+        [Fact]
+        public void Deleting_very_many_entries_at_once_does_not_go_through_all_of_them_for_each()
+        {
+            for (int i = 0; i < DeleteTracker.PruneAt * 8; i++)
+            {
+                this.Note(EdirEventType.DeleteEntry, Deleted($"cn=u{i},o=x"));
+            }
+            Assert.InRange(this._deletes.Prunes, 1, 3);
+            Assert.True(this.Note(EdirEventType.DeleteValue, Removed(dn: "cn=u0,o=x")));
+
+            this._time.Advance(DeleteTracker.GoneFor);
+            for (int i = 0; i < DeleteTracker.PruneAt * 8; i++)
+            {
+                this.Note(EdirEventType.DeleteEntry, Deleted($"cn=v{i},o=x"));
+            }
+            Assert.Equal(DeleteTracker.PruneAt * 8, this._deletes.Count); // the first ones are gone
         }
     }
 }

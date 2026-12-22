@@ -328,10 +328,13 @@ namespace Beryllium.Monitoring
                 }
                 catch (Exception ex)
                 {
-                    // The commit itself failed (disk full, I/O error): nothing in the batch is on disk.
+                    // Nothing in the batch is on disk: the commit itself failed, or an error in a statement (disk full, I/O
+                    // error) made SQLite roll the whole transaction back. SqliteTransaction then refuses the next statement,
+                    // so none runs outside a transaction; the statement's error is the one to report, not that refusal.
+                    Exception cause = failed.Values.FirstOrDefault() ?? ex;
                     foreach (Operation op in batch)
                     {
-                        op.Failed(ex);
+                        op.Failed(cause);
                     }
 
                     continue;

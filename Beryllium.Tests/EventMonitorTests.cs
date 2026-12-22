@@ -863,7 +863,7 @@ namespace Beryllium.Tests
                 PersistPendingEvents = false,
                 Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] }],
             };
-            FakeTimeProvider time = new();
+            WatchedTimeProvider time = new();
             TaskCompletionSource<DirectoryChangeEvent> handled = new(TaskCreationOptions.RunContinuationsAsynchronously);
             DelegateHandler handler = new((change, _) =>
             {
@@ -890,7 +890,7 @@ namespace Beryllium.Tests
 
             Task run = monitor.RunAsync(stop.Token);
             await monitor.Ready.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-            await Task.Delay(100, TestContext.Current.CancellationToken);
+            await time.WaitForTimerAsync(UnnamedClassHold.HoldFor);
             time.Advance(UnnamedClassHold.HoldFor - TimeSpan.FromMilliseconds(1));
             await Task.Delay(100, TestContext.Current.CancellationToken);
             Assert.False(handled.Task.IsCompleted);
@@ -989,6 +989,100 @@ namespace Beryllium.Tests
 
             Assert.Equal("cn=jane,ou=users,o=x", change.Dn);
             Assert.True(change.Replayed);
+        }
+
+        [Fact]
+        public async Task The_service_stops_while_an_entry_waits_for_its_class()
+        {
+            BerylliumOptions options = new()
+            {
+                Host = "localhost",
+                PersistPendingEvents = false,
+                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] }],
+            };
+            WatchedTimeProvider time = new();
+            using CancellationTokenSource stop = new();
+            EventMonitor monitor = new(options,
+                new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
+                new DelegateHandlerFactory(new DelegateHandler()), NullLogger<EventMonitor>.Instance, time: time)
+            {
+                StartStream = static (writer, _) =>
+                {
+                    writer.TryWrite(Create("cn=jane,ou=users,o=x"));
+                    return Task.FromResult<IAsyncDisposable>(new NoopStream());
+                },
+            };
+
+            // Started without the test's synchronization context, as by the host.
+            Task run = Task.Run(() => monitor.RunAsync(stop.Token), TestContext.Current.CancellationToken);
+            await time.WaitForTimerAsync(UnnamedClassHold.HoldFor);
+
+            // The time stands still, so nothing here may wait for the held entry's time to run out.
+            await Task.Run(stop.Cancel, TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("cn=writer,o=x")]
+        public async Task A_new_entry_renamed_before_its_class_is_named_keeps_its_events_in_order(string? renamedBy)
+        {
+            // The filter does not take renames, nor any change of the writer account; what is held still follows the entry.
+            const string jane = "cn=jane,ou=users,o=x";
+            const string janet = "cn=janet,ou=users,o=x";
+            const string after = "cn=after,ou=users,o=x";
+            BerylliumOptions options = new()
+            {
+                Host = "localhost",
+                PersistPendingEvents = false,
+                WriterAccount = new Credentials { User = "cn=writer,o=x" },
+                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"], ChangeTypes = ChangeTypes.Add | ChangeTypes.Modify }],
+            };
+
+            List<DirectoryChangeEvent> handled = await HandledAsync(options, after,
+                Create(jane),
+                new((int)EdirEventType.RenameEntry, 1, EdirEventDataType.EntryEventData, renamedBy, jane, "", NewDn: "cn=janet"),
+                Value(EdirEventType.AddValue, janet, "mail", "inetOrgPerson"),
+                Create(after, "inetOrgPerson"));
+
+            Assert.Equal([(jane, DirectoryChangeType.Add), (janet, DirectoryChangeType.Modify), (after, DirectoryChangeType.Add)],
+                handled.Select(static c => (c.Dn, c.ChangeType)));
+            Assert.Equal("inetOrgPerson", handled[0].ObjectClass);
+        }
+
+        [Fact]
+        public async Task Stopping_without_a_spool_also_warns_about_the_event_being_handled()
+        {
+            BerylliumOptions options = new()
+            {
+                Host = "localhost",
+                PersistPendingEvents = false,
+                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x" }],
+            };
+            TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            RecordingLogger<EventMonitor> logger = new();
+            using CancellationTokenSource stop = new();
+            EventMonitor monitor = new(options,
+                new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
+                new DelegateHandlerFactory(new DelegateHandler(async (_, ct) =>
+                {
+                    entered.TrySetResult();
+                    await Task.Delay(Timeout.Infinite, ct);
+                })), logger)
+            {
+                StartStream = static (writer, _) =>
+                {
+                    writer.TryWrite(Create("cn=jane,ou=users,o=x"));
+                    return Task.FromResult<IAsyncDisposable>(new NoopStream());
+                },
+            };
+
+            Task run = monitor.RunAsync(stop.Token);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            await stop.CancelAsync();
+            await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            Assert.Contains(logger.Lines, static l => l.ToString().Contains("1 queued or unfinished events of users are dropped", StringComparison.Ordinal));
         }
 
         private sealed class NoopStream : IAsyncDisposable

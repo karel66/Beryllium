@@ -8,13 +8,16 @@ namespace Beryllium.Monitoring
     /// of the values it was created with carry an empty class; the events that follow at once (cn is removed and added
     /// again, GUID is added) name it. Held events are then delivered in event order to the filters that take the class, and
     /// dropped for the others. An entry whose class is never named is delivered anyway, with a warning, rather than lose a
-    /// creation. Held events are in memory only, so a crash meanwhile loses them. One per session, on the event reader;
-    /// not thread-safe.
+    /// creation. Held events are in memory only, so a crash meanwhile loses them. Times are monotonic, so a change of the
+    /// system clock neither ends nor prolongs a wait. One per session, on the event reader; not thread-safe.
     /// </summary>
-    internal sealed class UnnamedClassHold(ILogger logger)
+    internal sealed class UnnamedClassHold(ILogger logger, TimeProvider time)
     {
-        /// <summary>How long after the last event held for an entry its class is waited for, by the time events were received.</summary>
+        /// <summary>How long after the last event held for an entry its class is waited for.</summary>
         internal static readonly TimeSpan HoldFor = TimeSpan.FromSeconds(5);
+
+        /// <summary>The shortest <see cref="Wait"/> but zero: Task.Delay takes less than a millisecond for no wait at all.</summary>
+        private static readonly TimeSpan ShortestWait = TimeSpan.FromMilliseconds(1);
 
         /// <summary>
         /// The class eDirectory names for an entry it has not completed yet, seen on one value event in the middle of a
@@ -23,90 +26,170 @@ namespace Beryllium.Monitoring
         private const string UnknownClass = "Unknown";
 
         private readonly Dictionary<string, HeldEntry> _entries = new(DN.Comparer);
+        private int _eventCount; // held for all entries and filters together
+        private long _oldest; // the earliest HeldAt; may be earlier than any left, since each event held for an entry renews its time
 
         /// <summary>
-        /// When <see cref="ReleaseExpired"/> next has something to do; null when nothing is held. May be early, since an
-        /// entry's time is extended by each event held for it.
+        /// Most events held at once, each counted once per filter. Beyond it, the entries waiting longest are delivered
+        /// early, until half of it is left: a stream that names no classes must not fill the memory.
         /// </summary>
-        public DateTimeOffset? NextCheck { get; private set; }
+        internal int MaxEvents { get; init; } = 10_000;
+
+        /// <summary>
+        /// How long until <see cref="ReleaseExpired"/> next has something to do, from zero to <see cref="HoldFor"/>; null
+        /// when nothing is held.
+        /// </summary>
+        public TimeSpan? Wait
+        {
+            get
+            {
+                if (this._entries.Count == 0)
+                {
+                    return null;
+                }
+                TimeSpan left = HoldFor - time.GetElapsedTime(this._oldest);
+                if (left <= TimeSpan.Zero)
+                {
+                    return TimeSpan.Zero;
+                }
+                return left < ShortestWait ? ShortestWait : left;
+            }
+        }
 
         /// <summary>True for an entry or value event with an empty class. A ChangePassword has no class field at all (null), and none follows.</summary>
         public static bool IsUnnamed(EdirEvent e) => e.ClassId is { Length: 0 };
 
         /// <summary>
         /// Notes any event of the stream, before it is dispatched: one that names its entry's class releases what is held
-        /// for the entry, ahead of itself. Also those no filter takes and those made by the writer account.
+        /// for the entry, ahead of itself, and a rename or move that does not takes what is held along to the new DN, where
+        /// the class will be named. Also those no filter takes and those made by the writer account.
         /// </summary>
         public void Observe(EdirEvent e)
         {
-            if (this._entries.Count == 0 || string.IsNullOrEmpty(e.ClassId) || string.IsNullOrEmpty(e.Entry)
-                || e.ClassId.Equals(UnknownClass, StringComparison.OrdinalIgnoreCase))
+            if (this._entries.Count == 0 || string.IsNullOrEmpty(e.Entry))
             {
                 return;
             }
 
-            if (this._entries.Remove(e.Entry, out HeldEntry? entry))
+            if (string.IsNullOrEmpty(e.ClassId) || e.ClassId.Equals(UnknownClass, StringComparison.OrdinalIgnoreCase))
+            {
+                if (EventClassifier.NewDn(e) is { } newDn && !DN.Comparer.Equals(newDn, e.Entry))
+                {
+                    Rename(e.Entry, newDn);
+                }
+                return;
+            }
+
+            if (Take(e.Entry) is { } entry)
             {
                 Release(entry, e.ClassId);
-            }
-            if (this._entries.Count == 0)
-            {
-                this.NextCheck = null;
             }
         }
 
         /// <summary>Holds an event for a filter that takes it if the entry turns out to have one of the filter's classes.</summary>
         public void Add(FilterPipeline pipeline, PendingEvent e)
         {
-            // A rename or move takes along what is held under the old DN.
-            HeldEntry? entry = null;
-            if (e.Change.PreviousDn is { } previousDn && !DN.Comparer.Equals(previousDn, e.Change.Dn))
+            if (!this._entries.TryGetValue(e.Change.Dn, out HeldEntry? entry))
             {
-                _ = this._entries.Remove(previousDn, out entry);
+                entry = new HeldEntry();
+                this._entries[e.Change.Dn] = entry;
             }
-            if (this._entries.TryGetValue(e.Change.Dn, out HeldEntry? atDn))
+            entry.Events.Add((pipeline, e));
+            entry.HeldAt = time.GetTimestamp();
+            if (this._eventCount++ == 0)
             {
-                atDn.Events.AddRange(entry?.Events ?? []);
-                entry = atDn;
+                this._oldest = entry.HeldAt; // later ones are never earlier
             }
 
-            entry ??= new HeldEntry();
-            entry.Events.Add((pipeline, e));
-            entry.Until = e.ReceivedAt + HoldFor;
-            this._entries[e.Change.Dn] = entry;
-            this.NextCheck ??= entry.Until;
+            if (this._eventCount > this.MaxEvents)
+            {
+                ReleaseOldest(this.MaxEvents / 2);
+            }
         }
 
         /// <summary>Delivers the events of entries whose class was not named in time.</summary>
-        public void ReleaseExpired(DateTimeOffset now)
+        public void ReleaseExpired()
         {
-            if (this.NextCheck is null || now < this.NextCheck)
+            if (this.Wait != TimeSpan.Zero)
             {
                 return;
             }
 
-            foreach ((string dn, HeldEntry entry) in this._entries.Where(h => h.Value.Until <= now).ToList())
+            long now = time.GetTimestamp();
+            foreach ((string dn, HeldEntry entry) in this._entries.Where(h => time.GetElapsedTime(h.Value.HeldAt, now) >= HoldFor).ToList())
             {
-                _ = this._entries.Remove(dn);
-                ReleaseUnnamed(dn, entry);
+                _ = Take(dn);
+                ReleaseUnnamed(dn, entry, "in time");
             }
-            this.NextCheck = this._entries.Count == 0 ? null : this._entries.Values.Min(static h => h.Until);
+            FindOldest();
         }
 
         /// <summary>Delivers everything held: the stream is closed, so no class will be named any more.</summary>
         public void ReleaseAll()
         {
-            foreach ((string dn, HeldEntry entry) in this._entries)
+            foreach ((string dn, HeldEntry entry) in this._entries.ToList())
             {
-                ReleaseUnnamed(dn, entry);
+                _ = Take(dn);
+                ReleaseUnnamed(dn, entry, "before the event stream closed");
             }
-            this._entries.Clear();
-            this.NextCheck = null;
         }
 
-        private void ReleaseUnnamed(string dn, HeldEntry entry)
+        private void ReleaseOldest(int eventsToKeep)
         {
-            logger.LogWarning("eDirectory did not name the class of {Dn}; its {Count} held event(s) are delivered without matching ObjectClass", dn, entry.Events.Count);
+            foreach ((string dn, HeldEntry entry) in this._entries.OrderBy(static h => h.Value.HeldAt).ToList())
+            {
+                if (this._eventCount <= eventsToKeep)
+                {
+                    break;
+                }
+                _ = Take(dn);
+                ReleaseUnnamed(dn, entry, "before too many events were waiting");
+            }
+            FindOldest();
+        }
+
+        private void FindOldest()
+        {
+            if (this._entries.Count > 0)
+            {
+                this._oldest = this._entries.Values.Min(static h => h.HeldAt);
+            }
+        }
+
+        private void Rename(string dn, string newDn)
+        {
+            if (!this._entries.Remove(dn, out HeldEntry? entry))
+            {
+                return;
+            }
+            if (this._entries.TryGetValue(newDn, out HeldEntry? atNewDn))
+            {
+                entry.Events.InsertRange(0, atNewDn.Events);
+                entry.HeldAt = Math.Max(entry.HeldAt, atNewDn.HeldAt);
+            }
+            this._entries[newDn] = entry;
+        }
+
+        /// <summary>What is held for an entry, no longer held; null when nothing is.</summary>
+        private HeldEntry? Take(string dn)
+        {
+            if (!this._entries.Remove(dn, out HeldEntry? entry))
+            {
+                return null;
+            }
+            this._eventCount -= entry.Events.Count;
+            return entry;
+        }
+
+        /// <param name="until">What the class was not named before, for the warning.</param>
+        private void ReleaseUnnamed(string dn, HeldEntry entry, string until)
+        {
+            // One warning per filter, tagged with its name, so that it reaches the filter's trace file.
+            foreach (IGrouping<string, (FilterPipeline, PendingEvent)> held in entry.Events.GroupBy(static h => h.Pipeline.Name))
+            {
+                logger.LogWarning("[{Filter}] eDirectory did not name the class of {Dn} {Until}; its {Count} held event(s) are delivered without matching ObjectClass",
+                    held.Key, dn, until, held.Count());
+            }
             Release(entry, null);
         }
 
@@ -129,7 +212,8 @@ namespace Beryllium.Monitoring
         {
             public List<(FilterPipeline Pipeline, PendingEvent Event)> Events { get; } = [];
 
-            public DateTimeOffset Until { get; set; }
+            /// <summary>TimeProvider.GetTimestamp of the last event held.</summary>
+            public long HeldAt { get; set; }
         }
     }
 }

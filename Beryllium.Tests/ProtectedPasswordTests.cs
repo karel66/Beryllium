@@ -173,5 +173,21 @@ namespace Beryllium.Tests
             Assert.Equal("s3cr3t", ProtectedPassword.Unprotect(value));
             Assert.Equal(1, Program.Protect(new StringReader(""), new StringWriter(), error, interactive: false, [TestCertificates.Default]));
         }
+
+        [Fact]
+        public void A_certificate_that_cannot_be_used_does_not_stop_the_next_one_from_being_tried()
+        {
+            // While certificates are replaced: the first is here without its key, the second is usable.
+            X509Certificate2 old = TestCertificates.Create("old");
+            X509Certificate2 current = TestCertificates.Create("new");
+            string value = ProtectedPassword.Protect(Password, [old, current]);
+            string reversed = ProtectedPassword.Protect(Password, [current, old]);
+
+            Assert.Equal(Password, ProtectedPassword.Unprotect(value, [TestCertificates.PublicOnly(old), current]));
+            Assert.Equal(Password, ProtectedPassword.Unprotect(reversed, [TestCertificates.PublicOnly(old), current]));
+
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => ProtectedPassword.Unprotect(value, [TestCertificates.PublicOnly(old)]));
+            Assert.Contains("cannot use the private key", ex.Message);
+        }
     }
 }

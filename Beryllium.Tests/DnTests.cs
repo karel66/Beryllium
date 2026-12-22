@@ -53,8 +53,31 @@ namespace Beryllium.Tests
 
         [Theory]
         [InlineData("cn=jdoe,o=xiam", true)]
+        [InlineData("cn=jane.doe,ou=users,o=xiam", true)]
+        [InlineData("cn=jane.doe", true)]
+        [InlineData("o=xiam", true)]
+        [InlineData(@"cn=Doe\, John + uid=jdoe , 2.5.4.10 = xiam", true)]
+        [InlineData("cn=a=b,o=xiam", true)]
+        [InlineData(@"cn=x\ ,o=xiam", true)]
         [InlineData(@"\XIAM\xiam\users\jdoe", false)]
+        [InlineData(".CN=a1.OU=accounts.O=sys", false)]
+        [InlineData("CN=a1.OU=accounts.O=sys", false)]
+        [InlineData("jdoe.users.xiam", false)]
+        [InlineData("ou=users,org", false)]
+        [InlineData("ou=users,", false)]
+        [InlineData("ou=users,,o=xiam", false)]
+        [InlineData("=org", false)]
+        [InlineData("ou=,o=xiam", false)]
+        [InlineData("cn=x+,o=xiam", false)]
+        [InlineData(@"o=xiam\", false)]
+        [InlineData("", false)]
         public void LooksLikeLdapDn(string name, bool expected) =>
             Assert.Equal(expected, DN.LooksLikeLdapDn(name));
+
+        [Theory]
+        [InlineData("  o=org  ", "o=org")]
+        [InlineData(@"o=org\  ", @"o=org\ ")]
+        [InlineData("o=org\\\r\n", @"o=org\")]
+        public void Trim_keeps_only_an_escaped_space(string dn, string expected) => Assert.Equal(expected, DN.Trim(dn));
     }
 }

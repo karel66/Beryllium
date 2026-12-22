@@ -11,6 +11,9 @@ namespace Beryllium.Tests.Doubles
     /// </summary>
     internal sealed class FakeLdap
     {
+        // Operations of several connections run on pool threads at once; everything they change is changed under this.
+        internal Lock Gate { get; } = new();
+
         public HashSet<string> Entries { get; } = new(StringComparer.Ordinal);
 
         /// <summary>Operations applied, e.g. "add cn=x,o=org objectClass[1]", "modify cn=x,o=org replace:title[1]" (with the number of values), "rename cn=x,o=org to cn=y,o=org".</summary>
@@ -40,6 +43,11 @@ namespace Beryllium.Tests.Doubles
             this.Values.TryGetValue(DN.Normalize(dn), out Dictionary<string, List<string>>? attributes) && attributes.TryGetValue(attribute, out List<string>? values)
                 ? values
                 : [];
+
+        /// <summary>Other names of attributes (an OID, an alias), by the schema name a read returns them under.</summary>
+        public Dictionary<string, string> Aliases { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        internal string SchemaName(string attribute) => this.Aliases.GetValueOrDefault(attribute, attribute);
 
         /// <summary>For an operation about to run: an error to throw, and whether the operation is applied first.</summary>
         public Func<string, (Exception? Error, bool AfterApply)> Script { get; set; } = static _ => (null, false);
@@ -75,17 +83,22 @@ namespace Beryllium.Tests.Doubles
         /// <summary>Thrown by the next connects instead of connecting, while not null.</summary>
         public Exception? ConnectError { get; set; }
 
-        public int Connects { get; private set; }
+        private int _connects;
+
+        public int Connects => Volatile.Read(ref this._connects);
 
         public Task<IPooledLdapConnection> ConnectAsync(Credentials credentials, CancellationToken ct)
         {
-            this.Connects++;
-            if (this.ConnectError is { } error)
-            {
-                throw error;
-            }
             FakeLdapConnection connection = new(this);
-            this.Opened.Add(connection);
+            lock (this.Gate)
+            {
+                Volatile.Write(ref this._connects, this._connects + 1);
+                if (this.ConnectError is { } error)
+                {
+                    throw error;
+                }
+                this.Opened.Add(connection);
+            }
             return Task.FromResult<IPooledLdapConnection>(connection);
         }
 
@@ -103,19 +116,22 @@ namespace Beryllium.Tests.Doubles
                 this.Hung.TrySetResult();
                 return new TaskCompletionSource().Task;
             }
-            (Exception? error, bool afterApply) = this.Script(operation);
-            if (error is not null && !afterApply)
+            lock (this.Gate)
             {
-                throw error;
-            }
-            apply();
-            if (record)
-            {
-                this.Applied.Add(operation);
-            }
-            if (error is not null)
-            {
-                throw error;
+                (Exception? error, bool afterApply) = this.Script(operation);
+                if (error is not null && !afterApply)
+                {
+                    throw error;
+                }
+                apply();
+                if (record)
+                {
+                    this.Applied.Add(operation);
+                }
+                if (error is not null)
+                {
+                    throw error;
+                }
             }
             return Task.CompletedTask;
         }
@@ -123,9 +139,12 @@ namespace Beryllium.Tests.Doubles
 
     internal sealed class FakeLdapConnection(FakeLdap directory) : IPooledLdapConnection
     {
-        public bool Connected { get; set; } = true;
+        private volatile bool _connected = true;
+        private volatile bool _disposed;
 
-        public bool Disposed { get; private set; }
+        public bool Connected { get => this._connected; set => this._connected = value; }
+
+        public bool Disposed => this._disposed;
 
         /// <summary>Waits for the connection to be closed: the pool closes a failed one on the thread pool.</summary>
         public bool WaitClosed() => SpinWait.SpinUntil(() => this.Disposed, TimeSpan.FromSeconds(5));
@@ -177,7 +196,8 @@ namespace Beryllium.Tests.Doubles
                     foreach (LdapModification m in modifications)
                     {
                         string[] given = [.. m.Attribute.StringValueArray];
-                        List<string> values = next.TryGetValue(m.Attribute.Name, out List<string>? had) ? had : [];
+                        string attribute = directory.SchemaName(m.Attribute.Name);
+                        List<string> values = next.TryGetValue(attribute, out List<string>? had) ? had : [];
                         switch (m.Op)
                         {
                             case LdapModification.Add:
@@ -198,15 +218,20 @@ namespace Beryllium.Tests.Doubles
                                 values = [.. given];
                                 break;
                         }
-                        next[m.Attribute.Name] = values;
+                        next[attribute] = values;
                     }
                     directory.Values[DN.Normalize(dn)] = next;
                 }
             });
         }
 
-        public Task<bool> HasValueAsync(string dn, string attribute, byte[] value, CancellationToken cancellationToken) =>
-            Task.FromResult(directory.ValuesOf(dn, attribute).Contains(System.Text.Encoding.UTF8.GetString(value)));
+        public Task<bool> HasValueAsync(string dn, string attribute, byte[] value, CancellationToken cancellationToken)
+        {
+            lock (directory.Gate)
+            {
+                return Task.FromResult(directory.ValuesOf(dn, directory.SchemaName(attribute)).Contains(System.Text.Encoding.UTF8.GetString(value)));
+            }
+        }
 
         public Task RenameAsync(string dn, string newRdn, string? newParent, bool deleteOldRdn, CancellationToken cancellationToken)
         {
@@ -244,7 +269,7 @@ namespace Beryllium.Tests.Doubles
                 {
                     foreach ((string name, List<string> given) in values)
                     {
-                        if (attributes.Contains("*") || attributes.Contains(name, StringComparer.OrdinalIgnoreCase))
+                        if (attributes.Contains("*") || attributes.Select(directory.SchemaName).Contains(name, StringComparer.OrdinalIgnoreCase))
                         {
                             set.Add(new LdapAttribute(name, [.. given]));
                         }
@@ -263,8 +288,8 @@ namespace Beryllium.Tests.Doubles
 
         public void Dispose()
         {
-            this.Disposed = true;
-            this.Connected = false;
+            this._disposed = true;
+            this._connected = false;
         }
 
         private static string Kind(int op) => op switch

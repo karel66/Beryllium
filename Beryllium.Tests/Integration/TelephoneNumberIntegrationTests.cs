@@ -40,6 +40,9 @@ namespace Beryllium.Tests.Integration
             Assert.NotNull(added.EventTime);
             Assert.InRange(added.EventTime!.Value, DateTimeOffset.UtcNow.AddMinutes(-2), DateTimeOffset.UtcNow.AddMinutes(1));
 
+            // Taken here, so that the wait for the clear's DeleteAttribute below does not return this one.
+            await live.Handler.WaitForAsync(e => IsChange(e, live, "DeleteAttribute", null), EventTimeout, live.Ct);
+
             await Task.Delay(TimeSpan.FromSeconds(1.5), live.Ct);
 
             // Clear: DeleteValue (with the value) + DeleteAttribute (no value).
@@ -134,14 +137,25 @@ namespace Beryllium.Tests.Integration
             }
             finally
             {
-                if (live.Modified)
+                try
                 {
-                    try { await admin.ModifyAsync(entryDn, new LdapModification(LdapModification.Delete, new LdapAttribute(attribute)), CancellationToken.None); }
-                    catch (LdapException) { /* already gone */ }
+                    if (live.Modified)
+                    {
+                        await LdapConnectionFactory.Limited(token => admin.ModifyAsync(entryDn,
+                            new LdapModification(LdapModification.Delete, new LdapAttribute(attribute)), token),
+                            admin, LiveDirectory.CleanupTimeout, "clean-up", CancellationToken.None);
+                    }
                 }
-
-                await stop.CancelAsync();
-                try { await run; } catch (OperationCanceledException) { }
+                catch (LdapException ex) when (ex.ResultCode == LdapException.NoSuchAttribute)
+                {
+                    // already gone
+                }
+                finally
+                {
+                    // Also when the clean-up failed: the monitor must not go on in the background.
+                    await stop.CancelAsync();
+                    try { await run; } catch (OperationCanceledException) { }
+                }
             }
         }
 

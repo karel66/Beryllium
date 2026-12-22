@@ -17,7 +17,7 @@ namespace Beryllium.Tests
         private const string A1 = "cn=a1,ou=accounts,o=sys";
 
         private readonly FakeLdap _directory = new();
-        private readonly FakeTimeProvider _time = new();
+        private readonly WatchedTimeProvider _time = new();
 
         private LdapConnectionPool Create(int workers = 2, int maxConnections = 8, BerylliumMetrics? metrics = null, string? password = "cms:pw",
             Func<Credentials, CancellationToken, Task<IPooledLdapConnection>>? connect = null, ILogger? logger = null, params FilterOptions[] more)
@@ -74,8 +74,7 @@ namespace Beryllium.Tests
             Task run = pool.ExecuteAsync(static (c, ct) => c.DeleteAsync("cn=x,o=org", ct), TestContext.Current.CancellationToken);
             for (int i = 0; i < 2; i++)
             {
-                await this.WaitForConnectsAsync(i + 1);
-                await Task.Delay(50, TestContext.Current.CancellationToken); // let the operation start
+                await this._time.WaitForTimerAsync(TimeSpan.FromSeconds(30), i + 1); // the operation's time limit runs
                 this._time.Advance(TimeSpan.FromSeconds(30));
             }
 
@@ -196,7 +195,7 @@ namespace Beryllium.Tests
             using LdapConnectionPool pool = this.Create(workers: 1, connect: (_, _) => answer.Task); // ignores the token
 
             Task run = pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken);
-            await Task.Delay(50, TestContext.Current.CancellationToken);
+            await this._time.WaitForTimerAsync(TimeSpan.FromSeconds(60));
             this._time.Advance(TimeSpan.FromSeconds(59));
             Assert.False(run.IsCompleted);
             this._time.Advance(TimeSpan.FromSeconds(1)); // ConnectTimeoutSeconds + OperationTimeoutSeconds
@@ -461,6 +460,30 @@ namespace Beryllium.Tests
             Assert.True(this._directory.Opened[0].WaitClosed());
             Assert.False(this._directory.Opened[1].Disposed);
             Assert.Equal(1, capture.Sum("beryllium.ldap.pool.reconnects", ("account", A1), ("reason", "connection-error")));
+        }
+
+        [Fact]
+        public async Task The_second_try_does_not_take_another_idle_connection_that_may_be_as_broken()
+        {
+            using LdapConnectionPool pool = this.Create(workers: 2);
+            TaskCompletionSource bothOpen = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            int busy = 0;
+            await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => pool.ExecuteAsync((_, _) =>
+            {
+                if (Interlocked.Increment(ref busy) == 2)
+                {
+                    bothOpen.SetResult();
+                }
+                return bothOpen.Task;
+            }, TestContext.Current.CancellationToken)));
+            Assert.Equal((Account: A1, Busy: 0, Idle: 2), pool.Snapshot());
+
+            // The server restarts: both look connected and were used a moment ago, so neither is checked first.
+            IPooledLdapConnection[] stale = [.. this._directory.Opened];
+            await pool.ExecuteAsync((c, _) => stale.Contains(LdapConnectionPool.Unwrap(c)) ? throw FakeLdap.Error(LdapException.ServerDown) : Task.CompletedTask,
+                TestContext.Current.CancellationToken);
+
+            Assert.Equal(3, this._directory.Connects);
         }
 
         [Theory]

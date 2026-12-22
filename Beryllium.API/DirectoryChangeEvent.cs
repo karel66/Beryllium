@@ -6,7 +6,11 @@ namespace Beryllium.API
     /// Added change per new value).
     /// </summary>
     /// <param name="FilterName">The <c>Name</c> of the filter that reports the change.</param>
+    /// <param name="ChangeType">What happened to the entry.</param>
+    /// <param name="Dn">The entry's DN, the new one after a rename or move.</param>
+    /// <param name="PreviousDn">The DN before a rename or move; otherwise null.</param>
     /// <param name="DetectedAt">When the service received the event.</param>
+    /// <param name="AttributeChanges">The value added or removed, for a <see cref="DirectoryChangeType.Modify"/>; otherwise empty.</param>
     public sealed record DirectoryChangeEvent(
         string FilterName,
         DirectoryChangeType ChangeType,

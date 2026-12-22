@@ -11,6 +11,10 @@ namespace Beryllium.API
     {
         private readonly Dictionary<string, IReadOnlyList<byte[]>> _attributes;
 
+        /// <param name="dn">The entry's DN.</param>
+        /// <param name="attributes">
+        /// The attributes read. One without values is left out; the values of one given more than once are put together.
+        /// </param>
         public DirectoryEntry(string dn, IEnumerable<KeyValuePair<string, IReadOnlyList<byte[]>>> attributes)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(dn);
@@ -19,7 +23,12 @@ namespace Beryllium.API
             this._attributes = new(StringComparer.OrdinalIgnoreCase);
             foreach ((string name, IReadOnlyList<byte[]> values) in attributes)
             {
-                this._attributes[Require.NotBlank(name, nameof(attributes))] = Require.Values(values, nameof(attributes), mayBeEmpty: true);
+                string attribute = Require.NotBlank(name, nameof(attributes));
+                IReadOnlyList<byte[]> given = Require.Values(values, nameof(attributes), mayBeEmpty: true);
+                if (given.Count > 0)
+                {
+                    this._attributes[attribute] = this._attributes.TryGetValue(attribute, out IReadOnlyList<byte[]>? had) ? [.. had, .. given] : given;
+                }
             }
         }
 

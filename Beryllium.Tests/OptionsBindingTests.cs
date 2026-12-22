@@ -203,5 +203,13 @@ namespace Beryllium.Tests
             Assert.Equal("Handlers", options.Handlers.Path);
             Assert.Equal("users → Acme.Handlers", filter.ToString());
         }
+
+        [Fact]
+        public void The_pending_events_folder_may_hold_environment_variables()
+        {
+            BerylliumOptions options = new() { PendingEventsDirectory = @"%TEMP%\beryllium-pending" };
+
+            Assert.Equal(Path.GetFullPath(Path.Combine(Environment.GetEnvironmentVariable("TEMP")!, "beryllium-pending")), options.EffectivePendingEventsDirectory);
+        }
     }
 }

@@ -74,7 +74,8 @@ namespace Beryllium.Options
         public int MaxReconnectDelaySeconds { get; set; } = 300;
 
         /// <summary>
-        /// Why the connection settings cannot be used. A reconnect delay of 0 would retry a down server in a tight loop, and
+        /// Why the connection settings cannot be used. A bind over an unencrypted connection is refused each time, and a
+        /// thumbprint that is none matches no certificate, so both would fail every connection. A reconnect delay of 0 would retry a down server in a tight loop, and
         /// a timeout of 0 would fail every connection, so these stop the service at startup instead.
         /// </summary>
         public IEnumerable<string> ConnectionProblems()
@@ -82,6 +83,15 @@ namespace Beryllium.Options
             if (this.Port is < 1 or > 65_535)
             {
                 yield return $"{SectionName}:Port: {this.Port} is not between 1 and 65535.";
+            }
+            if (!this.UseSsl && !this.UseStartTls && !this.AllowCleartextBind && (this.Credentials?.Dn is not null || this.CanWriteBack))
+            {
+                yield return $"{SectionName}:UseSsl and {SectionName}:UseStartTls are both off, so passwords would be sent unencrypted. " +
+                    "Turn one on (AllowCleartextBind allows it anyway, for a lab only).";
+            }
+            if (!string.IsNullOrWhiteSpace(this.TrustedCertificateThumbprint) && ProtectedPassword.NormalizeThumbprint(this.TrustedCertificateThumbprint) is null)
+            {
+                yield return $"{SectionName}:TrustedCertificateThumbprint: \"{this.TrustedCertificateThumbprint}\" is not a SHA-1 thumbprint (40 hex digits).";
             }
             if (this.ConnectTimeoutSeconds is < 1 or > 3_600)
             {
@@ -123,8 +133,16 @@ namespace Beryllium.Options
             EdirEventType.ChangePassword,
         ];
 
-        /// <summary>Attributes whose changes are ignored (case-insensitive).</summary>
+        /// <summary>
+        /// Attributes whose changes are ignored (case-insensitive). Empty = <see cref="DefaultIgnoredAttributes"/>; a list
+        /// replaces them.
+        /// </summary>
         public List<string> IgnoredAttributes { get; set; } = [];
+
+        public IReadOnlyList<string> EffectiveIgnoredAttributes => this.IgnoredAttributes.Count > 0 ? this.IgnoredAttributes : DefaultIgnoredAttributes;
+
+        /// <summary>Bookkeeping that changes with every other change or login.</summary>
+        public static readonly string[] DefaultIgnoredAttributes = ["modifyTimestamp", "modifiersName", "loginTime", "lastLoginTime"];
 
         /// <summary>
         /// Value events on these attributes are never reported (password changes are reported from the ChangePassword event).
@@ -178,13 +196,13 @@ namespace Beryllium.Options
 
         /// <summary>
         /// Folder of pending.db, which holds the events of all filters. Empty = %ProgramData%\Beryllium\PendingEvents;
-        /// a relative path is taken from the program folder.
+        /// a relative path is taken from the program folder. Environment variables are expanded.
         /// </summary>
         public string PendingEventsDirectory { get; set; } = "";
 
         public string EffectivePendingEventsDirectory => string.IsNullOrWhiteSpace(this.PendingEventsDirectory)
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Beryllium", "PendingEvents")
-            : Path.GetFullPath(this.PendingEventsDirectory, AppContext.BaseDirectory);
+            : Path.GetFullPath(Environment.ExpandEnvironmentVariables(this.PendingEventsDirectory), AppContext.BaseDirectory);
 
         /// <summary>The parts of the tree to report on (config key Beryllium:Filters).</summary>
         public List<FilterOptions> Filters { get; set; } = [];

@@ -75,15 +75,15 @@ namespace Beryllium.Ldap
             TimeSpan limit = TimeSpan.FromSeconds(Math.Max(1, this._options.ConnectTimeoutSeconds));
             try
             {
-                await Limited(() => connection.ConnectAsync(this._options.Host, this._options.Port, ct), connection, limit, "connect", ct, this._time);
+                await Limited(token => connection.ConnectAsync(this._options.Host, this._options.Port, token), connection, limit, "connect", ct, this._time);
                 if (!this._options.UseSsl && this._options.UseStartTls)
                 {
-                    await Limited(() => connection.StartTlsAsync(ct), connection, limit, "StartTLS", ct, this._time);
+                    await Limited(token => connection.StartTlsAsync(token), connection, limit, "StartTLS", ct, this._time);
                 }
 
                 if (!anonymous)
                 {
-                    await Limited(() => connection.BindAsync(LdapConnection.LdapV3, bindDn, bindPassword ?? "", ct), connection, limit, "bind", ct, this._time);
+                    await Limited(token => connection.BindAsync(LdapConnection.LdapV3, bindDn, bindPassword ?? "", token), connection, limit, "bind", ct, this._time);
                 }
 
                 logger.LogDebug("Bound to {Host}:{Port} as {User}", this._options.Host, this._options.Port, anonymous ? "(anonymous)" : bindDn);
@@ -106,17 +106,17 @@ namespace Beryllium.Ldap
         /// the bind and other requests wait for the server's answer for ever, so a server that accepts the connection and
         /// then stalls would hang the session start. On timeout or cancellation the connection is
         /// dropped, without waiting (a StartTLS under way holds the lock Disconnect needs, so that thread may stay blocked
-        /// until the server closes the connection).
+        /// until the server closes the connection). The step's token is cancelled then too, for those that heed it.
         /// </summary>
-        internal static Task Limited(Func<Task> start, LdapConnection connection, TimeSpan limit, string what,
+        internal static Task Limited(Func<CancellationToken, Task> start, LdapConnection connection, TimeSpan limit, string what,
             CancellationToken ct, TimeProvider? time = null) =>
-            LdapWait.LimitAsync(_ => start(), limit, time ?? TimeProvider.System, $"No answer to the {what} within {limit.TotalSeconds:0} s.",
+            LdapWait.LimitAsync(start, limit, time ?? TimeProvider.System, $"No answer to the {what} within {limit.TotalSeconds:0} s.",
                 _ => Drop(connection), ct);
 
-        /// <inheritdoc cref="Limited(Func{Task}, LdapConnection, TimeSpan, string, CancellationToken, TimeProvider?)"/>
-        internal static Task<T> Limited<T>(Func<Task<T>> start, LdapConnection connection, TimeSpan limit, string what,
+        /// <inheritdoc cref="Limited(Func{CancellationToken, Task}, LdapConnection, TimeSpan, string, CancellationToken, TimeProvider?)"/>
+        internal static Task<T> Limited<T>(Func<CancellationToken, Task<T>> start, LdapConnection connection, TimeSpan limit, string what,
             CancellationToken ct, TimeProvider? time = null) =>
-            LdapWait.LimitAsync(_ => start(), limit, time ?? TimeProvider.System, $"No answer to the {what} within {limit.TotalSeconds:0} s.",
+            LdapWait.LimitAsync(start, limit, time ?? TimeProvider.System, $"No answer to the {what} within {limit.TotalSeconds:0} s.",
                 _ => Drop(connection), ct);
 
         /// <summary>Disconnects <paramref name="connection"/> on the thread pool, without waiting (see <see cref="Limited"/>).</summary>
@@ -136,7 +136,7 @@ namespace Beryllium.Ldap
             if (!string.IsNullOrWhiteSpace(this._options.TrustedCertificateThumbprint) && certificate is not null)
             {
                 using X509Certificate2 cert = new(certificate);
-                string pinned = this._options.TrustedCertificateThumbprint.Replace(" ", "").Replace(":", "");
+                string? pinned = ProtectedPassword.NormalizeThumbprint(this._options.TrustedCertificateThumbprint);
                 bool ok = string.Equals(cert.Thumbprint, pinned, StringComparison.OrdinalIgnoreCase);
                 if (!ok)
                 {

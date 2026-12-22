@@ -32,9 +32,9 @@ namespace Beryllium
                 return;
             }
 
-            if (args is [PendingCommand])
+            if (args is [PendingCommand, .. var pendingArgs])
             {
-                System.Environment.ExitCode = RunPending(LoadServiceConfiguration(), Console.Out, Console.Error);
+                System.Environment.ExitCode = RunPending(pendingArgs, Console.Out, Console.Error);
                 return;
             }
 
@@ -141,10 +141,18 @@ namespace Beryllium
 
         /// <summary>
         /// <c>Beryllium.exe --pending</c>: events waiting per filter, and events set aside (poison_events), read from the
-        /// pending-events database of the configured folder. Works while the service runs. Returns the exit code.
+        /// pending-events database of the configured folder. Works while the service runs. It takes no arguments: any is
+        /// refused, never ignored. Returns the exit code.
         /// </summary>
-        public static int RunPending(IConfiguration configuration, TextWriter output, TextWriter error)
+        public static int RunPending(string[] args, TextWriter output, TextWriter error, IConfiguration? configuration = null)
         {
+            if (args.Length > 0)
+            {
+                error.WriteLine($"Unknown argument \"{args[0]}\". Usage: Beryllium.exe {PendingCommand}");
+                return 2;
+            }
+
+            configuration ??= LoadServiceConfiguration();
             BerylliumOptions options = new();
             configuration.GetSection(Options.BerylliumOptions.SectionName).Bind(options);
             string directory = options.EffectivePendingEventsDirectory;
@@ -174,11 +182,16 @@ namespace Beryllium
             }
         }
 
-        /// <summary>The settings as the service would read them (with this exe's folder as content root), without starting it.</summary>
+        /// <summary>
+        /// The settings as the service would read them, without starting it. The content root is this exe's folder, as it is
+        /// for the service, so the commands work from any folder. Under <c>dotnet run</c> (the Development environment) it is
+        /// the current folder, the project's, as in <see cref="CreateHostBuilder"/>.
+        /// </summary>
         private static IConfiguration LoadServiceConfiguration()
         {
+            bool development = System.Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT") == Environments.Development;
             using IHost host = Host.CreateDefaultBuilder()
-                .UseContentRoot(AppContext.BaseDirectory)
+                .UseContentRoot(development ? Directory.GetCurrentDirectory() : AppContext.BaseDirectory)
                 .ConfigureAppConfiguration((context, config) =>
                     AddServerSettings(config, ServerSettingsPath(context.HostingEnvironment.ContentRootPath)))
                 .Build();

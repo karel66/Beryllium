@@ -29,6 +29,16 @@ namespace Beryllium.Options
                 yield return $"{SectionPath}:Directory is required.";
             }
 
+            if (!Enum.IsDefined(this.MinimumLevel))
+            {
+                yield return $"{SectionPath}:MinimumLevel: {this.MinimumLevel} is not one of {string.Join(", ", Enum.GetNames<LogEventLevel>())}.";
+            }
+
+            if (!Enum.IsDefined(this.RollingInterval))
+            {
+                yield return $"{SectionPath}:RollingInterval: {this.RollingInterval} is not one of {string.Join(", ", Enum.GetNames<RollingInterval>())}.";
+            }
+
             if (this.RetainedFileCount < 1)
             {
                 yield return $"{SectionPath}:RetainedFileCount must be at least 1.";

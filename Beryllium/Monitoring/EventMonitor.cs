@@ -69,7 +69,7 @@ namespace Beryllium.Monitoring
             this._handlerFactory = handlerFactory;
             this._logger = logger;
             this._metrics = metrics;
-            this._ignored = new HashSet<string>(options.IgnoredAttributes, StringComparer.OrdinalIgnoreCase);
+            this._ignored = new HashSet<string>(options.EffectiveIgnoredAttributes, StringComparer.OrdinalIgnoreCase);
             this._passwordAttributes = options.PasswordAttributeSet();
             this._classes = options.Filters.Any(static f => f.ObjectClass.Count == 0)
                 ? null
@@ -130,11 +130,17 @@ namespace Beryllium.Monitoring
             finally
             {
                 _ = this._ready.TrySetCanceled(CancellationToken.None);
-                await StopWorkersAsync(workers, workerStop);
-                await DisposeHandlersAsync(handlers, workers);
-                this._metrics?.UntrackFilters();
-                this._metrics?.UntrackSpool();
-                store?.Dispose(); // commits what is queued and releases the folder lock; later removes by a stuck worker are lost (the event is handled again)
+                try
+                {
+                    await StopWorkersAsync(workers, workerStop);
+                    await DisposeHandlersAsync(handlers, workers);
+                    this._metrics?.UntrackFilters();
+                    this._metrics?.UntrackSpool();
+                }
+                finally
+                {
+                    store?.Dispose(); // commits what is queued and releases the folder lock; later removes by a stuck worker are lost (the event is handled again)
+                }
                 this._logger.LogInformation("eDirectory event monitoring stopped");
             }
         }
@@ -228,7 +234,10 @@ namespace Beryllium.Monitoring
             }
         }
 
-        /// <summary>Disposes the handlers, except one whose worker is still inside it.</summary>
+        /// <summary>
+        /// Disposes the handlers, except one whose worker is still inside it. An error in one is logged: it must not keep
+        /// the others, or pending.db, from closing.
+        /// </summary>
         private async Task DisposeHandlersAsync(List<(FilterOptions Filter, IFilterHandler Handler, EventSpool? Spool)> handlers,
             List<FilterWorker> workers)
         {
@@ -240,13 +249,20 @@ namespace Beryllium.Monitoring
                     this._logger.LogWarning("[{Filter}] Handler still running at shutdown; not disposed", filter.Name);
                     continue;
                 }
-                if (handler is IAsyncDisposable asyncDisposable)
+                try
                 {
-                    await asyncDisposable.DisposeAsync();
+                    if (handler is IAsyncDisposable asyncDisposable)
+                    {
+                        await asyncDisposable.DisposeAsync();
+                    }
+                    else
+                    {
+                        (handler as IDisposable)?.Dispose();
+                    }
                 }
-                else
+                catch (Exception ex)
                 {
-                    (handler as IDisposable)?.Dispose();
+                    this._logger.LogError(ex, "[{Filter}] {Handler} failed while it was disposed", filter.Name, handler.Name);
                 }
             }
         }
@@ -294,8 +310,8 @@ namespace Beryllium.Monitoring
         private async Task RunSessionAsync(List<FilterPipeline> pipelines, CancellationToken ct)
         {
             Channel<EdirEvent> channel = Channel.CreateUnbounded<EdirEvent>(new UnboundedChannelOptions { SingleReader = true });
-            DeleteTracker deletes = new(); // this session's stream only: the entry may be created again during a gap
-            UnnamedClassHold hold = new(this._logger);
+            DeleteTracker deletes = new(this._time); // this session's stream only: the entry may be created again during a gap
+            UnnamedClassHold hold = new(this._logger, this._time);
             IAsyncDisposable stream = await this.StartStream(channel.Writer, ct);
             try
             {
@@ -308,7 +324,7 @@ namespace Beryllium.Monitoring
                     while (!ct.IsCancellationRequested && channel.Reader.TryRead(out EdirEvent? rawEvent))
                     {
                         Dispatch(rawEvent, pipelines, deletes, hold);
-                        hold.ReleaseExpired(this._time.GetUtcNow());
+                        hold.ReleaseExpired();
                     }
                 }
 
@@ -336,14 +352,16 @@ namespace Beryllium.Monitoring
         private async Task<bool> WaitForEventsAsync(ChannelReader<EdirEvent> events, UnnamedClassHold hold, CancellationToken ct)
         {
             Task<bool> ready = events.WaitToReadAsync(ct).AsTask();
-            while (!ready.IsCompleted && hold.NextCheck is { } nextCheck)
+            // Not when cancelled: the delay then ends at once, and the loop would run idle until the channel's wait ends too.
+            while (!ready.IsCompleted && !ct.IsCancellationRequested && hold.Wait is { } wait)
             {
-                TimeSpan left = nextCheck - this._time.GetUtcNow();
-                if (left > TimeSpan.Zero)
+                if (wait > TimeSpan.Zero)
                 {
-                    _ = await Task.WhenAny(ready, Task.Delay(left, this._time, ct));
+                    using CancellationTokenSource stopWaiting = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    _ = await Task.WhenAny(ready, Task.Delay(wait, this._time, stopWaiting.Token));
+                    await stopWaiting.CancelAsync(); // events that keep coming would otherwise leave a timer each
                 }
-                hold.ReleaseExpired(this._time.GetUtcNow());
+                hold.ReleaseExpired();
             }
             return await ready;
         }
@@ -375,10 +393,14 @@ namespace Beryllium.Monitoring
 
             if (!this._options.PersistPendingEvents)
             {
-                foreach (FilterWorker worker in workers.Where(w => w.Pending > 0))
+                foreach (FilterWorker worker in workers)
                 {
-                    this._logger.LogWarning("[{Filter}] Service stopping: {Pending} queued events of {Worker} are dropped (PersistPendingEvents is off)",
-                        worker.FilterName, worker.Pending, worker.Name);
+                    int dropped = worker.Pending + worker.InFlight;
+                    if (dropped > 0)
+                    {
+                        this._logger.LogWarning("[{Filter}] Service stopping: {Count} queued or unfinished events of {Worker} are dropped (PersistPendingEvents is off)",
+                            worker.FilterName, dropped, worker.Name);
+                    }
                 }
             }
 
@@ -442,7 +464,7 @@ namespace Beryllium.Monitoring
             // deleted entry exists again. Those skipped above for their class do not matter: a CreateEntry names none, and
             // the later value removals of an entry of such a class are skipped too.
             DateTimeOffset receivedAt = this._time.GetUtcNow();
-            if (deletes.IsRemovalAfterDelete(e.EventType, change, receivedAt))
+            if (deletes.IsRemovalAfterDelete(e.EventType, change))
             {
                 return; // the delete or move itself is reported
             }

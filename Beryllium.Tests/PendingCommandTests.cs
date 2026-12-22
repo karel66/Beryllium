@@ -1,0 +1,81 @@
+using Beryllium.Monitoring;
+
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Beryllium.Tests
+{
+    /// <summary>Beryllium.exe --pending.</summary>
+    public sealed class PendingCommandTests : IDisposable
+    {
+        private readonly string _dir = Path.Combine(Path.GetTempPath(), "beryllium-pending-" + Guid.NewGuid().ToString("N"));
+        private readonly StringWriter _output = new();
+        private readonly StringWriter _error = new();
+
+        public void Dispose()
+        {
+            this._output.Dispose();
+            this._error.Dispose();
+            if (Directory.Exists(this._dir))
+            {
+                Directory.Delete(this._dir, recursive: true);
+            }
+        }
+
+        private int Run(params string[] args) => Program.RunPending(args, this._output, this._error, new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Beryllium:PendingEventsDirectory"] = this._dir,
+                ["Beryllium:Filters:0:Name"] = "users",
+            }).Build());
+
+        [Theory]
+        [InlineData("--help")]
+        [InlineData("--Beryllium:PendingEventsDirectory=D:\\Spool")]
+        public void An_argument_is_refused_with_the_usage(string argument)
+        {
+            Assert.Equal(2, Run(argument));
+            Assert.Contains(argument, this._error.ToString());
+            Assert.Contains("Usage: Beryllium.exe --pending", this._error.ToString());
+            Assert.Empty(this._output.ToString());
+        }
+
+        [Fact]
+        public void Main_does_not_start_the_service_for_the_command_with_an_argument()
+        {
+            int before = Environment.ExitCode;
+            try
+            {
+                Program.Main([Program.PendingCommand, "--help"]); // returns: a started service would run on
+                Assert.Equal(2, Environment.ExitCode);
+            }
+            finally
+            {
+                Environment.ExitCode = before;
+            }
+        }
+
+        [Fact]
+        public void The_events_of_each_filter_are_counted_while_the_service_has_the_database_open()
+        {
+            using SpoolStore store = new(this._dir, NullLogger.Instance);
+            _ = store.Insert("users", "{}");
+            store.Poison(store.Insert("users", "{}"), "unreadable");
+            _ = store.Insert("old", "{}");
+            store.Flush();
+
+            Assert.Equal(0, Run());
+
+            string[] lines = this._output.ToString().Split(Environment.NewLine);
+            Assert.Contains(lines, static l => l.Split(' ', StringSplitOptions.RemoveEmptyEntries) is ["users", "1", "1"]);
+            Assert.Contains(lines, static l => l.StartsWith("old", StringComparison.Ordinal) && l.EndsWith("(not configured)", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void Without_a_database_it_says_so()
+        {
+            Assert.Equal(1, Run());
+            Assert.Contains($"No pending-events database in {this._dir}", this._error.ToString());
+        }
+    }
+}

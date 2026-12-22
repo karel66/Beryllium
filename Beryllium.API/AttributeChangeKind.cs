@@ -1,5 +1,6 @@
 namespace Beryllium.API
 {
+    /// <summary>What happened to an attribute's value.</summary>
     public enum AttributeChangeKind
     {
         /// <summary>A value was added.</summary>

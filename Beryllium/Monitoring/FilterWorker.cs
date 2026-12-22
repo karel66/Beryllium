@@ -35,6 +35,7 @@ namespace Beryllium.Monitoring
         private readonly EventSpool? _spool = spool;
         private readonly Channel<PendingEvent> _queue = Channel.CreateUnbounded<PendingEvent>(new UnboundedChannelOptions { SingleReader = true });
         private int _pending; // the single-reader channel cannot count its items
+        private int _inFlight;
         private Task? _run;
         private volatile bool _spoolFailing; // set on the spool's writer thread
 
@@ -117,7 +118,11 @@ namespace Beryllium.Monitoring
             }
         }
 
+        /// <summary>Events queued, without the one being handled (<see cref="InFlight"/>).</summary>
         public int Pending => Volatile.Read(ref this._pending);
+
+        /// <summary>1 while an event is with the handler, waiting for a retry included, or was when the worker was stopped; else 0.</summary>
+        public int InFlight => Volatile.Read(ref this._inFlight);
 
         private bool TryQueue(PendingEvent e)
         {
@@ -151,10 +156,12 @@ namespace Beryllium.Monitoring
             {
                 await foreach (PendingEvent e in this._queue.Reader.ReadAllAsync(ct))
                 {
+                    Volatile.Write(ref this._inFlight, 1); // before it leaves Pending, so it is always counted
                     _ = Interlocked.Decrement(ref this._pending);
                     try
                     {
                         await ProcessAsync(e, ct);
+                        Volatile.Write(ref this._inFlight, 0);
                         // Not reached when the worker is cancelled: the event stays on disk for the next run.
                         this._spool?.Remove(e);
                         pause = Backoff.First;
@@ -164,6 +171,7 @@ namespace Beryllium.Monitoring
                         // A fault of the worker itself (a handler's errors are caught in ProcessAsync). Nothing would
                         // replace a stopped worker, so the lane goes on with its next event, after a pause that grows while
                         // faults repeat. The event stays on disk and is handed over again at the next start.
+                        Volatile.Write(ref this._inFlight, 0);
                         this.Fault = ex;
                         this._logger.LogError(ex, "[{Filter}] {Worker} failed on {Type} {Dn}; going on with the next event in {PauseSeconds} s",
                             this._filter.Name, this.Name, e.TypeName, e.Change.Dn, pause.TotalSeconds);

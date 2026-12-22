@@ -83,5 +83,120 @@ namespace Beryllium.Tests
             Assert.Equal("Beryllium:Filters:0:ObjectClass is a value; it is a list of class names, e.g. [ \"inetOrgPerson\" ].",
                 Assert.Single(new SettingsValidator(configuration: configuration).Validate(null, options).Failures!));
         }
+
+        private static IEnumerable<string> Failures(BerylliumOptions options, IConfiguration? configuration = null) =>
+            new SettingsValidator(configuration: configuration).Validate(null, options).Failures ?? [];
+
+        private static BerylliumOptions Valid(FilterOptions? filter = null) => new() { Host = "ldap.test", Filters = [filter ?? Users()] };
+
+        [Theory]
+        [InlineData("Filters:0:Attributes", "mail", "attribute names")]
+        [InlineData("IgnoredAttributes", "loginTime", "attribute names")]
+        [InlineData("PasswordAttributes", "userPassword", "attribute names")]
+        [InlineData("EventTypes", "AddValue", "event types")]
+        public void Any_list_given_as_one_value_is_refused(string key, string value, string of)
+        {
+            IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Beryllium:Filters:0:Name"] = "users",
+                [$"Beryllium:{key}"] = value,
+            }).Build();
+
+            Assert.Equal($"Beryllium:{key} is a value; it is a list of {of}, e.g. [ \"{value}\" ].", Assert.Single(Failures(Valid(), configuration)));
+        }
+
+        [Theory]
+        [InlineData("0,1", true)]
+        [InlineData("1", false)]
+        [InlineData("0,2", false)]
+        [InlineData("users", false)]
+        public void Filters_must_be_numbered_from_0_without_gaps(string keys, bool valid)
+        {
+            IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(
+                keys.Split(',').Select(static k => KeyValuePair.Create<string, string?>($"Beryllium:Filters:{k}:Name", "f" + k))).Build();
+
+            Assert.Equal(valid, !Failures(Valid(), configuration).Any());
+        }
+
+        [Fact]
+        public void Attribute_names_that_match_nothing_are_refused()
+        {
+            FilterOptions filter = Users();
+            filter.Attributes = ["mail", " title"];
+            BerylliumOptions options = Valid(filter);
+            Assert.StartsWith("Beryllium:Filters:0:Attributes (filter \"users\"): names must not be blank", Assert.Single(Failures(options)));
+
+            filter.Attributes = ["*"];
+            options.IgnoredAttributes = [""];
+            Assert.StartsWith("Beryllium:IgnoredAttributes: names must not be blank", Assert.Single(Failures(options)));
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(64)]
+        [InlineData(65)]
+        public void Change_types_that_are_none_or_unknown_are_refused(int changeTypes)
+        {
+            FilterOptions filter = Users();
+            filter.ChangeTypes = (ChangeTypes)changeTypes;
+            Assert.StartsWith("Beryllium:Filters:0:ChangeTypes (filter \"users\")", Assert.Single(Failures(Valid(filter))));
+        }
+
+        [Fact]
+        public void Unknown_enum_values_are_refused()
+        {
+            FilterOptions filter = Users();
+            filter.Scope = (SearchScope)7;
+            Assert.StartsWith("Beryllium:Filters:0:Scope (filter \"users\"): 7 is not one of Base, OneLevel, Subtree", Assert.Single(Failures(Valid(filter))));
+
+            Assert.Empty(new FileLoggingOptions().Problems());
+            Assert.StartsWith("FileLogging:MinimumLevel: 9", Assert.Single(new FileLoggingOptions { MinimumLevel = (Serilog.Events.LogEventLevel)9 }.Problems()));
+            Assert.StartsWith("FileLogging:RollingInterval: 9", Assert.Single(new FileLoggingOptions { RollingInterval = (Serilog.RollingInterval)9 }.Problems()));
+        }
+
+        [Theory]
+        [InlineData("0123456789abcdef0123456789ABCDEF01234567", true)]
+        [InlineData("\u200e01 23 45 67 89 ab cd ef 01 23 45 67 89 ab cd ef 01 23 45 67", true)]
+        [InlineData("01-23-45-67-89-ab-cd-ef-01-23:45:67:89:ab:cd:ef:01:23:45:67", true)]
+        [InlineData("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", false)] // SHA-256
+        [InlineData("0123456789abcdef0123456789abcdef0123456x", false)]
+        public void The_pinned_thumbprint_must_be_one(string thumbprint, bool valid)
+        {
+            BerylliumOptions options = Valid();
+            options.TrustedCertificateThumbprint = thumbprint;
+
+            if (valid)
+            {
+                Assert.Empty(Failures(options));
+                Assert.Equal("0123456789abcdef0123456789abcdef01234567", ProtectedPassword.NormalizeThumbprint(thumbprint), ignoreCase: true);
+            }
+            else
+            {
+                Assert.StartsWith("Beryllium:TrustedCertificateThumbprint: ", Assert.Single(Failures(options)));
+            }
+        }
+
+        [Fact]
+        public void A_bind_that_would_be_refused_for_sending_the_password_unencrypted_stops_the_service()
+        {
+            string password = ProtectedPassword.Protect("secret", [TestCertificates.Default]);
+            BerylliumOptions options = Valid();
+            options.UseSsl = false;
+            Assert.Empty(Failures(options)); // anonymous
+
+            options.WriterAccount = new Credentials { User = "cn=a1,o=sys" };
+            Assert.Empty(Failures(options)); // never binds
+            options.WriterAccount.Password = password;
+            Assert.StartsWith("Beryllium:UseSsl and Beryllium:UseStartTls are both off", Assert.Single(Failures(options)));
+
+            options.WriterAccount = null;
+            options.Credentials = new Credentials { User = "cn=admin,o=sys", Password = password };
+            Assert.Single(Failures(options));
+            options.AllowCleartextBind = true;
+            Assert.Empty(Failures(options));
+            options.AllowCleartextBind = false;
+            options.UseStartTls = true;
+            Assert.Empty(Failures(options));
+        }
     }
 }

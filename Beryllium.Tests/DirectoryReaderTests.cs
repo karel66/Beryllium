@@ -149,5 +149,20 @@ namespace Beryllium.Tests
         {
             public IDirectoryReader? Reader => reader;
         }
+
+        [Fact]
+        public void An_entry_has_no_attribute_without_values_and_one_of_each_name()
+        {
+            DirectoryEntry entry = new(Jane,
+            [
+                new("mail", []),
+                new("title", [[1]]),
+                new("TITLE", [[2]]),
+            ]);
+
+            Assert.False(entry.Has("mail"));
+            Assert.Equal(["title"], entry.Attributes.Keys);
+            Assert.Equal([[1], [2]], entry.GetBytes("Title"));
+        }
     }
 }

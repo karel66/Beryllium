@@ -24,11 +24,21 @@ namespace Beryllium.Ldap
 
         public readonly byte PeekTag() => this.HasMore ? this._data[this._pos] : throw new FormatException("Unexpected end of BER data.");
 
-        /// <summary>Reads one element and returns its tag and contents.</summary>
+        /// <summary>Reads one element and returns its tag (the first byte of a longer one) and contents.</summary>
         public ReadOnlySpan<byte> ReadElement(out byte tag)
         {
             tag = PeekTag();
             this._pos++;
+            if ((tag & TagNumberMask) == TagNumberMask)
+            {
+                // A tag number of 31 or more follows in bytes of its own; all but the last have the high bit set. No
+                // structure read here has one, so the number is skipped and the element taken as unknown.
+                while ((PeekTag() & 0x80) != 0)
+                {
+                    this._pos++;
+                }
+                this._pos++;
+            }
             int length = ReadLength();
             if (length > this._data.Length - this._pos)
             {

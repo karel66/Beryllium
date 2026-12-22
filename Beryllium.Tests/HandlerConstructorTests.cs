@@ -1,3 +1,7 @@
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.Loader;
+
 using Beryllium.API;
 using Beryllium.Handlers;
 using Beryllium.Options;
@@ -91,6 +95,72 @@ namespace Beryllium.Tests
 
             Assert.Equal(typeof(WithSection).FullName, ((IFilterHandler)handler).Name);
             Assert.Equal(nameof(Other), ((IFilterHandler)new Other()).Name);
+        }
+
+        [Fact]
+        public void Services_that_are_no_part_of_the_handler_contract_are_not_given()
+        {
+            ServiceCollection collection = new();
+            collection.AddLogging();
+            collection.AddOptions();
+            collection.AddSingleton<Unknown>();
+            using ServiceProvider services = collection.BuildServiceProvider(validateScopes: true);
+            IServiceProviderIsService known = services.GetRequiredService<IServiceProviderIsService>();
+
+            // IOptionsSnapshot is registered, but cannot be resolved outside a scope: it would fail only once the monitor starts.
+            Assert.Contains("IOptionsSnapshot", HandlerConstructor.Problem(typeof(NeedsSnapshot), known));
+            Assert.NotNull(HandlerConstructor.Problem(typeof(NeedsUnknown), known));
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void A_constructor_whose_parameter_types_do_not_load_is_passed_over(bool hasAnother)
+        {
+            using ServiceProvider services = Services();
+            Type type = HandlerWithMissingParameterType(hasAnother);
+
+            string? problem = HandlerConstructor.Problem(type, services.GetRequiredService<IServiceProviderIsService>());
+
+            if (hasAnother)
+            {
+                Assert.Null(problem);
+            }
+            else
+            {
+                Assert.Contains("a parameter's type does not load", problem);
+                Assert.Contains("Beryllium.NotDeployed", problem);
+            }
+        }
+
+        /// <summary>
+        /// A class whose constructor takes a type from an assembly that is not there, next to one that takes the filter's
+        /// section when <paramref name="hasAnother"/>.
+        /// </summary>
+        private static Type HandlerWithMissingParameterType(bool hasAnother)
+        {
+            PersistedAssemblyBuilder missing = new(new AssemblyName("Beryllium.NotDeployed"), typeof(object).Assembly);
+            TypeBuilder fake = missing.DefineDynamicModule("m").DefineType("Fake", TypeAttributes.Public);
+            _ = fake.CreateType();
+
+            PersistedAssemblyBuilder assembly = new(new AssemblyName("Beryllium.Broken"), typeof(object).Assembly);
+            TypeBuilder handler = assembly.DefineDynamicModule("m").DefineType("BrokenHandler", TypeAttributes.Public);
+            Type[] parameters = hasAnother ? [fake, typeof(IConfigurationSection)] : [fake];
+            foreach (Type parameter in parameters)
+            {
+                handler.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [parameter]).GetILGenerator().Emit(OpCodes.Ret);
+            }
+            _ = handler.CreateType();
+
+            using MemoryStream file = new();
+            assembly.Save(file);
+            file.Position = 0;
+            return new AssemblyLoadContext("broken", isCollectible: true).LoadFromStream(file).GetType("BrokenHandler", throwOnError: true)!;
+        }
+
+        public sealed class NeedsSnapshot(Microsoft.Extensions.Options.IOptionsSnapshot<BerylliumOptions> options) : Handler
+        {
+            public object Options => options;
         }
 
         public sealed class Unknown

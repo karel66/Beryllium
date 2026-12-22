@@ -31,10 +31,8 @@ namespace Beryllium.Monitoring
                     return new(DirectoryChangeType.Delete, e.Entry, null, null);
 
                 case EdirEventType.RenameEntry:
-                    return new(DirectoryChangeType.ModDn, ResolveNewDn(e.Entry, e.NewDn), e.Entry, null);
-
                 case EdirEventType.MoveSourceEntry:
-                    return IsOtherDn(e.NewDn, e.Entry) ? new(DirectoryChangeType.ModDn, e.NewDn!, e.Entry, null) : null;
+                    return NewDn(e) is { } newDn ? new(DirectoryChangeType.ModDn, newDn, e.Entry, null) : null;
 
                 case EdirEventType.MoveDestEntry:
                     return null; // reported from the MoveSourceEntry that follows
@@ -62,6 +60,14 @@ namespace Beryllium.Monitoring
                     return new(DirectoryChangeType.Other, e.Entry, null, null);
             }
         }
+
+        /// <summary>The entry's DN after a rename or move; null for any other event, or a move that names no new DN.</summary>
+        internal static string? NewDn(EdirEvent e) => (EdirEventType)e.EventType switch
+        {
+            EdirEventType.RenameEntry when !string.IsNullOrEmpty(e.Entry) => ResolveNewDn(e.Entry, e.NewDn),
+            EdirEventType.MoveSourceEntry when !string.IsNullOrEmpty(e.Entry) && IsOtherDn(e.NewDn, e.Entry) => e.NewDn,
+            _ => null,
+        };
 
         /// <summary>
         /// False for event types whose timestamp is that of the value or entry being changed (when it was created),
