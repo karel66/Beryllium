@@ -83,9 +83,9 @@ namespace Beryllium.Monitoring
                 {
                     PendingEvent e = JsonSerializer.Deserialize<PendingEvent>(body, SpoolStore.Json)
                             ?? throw new JsonException("The row holds null.");
-                    if (e.Change is null)
+                    if (string.IsNullOrEmpty(e.Change?.Dn)) // a DN picks the worker; the serializer leaves out what the row lacks
                     {
-                        throw new JsonException("The row holds no change.");
+                        throw new JsonException("The row holds no change, or one without a DN.");
                     }
 
                     events.Add(e with { Sequence = sequence, Replayed = true, RecordsDone = done ?? e.RecordsDone });

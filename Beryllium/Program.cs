@@ -17,15 +17,9 @@ namespace Beryllium
 
         public static void Main(string[] args)
         {
-            if (args is [ProtectCommand.Name, .. var protectArgs])
+            if (RunCommand(args) is { } exitCode)
             {
-                System.Environment.ExitCode = ProtectCommand.Run(protectArgs, Console.In, Console.Out, Console.Error, interactive: !Console.IsInputRedirected);
-                return;
-            }
-
-            if (args is [PendingCommand.Name, .. var pendingArgs])
-            {
-                System.Environment.ExitCode = PendingCommand.Run(pendingArgs, Console.Out, Console.Error);
+                System.Environment.ExitCode = exitCode;
                 return;
             }
 
@@ -72,21 +66,50 @@ namespace Beryllium
             }
         }
 
+        /// <summary>Runs the command <paramref name="args"/> begin with and returns its exit code; null when they name none, so the service is to start.</summary>
+        internal static int? RunCommand(string[] args)
+        {
+            return args switch
+            {
+                [ProtectCommand.Name, .. string[] rest] => ProtectCommand.Run(rest, Console.In, Console.Out, Console.Error, interactive: !Console.IsInputRedirected),
+                [PendingCommand.Name, .. string[] rest] => PendingCommand.Run(rest, Console.Out, Console.Error),
+                _ => null,
+            };
+        }
+
         /// <summary>
-        /// The settings as the service would read them, without starting it. The content root is this exe's folder, as it is
-        /// for the service, so the commands (<see cref="ProtectCommand"/>, <see cref="PendingCommand"/>) work from any folder. Under <c>dotnet run</c> (the Development environment) it is
-        /// the current folder, the project's, as in <see cref="CreateHostBuilder"/>.
+        /// The settings as the service would read them, without starting it, for the commands (<see cref="ProtectCommand"/>,
+        /// <see cref="PendingCommand"/>).
         /// </summary>
+        /// <exception cref="InvalidOperationException">A settings file cannot be read; the message names it and says why.</exception>
         internal static IConfiguration LoadServiceConfiguration()
         {
-            bool development = System.Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT") == Environments.Development;
-            using IHost host = Host.CreateDefaultBuilder()
-                .UseContentRoot(development ? Directory.GetCurrentDirectory() : AppContext.BaseDirectory)
-                .ConfigureAppConfiguration((context, config) =>
-                    AddServerSettings(config, ServerSettingsPath(context.HostingEnvironment.ContentRootPath)))
-                .Build();
-            IConfiguration configuration = host.Services.GetRequiredService<IConfiguration>();
-            return new ConfigurationBuilder().AddInMemoryCollection(configuration.AsEnumerable()).Build(); // outlives the host
+            try
+            {
+                using IHost host = Host.CreateDefaultBuilder()
+                    .UseContentRoot(CommandContentRoot(System.Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT")))
+                    .ConfigureAppConfiguration((context, config) =>
+                        AddServerSettings(config, ServerSettingsPath(context.HostingEnvironment.ContentRootPath)))
+                    .Build();
+                IConfiguration configuration = host.Services.GetRequiredService<IConfiguration>();
+                return new ConfigurationBuilder().AddInMemoryCollection(configuration.AsEnumerable()).Build(); // outlives the host
+            }
+            catch (InvalidDataException ex)
+            {
+                throw new InvalidOperationException($"{ex.Message} {ex.GetBaseException().Message}", ex);
+            }
+        }
+
+        /// <summary>
+        /// Where the commands look for the settings: this exe's folder, as for the service, so that they work from any folder.
+        /// Under <c>dotnet run</c> (the Development environment, in any case, as the host compares it) it is the current
+        /// folder, the project's, as in <see cref="CreateHostBuilder"/>.
+        /// </summary>
+        internal static string CommandContentRoot(string? environment)
+        {
+            return string.Equals(environment, Environments.Development, StringComparison.OrdinalIgnoreCase)
+                ? Directory.GetCurrentDirectory()
+                : AppContext.BaseDirectory;
         }
 
         /// <summary>Logs where the settings came from.</summary>

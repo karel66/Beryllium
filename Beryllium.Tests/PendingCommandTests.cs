@@ -23,12 +23,15 @@ namespace Beryllium.Tests
             }
         }
 
-        private int Run(params string[] args) => PendingCommand.Run(args, this._output, this._error, new ConfigurationBuilder()
+        private int Run(params string[] args) => this.RunWith([], args);
+
+        private int RunWith(Dictionary<string, string?> more, params string[] args) => PendingCommand.Run(args, this._output, this._error, new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Beryllium:PendingEventsDirectory"] = this._dir,
                 ["Beryllium:Filters:0:Name"] = "users",
-            }).Build());
+                ["Beryllium:Filters:1:Name"] = "groups",
+            }).AddInMemoryCollection(more).Build());
 
         [Theory]
         [InlineData("--help")]
@@ -39,21 +42,6 @@ namespace Beryllium.Tests
             Assert.Contains(argument, this._error.ToString());
             Assert.Contains("Usage: Beryllium.exe --pending", this._error.ToString());
             Assert.Empty(this._output.ToString());
-        }
-
-        [Fact]
-        public void Main_does_not_start_the_service_for_the_command_with_an_argument()
-        {
-            int before = Environment.ExitCode;
-            try
-            {
-                Program.Main([PendingCommand.Name, "--help"]); // returns: a started service would run on
-                Assert.Equal(2, Environment.ExitCode);
-            }
-            finally
-            {
-                Environment.ExitCode = before;
-            }
         }
 
         [Fact]
@@ -69,7 +57,28 @@ namespace Beryllium.Tests
 
             string[] lines = this._output.ToString().Split(Environment.NewLine);
             Assert.Contains(lines, static l => l.Split(' ', StringSplitOptions.RemoveEmptyEntries) is ["users", "1", "1"]);
+            Assert.Contains(lines, static l => l.Split(' ', StringSplitOptions.RemoveEmptyEntries) is ["groups", "0", "0"]);
             Assert.Contains(lines, static l => l.StartsWith("old", StringComparison.Ordinal) && l.EndsWith("(not configured)", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void Another_setting_that_is_wrong_does_not_keep_the_events_from_being_listed()
+        {
+            using SpoolStore store = new(this._dir, NullLogger.Instance);
+            _ = store.Insert("users", "{}");
+
+            Assert.Equal(0, RunWith(new() { ["Beryllium:Port"] = "many", ["Beryllium:Filters:0:Scope"] = "Everywhere" }));
+            Assert.Contains("users", this._output.ToString());
+        }
+
+        [Fact]
+        public void A_damaged_database_is_reported()
+        {
+            Directory.CreateDirectory(this._dir);
+            File.WriteAllText(Path.Combine(this._dir, SpoolStore.DatabaseName), new string('x', 8192));
+
+            Assert.Equal(2, Run());
+            Assert.Contains($"Cannot read the pending-events database in {this._dir}", this._error.ToString());
         }
 
         [Fact]

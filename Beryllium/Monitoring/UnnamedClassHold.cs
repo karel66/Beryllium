@@ -27,6 +27,7 @@ namespace Beryllium.Monitoring
 
         private readonly Dictionary<string, HeldEntry> _entries = new(DN.Comparer);
         private int _eventCount; // held for all entries and filters together
+        private long _lastNumber; // of the events held so far, in the order they arrived
         private long _oldest; // the earliest HeldAt; may be earlier than any left, since each event held for an entry renews its time
 
         /// <summary>
@@ -61,8 +62,9 @@ namespace Beryllium.Monitoring
 
         /// <summary>
         /// Notes any event of the stream, before it is dispatched: one that names its entry's class releases what is held
-        /// for the entry, ahead of itself, and a rename or move that does not takes what is held along to the new DN, where
-        /// the class will be named. Also those no filter takes and those made by the writer account.
+        /// for the entry, ahead of itself. A rename or move joins what is held under the old DN and the new one, and one
+        /// that names no class leaves it held under the new DN, where the class will be named. Also those no filter takes
+        /// and those made by the writer account.
         /// </summary>
         public void Observe(EdirEvent e)
         {
@@ -71,16 +73,19 @@ namespace Beryllium.Monitoring
                 return;
             }
 
+            string dn = e.Entry;
+            if (EventClassifier.NewDn(e) is { } newDn && !DN.Comparer.Equals(newDn, dn))
+            {
+                Rename(dn, newDn);
+                dn = newDn;
+            }
+
             if (string.IsNullOrEmpty(e.ClassId) || e.ClassId.Equals(UnknownClass, StringComparison.OrdinalIgnoreCase))
             {
-                if (EventClassifier.NewDn(e) is { } newDn && !DN.Comparer.Equals(newDn, e.Entry))
-                {
-                    Rename(e.Entry, newDn);
-                }
                 return;
             }
 
-            if (Take(e.Entry) is { } entry)
+            if (Take(dn) is { } entry)
             {
                 Release(entry, e.ClassId);
             }
@@ -94,7 +99,7 @@ namespace Beryllium.Monitoring
                 entry = new HeldEntry();
                 this._entries[e.Change.Dn] = entry;
             }
-            entry.Events.Add((pipeline, e));
+            entry.Events.Add((pipeline, e, ++this._lastNumber));
             entry.HeldAt = time.GetTimestamp();
             if (this._eventCount++ == 0)
             {
@@ -156,6 +161,10 @@ namespace Beryllium.Monitoring
             }
         }
 
+        /// <summary>
+        /// Moves what is held for an entry to its new DN. In a move, values are reported under the new DN before the event
+        /// that names both, so some may be held there already: the two are joined in the order they arrived.
+        /// </summary>
         private void Rename(string dn, string newDn)
         {
             if (!this._entries.Remove(dn, out HeldEntry? entry))
@@ -164,7 +173,8 @@ namespace Beryllium.Monitoring
             }
             if (this._entries.TryGetValue(newDn, out HeldEntry? atNewDn))
             {
-                entry.Events.InsertRange(0, atNewDn.Events);
+                entry.Events.AddRange(atNewDn.Events);
+                entry.Events.Sort(static (a, b) => a.Number.CompareTo(b.Number));
                 entry.HeldAt = Math.Max(entry.HeldAt, atNewDn.HeldAt);
             }
             this._entries[newDn] = entry;
@@ -185,7 +195,7 @@ namespace Beryllium.Monitoring
         private void ReleaseUnnamed(string dn, HeldEntry entry, string until)
         {
             // One warning per filter, tagged with its name, so that it reaches the filter's trace file.
-            foreach (IGrouping<string, (FilterPipeline, PendingEvent)> held in entry.Events.GroupBy(static h => h.Pipeline.Name))
+            foreach (IGrouping<string, (FilterPipeline, PendingEvent, long)> held in entry.Events.GroupBy(static h => h.Pipeline.Name))
             {
                 logger.LogWarning("[{Filter}] eDirectory did not name the class of {Dn} {Until}; its {Count} held event(s) are delivered without matching ObjectClass",
                     held.Key, dn, until, held.Count());
@@ -195,7 +205,7 @@ namespace Beryllium.Monitoring
 
         private static void Release(HeldEntry entry, string? objectClass)
         {
-            foreach ((FilterPipeline pipeline, PendingEvent e) in entry.Events)
+            foreach ((FilterPipeline pipeline, PendingEvent e, _) in entry.Events)
             {
                 if (objectClass is null)
                 {
@@ -210,7 +220,7 @@ namespace Beryllium.Monitoring
 
         private sealed class HeldEntry
         {
-            public List<(FilterPipeline Pipeline, PendingEvent Event)> Events { get; } = [];
+            public List<(FilterPipeline Pipeline, PendingEvent Event, long Number)> Events { get; } = [];
 
             /// <summary>TimeProvider.GetTimestamp of the last event held.</summary>
             public long HeldAt { get; set; }

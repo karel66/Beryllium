@@ -11,7 +11,8 @@ namespace Beryllium.Options
     /// RSA-OAEP-SHA256 key transport) for one or more certificates, so anyone with the public certificate can make a value,
     /// but only accounts allowed to use a matching private key can read it. Give the service account read access to the
     /// private key and nobody else (besides SYSTEM and administrators). The certificate is looked up in
-    /// <c>LocalMachine\My</c>, then <c>CurrentUser\My</c>; its expiry is not checked when decrypting.
+    /// <c>LocalMachine\My</c>, then <c>CurrentUser\My</c>, and a copy with its private key is preferred; its expiry is not
+    /// checked when decrypting.
     /// </summary>
     public static class ProtectedPassword
     {
@@ -88,12 +89,19 @@ namespace Beryllium.Options
         /// The certificate for <c>--protect</c>: a .cer (or other certificate) file, or a thumbprint in
         /// <c>LocalMachine\My</c> or <c>CurrentUser\My</c>. Only the public part is used.
         /// </summary>
-        /// <exception cref="InvalidOperationException">No such file or certificate.</exception>
+        /// <exception cref="InvalidOperationException">No such file or certificate, or a file that cannot be read as one.</exception>
         public static X509Certificate2 LoadCertificate(string fileOrThumbprint)
         {
             if (File.Exists(fileOrThumbprint))
             {
-                return X509CertificateLoader.LoadCertificateFromFile(fileOrThumbprint);
+                try
+                {
+                    return X509CertificateLoader.LoadCertificateFromFile(fileOrThumbprint);
+                }
+                catch (Exception ex) when (ex is CryptographicException or IOException or UnauthorizedAccessException)
+                {
+                    throw new InvalidOperationException($"\"{fileOrThumbprint}\" cannot be read as a certificate (a .cer file, without a private key): {ex.Message}", ex);
+                }
             }
 
             if (NormalizeThumbprint(fileOrThumbprint) is not { } thumbprint)
@@ -101,11 +109,8 @@ namespace Beryllium.Options
                 throw new InvalidOperationException($"\"{fileOrThumbprint}\" is neither a certificate file nor a certificate thumbprint (40 hex digits).");
             }
 
-            foreach (StoreLocation location in StoreLocations)
+            foreach (X509Certificate2Collection certificates in InstalledCertificates())
             {
-                using X509Store store = new(StoreName.My, location);
-                store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
-                X509Certificate2Collection certificates = store.Certificates;
                 X509Certificate2? found = certificates.FirstOrDefault(c => string.Equals(c.Thumbprint, thumbprint, StringComparison.OrdinalIgnoreCase));
                 DisposeAllBut(certificates, found);
                 if (found is not null)
@@ -219,22 +224,41 @@ namespace Beryllium.Options
                 }
             }
 
+            return FindCertificate(id, InstalledCertificates());
+        }
+
+        /// <summary>
+        /// The certificate <paramref name="id"/> names in the first of <paramref name="stores"/> that has it with its private
+        /// key; one without the key only when no store has better, so that it is named in the error. All others are disposed.
+        /// </summary>
+        internal static X509Certificate2? FindCertificate(X509IssuerSerial id, IEnumerable<X509Certificate2Collection> stores)
+        {
+            X509Certificate2? withoutKey = null;
+            foreach (X509Certificate2Collection certificates in stores)
+            {
+                List<X509Certificate2> matches = [.. certificates.Where(c => Matches(c, id))];
+                if (matches.FirstOrDefault(static c => c.HasPrivateKey) is { } withKey)
+                {
+                    DisposeAllBut(certificates, withKey);
+                    withoutKey?.Dispose();
+                    return withKey;
+                }
+                withoutKey ??= matches.FirstOrDefault();
+                DisposeAllBut(certificates, withoutKey);
+            }
+            return withoutKey;
+        }
+
+        /// <summary>The certificates of each store there is, for the caller to dispose; an account that never had one may lack its own.</summary>
+        private static IEnumerable<X509Certificate2Collection> InstalledCertificates()
+        {
             foreach (StoreLocation location in StoreLocations)
             {
                 using X509Store store = new(StoreName.My, location);
                 try { store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly); }
                 catch (CryptographicException) { continue; }
-                // Prefer a copy that has the private key, when the same certificate is there twice.
-                X509Certificate2Collection certificates = store.Certificates;
-                List<X509Certificate2> matches = [.. certificates.Where(c => Matches(c, id))];
-                X509Certificate2? found = matches.FirstOrDefault(static c => c.HasPrivateKey) ?? matches.FirstOrDefault();
-                DisposeAllBut(certificates, found);
-                if (found is not null)
-                {
-                    return found;
-                }
+                yield return store.Certificates;
             }
-            return null;
         }
 
         private static bool Matches(X509Certificate2 certificate, X509IssuerSerial id) =>

@@ -171,7 +171,7 @@ namespace Beryllium.Handlers
                         throw new InvalidOperationException($"Unknown change record type {record.GetType().Name}.");
                 }
             }
-            catch (LdapException ex) when (mayAlreadyBeApplied && !LdapErrors.IsConnectionError(ex))
+            catch (LdapException ex) when (mayAlreadyBeApplied && !LdapErrors.IsTransient(ex))
             {
                 if (!await AlreadyAppliedAsync(connection, record, ex, ct))
                 {
@@ -195,9 +195,10 @@ namespace Beryllium.Handlers
                     _ => false,
                 };
             }
-            catch (LdapException check) when (!LdapErrors.IsConnectionError(check))
+            catch (LdapException check) when (!LdapErrors.IsTransient(check))
             {
-                // The entry cannot be read as needed: the record's own error stands.
+                // The entry cannot be read as needed: the record's own error stands. A busy server (as after a move) has
+                // not answered the check, so that error goes on to the caller, which waits and tries the record again.
                 return false;
             }
         }

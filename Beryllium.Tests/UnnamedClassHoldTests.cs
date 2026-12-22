@@ -20,10 +20,10 @@ namespace Beryllium.Tests
         private UnnamedClassHold Hold(int maxEvents = 10_000) => new(this._logger, this._time) { MaxEvents = maxEvents };
 
         /// <summary>A filter whose worker is not started, so what it was given stays counted in Pending.</summary>
-        private FilterPipeline Pipeline(string name)
+        private FilterPipeline Pipeline(string name, DelegateHandler? handler = null)
         {
             FilterOptions filter = new() { Name = name, BaseDn = "o=x", ObjectClass = ["inetOrgPerson"] };
-            return new FilterPipeline(filter, new DelegateHandler(), NullLogger.Instance, this._stop);
+            return new FilterPipeline(filter, handler ?? new DelegateHandler(), NullLogger.Instance, this._stop);
         }
 
         private static EdirEvent Event(EdirEventType type, string dn, string objectClass = "", string? newDn = null) =>
@@ -100,6 +100,84 @@ namespace Beryllium.Tests
 
             Assert.Equal(1, users.Pending);
             Assert.Empty(this._logger.Lines);
+        }
+
+        [Fact]
+        public async Task What_is_held_under_both_DNs_of_a_move_is_delivered_in_the_order_it_arrived()
+        {
+            const string moved = "cn=jane,ou=b,o=x";
+            List<string> handled = [];
+            UnnamedClassHold hold = this.Hold();
+            FilterPipeline users = this.Pipeline("users", new DelegateHandler((change, _) =>
+            {
+                handled.Add(change.Dn);
+                return Task.CompletedTask;
+            }));
+            hold.Add(users, Created(Jane));
+            hold.Add(users, Created(moved));
+            hold.Add(users, Created(Jane));
+            hold.Add(users, Created(moved));
+
+            hold.Observe(Event(EdirEventType.MoveSourceEntry, Jane, newDn: moved));
+            Assert.Equal(0, users.Pending);
+            hold.Observe(Event(EdirEventType.AddValue, moved, "inetOrgPerson"));
+            Assert.Null(hold.Wait);
+
+            users.Start();
+            users.Complete();
+            await users.Completion.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            Assert.Equal([Jane, moved, Jane, moved], handled);
+        }
+
+        [Theory]
+        [InlineData(EdirEventType.MoveSourceEntry, true)]
+        [InlineData(EdirEventType.MoveSourceEntry, false)]
+        [InlineData(EdirEventType.RenameEntry, true)]
+        public void A_move_or_rename_that_names_the_class_releases_what_is_held_under_both_DNs(EdirEventType type, bool heldAtOld)
+        {
+            const string renamed = "cn=janet,ou=users,o=x";
+            UnnamedClassHold hold = this.Hold();
+            FilterPipeline users = this.Pipeline("users");
+            if (heldAtOld)
+            {
+                hold.Add(users, Created(Jane));
+            }
+            hold.Add(users, Created(renamed));
+
+            hold.Observe(Event(type, Jane, "inetOrgPerson", renamed));
+
+            Assert.Equal(heldAtOld ? 2 : 1, users.Pending);
+            Assert.Null(hold.Wait);
+        }
+
+        [Fact]
+        public void When_the_oldest_entry_is_released_the_others_keep_their_own_time()
+        {
+            UnnamedClassHold hold = this.Hold();
+            FilterPipeline users = this.Pipeline("users");
+            hold.Add(users, Created(Jane));
+            this._time.Advance(TimeSpan.FromSeconds(2));
+            hold.Add(users, Created("cn=john,ou=users,o=x"));
+            hold.Observe(Event(EdirEventType.AddValue, Jane, "inetOrgPerson"));
+
+            this._time.Advance(TimeSpan.FromSeconds(3));
+            Assert.Equal(TimeSpan.Zero, hold.Wait); // still jane's
+            hold.ReleaseExpired();
+
+            Assert.Equal(1, users.Pending); // john is held on
+            Assert.Equal(TimeSpan.FromSeconds(2), hold.Wait);
+        }
+
+        [Theory]
+        [InlineData("", true)]
+        [InlineData(null, false)] // a ChangePassword: no class will follow
+        [InlineData("Unknown", false)]
+        [InlineData("inetOrgPerson", false)]
+        public void Only_an_empty_class_is_waited_for(string? objectClass, bool expected)
+        {
+            EdirEvent e = new((int)EdirEventType.AddValue, 1, EdirEventDataType.ValueEventData, Entry: Jane, ClassId: objectClass);
+
+            Assert.Equal(expected, UnnamedClassHold.IsUnnamed(e));
         }
 
         [Fact]

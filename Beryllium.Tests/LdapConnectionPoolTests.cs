@@ -169,23 +169,30 @@ namespace Beryllium.Tests
         [Fact]
         public async Task Once_a_bind_has_worked_connections_open_side_by_side()
         {
-            int opening = 0, most = 0;
+            bool bound = false;
+            int opening = 0;
+            TaskCompletionSource twoOpening = new(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource busy = new(TaskCreationOptions.RunContinuationsAsynchronously);
             using LdapConnectionPool pool = this.Create(workers: 4, connect: async (credentials, ct) =>
             {
-                int now = Interlocked.Increment(ref opening);
-                InterlockedMax(ref most, now);
-                await Task.Delay(50, ct);
-                Interlocked.Decrement(ref opening);
+                if (Volatile.Read(ref bound))
+                {
+                    if (Interlocked.Increment(ref opening) == 2)
+                    {
+                        twoOpening.SetResult();
+                    }
+                    await twoOpening.Task.WaitAsync(ct); // no connection opens until a second one is opening too
+                }
                 return await this._directory.ConnectAsync(credentials, ct);
             });
             await pool.ExecuteAsync(Noop, TestContext.Current.CancellationToken);
-            most = 0;
+            Volatile.Write(ref bound, true);
 
-            await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => pool.ExecuteAsync((_, _) => busy.Task, TestContext.Current.CancellationToken))
-                .Append(Task.Delay(300, TestContext.Current.CancellationToken).ContinueWith(_ => busy.SetResult(), TaskScheduler.Default)));
+            Task[] calls = [.. Enumerable.Range(0, 4).Select(_ => pool.ExecuteAsync((_, _) => busy.Task, TestContext.Current.CancellationToken))];
 
-            Assert.True(most > 1, $"at most {most} connection(s) opened at once");
+            await twoOpening.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            busy.SetResult();
+            await Task.WhenAll(calls).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         }
 
         [Fact]
@@ -246,13 +253,14 @@ namespace Beryllium.Tests
         [MethodImpl(MethodImplOptions.NoInlining)]
         private async Task StopThenFailAsync(string marker)
         {
+            TaskCompletionSource asked = new(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
             using LdapConnectionPool pool = this.Create(workers: 1,
-                connect: (_, _) => Task.FromResult<IPooledLdapConnection>(new AnsweringConnection(answer.Task)));
+                connect: (_, _) => Task.FromResult<IPooledLdapConnection>(new AnsweringConnection(asked, answer.Task)));
             using CancellationTokenSource stop = new();
 
             Task run = pool.ExecuteAsync(static (c, ct) => c.DeleteAsync("cn=x,o=org", ct), stop.Token); // ignores the token
-            await Task.Delay(50, TestContext.Current.CancellationToken);
+            await asked.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
             await stop.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
             answer.SetException(new IOException(marker)); // the closed connection fails the request afterwards
@@ -265,6 +273,9 @@ namespace Beryllium.Tests
         /// </summary>
         private sealed class BlockingConnection(ManualResetEventSlim release) : IPooledLdapConnection
         {
+            /// <summary>Completes when a request starts to block.</summary>
+            public TaskCompletionSource Blocked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
             public bool Connected => true;
 
             public Task AddAsync(LdapEntry entry, CancellationToken cancellationToken) => this.Block();
@@ -285,6 +296,7 @@ namespace Beryllium.Tests
 
             private Task Block()
             {
+                this.Blocked.TrySetResult();
                 release.Wait();
                 return Task.CompletedTask;
             }
@@ -294,13 +306,13 @@ namespace Beryllium.Tests
         public async Task Stopping_ends_a_request_that_blocks_before_it_returns_a_task()
         {
             using ManualResetEventSlim release = new();
-            using LdapConnectionPool pool = this.Create(workers: 1,
-                connect: (_, _) => Task.FromResult<IPooledLdapConnection>(new BlockingConnection(release)));
+            BlockingConnection connection = new(release);
+            using LdapConnectionPool pool = this.Create(workers: 1, connect: (_, _) => Task.FromResult<IPooledLdapConnection>(connection));
             using CancellationTokenSource stop = new();
             try
             {
                 Task run = Task.Run(() => pool.ExecuteAsync(static (c, ct) => c.DeleteAsync("cn=x,o=org", ct), stop.Token), CancellationToken.None);
-                await Task.Delay(100, CancellationToken.None);
+                await connection.Blocked.Task.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
                 await stop.CancelAsync();
 
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None));
@@ -336,45 +348,37 @@ namespace Beryllium.Tests
             }
         }
 
-        /// <summary>A connection whose operations answer when <paramref name="answer"/> does, whatever the token.</summary>
-        private sealed class AnsweringConnection(Task answer) : IPooledLdapConnection
+        /// <summary>
+        /// A connection whose operations answer when <paramref name="answer"/> does, whatever the token;
+        /// <paramref name="asked"/> completes when the first one starts.
+        /// </summary>
+        private sealed class AnsweringConnection(TaskCompletionSource asked, Task answer) : IPooledLdapConnection
         {
             public bool Connected => true;
 
-            public Task AddAsync(LdapEntry entry, CancellationToken cancellationToken) => answer;
+            public Task AddAsync(LdapEntry entry, CancellationToken cancellationToken) => this.Answer();
 
-            public Task DeleteAsync(string dn, CancellationToken cancellationToken) => answer;
+            public Task DeleteAsync(string dn, CancellationToken cancellationToken) => this.Answer();
 
-            public Task ModifyAsync(string dn, LdapModification[] modifications, CancellationToken cancellationToken) => answer;
+            public Task ModifyAsync(string dn, LdapModification[] modifications, CancellationToken cancellationToken) => this.Answer();
 
-            public Task RenameAsync(string dn, string newRdn, string? newParent, bool deleteOldRdn, CancellationToken cancellationToken) => answer;
+            public Task RenameAsync(string dn, string newRdn, string? newParent, bool deleteOldRdn, CancellationToken cancellationToken) => this.Answer();
 
             public Task<bool> HasValueAsync(string dn, string attribute, byte[] value, CancellationToken cancellationToken) => Task.FromResult(true);
 
             public Task<LdapEntry?> ReadAsync(string dn, string[] attributes, CancellationToken cancellationToken) => Task.FromResult<LdapEntry?>(null);
 
-            public Task PingAsync(CancellationToken cancellationToken) => answer;
+            public Task PingAsync(CancellationToken cancellationToken) => this.Answer();
 
             public void Dispose()
             {
             }
-        }
 
-        private static void InterlockedMax(ref int target, int value)
-        {
-            int seen;
-            while ((seen = Volatile.Read(ref target)) < value && Interlocked.CompareExchange(ref target, value, seen) != seen)
+            private Task Answer()
             {
+                asked.TrySetResult();
+                return answer;
             }
-        }
-
-        private async Task WaitForConnectsAsync(int count)
-        {
-            for (int i = 0; i < 200 && this._directory.Connects < count; i++)
-            {
-                await Task.Delay(10, TestContext.Current.CancellationToken);
-            }
-            Assert.Equal(count, this._directory.Connects);
         }
 
         [Fact]

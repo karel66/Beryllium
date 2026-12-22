@@ -246,6 +246,22 @@ namespace Beryllium.Tests
             Assert.Equal((Pending: 1, Poison: 2), SpoolStore.CountsOf(this._dir)![""]); // c@x still pending
         }
 
+        [Theory]
+        [InlineData("{}")]
+        [InlineData("""{"Change":{}}""")]
+        [InlineData("""{"Change":{"Dn":""}}""")]
+        public void An_event_without_a_DN_moves_to_poison_events(string body)
+        {
+            // The DN picks the worker, so such an event would stop the service each time it starts.
+            SpoolStore store = Open(out EventSpool spool);
+            _ = store.Insert("", body);
+
+            Assert.Empty(spool.Load());
+
+            store.Flush();
+            Assert.Equal((Pending: 0, Poison: 1), SpoolStore.CountsOf(this._dir)![""]);
+        }
+
         [Fact]
         public void Reading_the_counts_leaves_the_database_files_as_they_are()
         {

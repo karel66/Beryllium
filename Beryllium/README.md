@@ -124,7 +124,7 @@ The account the monitor binds with (it needs administrative rights to monitor ev
 }
 ```
 
-`Password` is never the password itself but a value from `Beryllium.exe --protect`, encrypted for a certificate: anyone with the certificate's public part can make a value, but only accounts allowed to use its private key can read it. Give that access to the service account only (SYSTEM and administrators can always get at the key). The service finds the certificate by itself, in `LocalMachine\My` (or `CurrentUser\My`); its expiry doesn't matter for decrypting. A plain password, a damaged value, a value for a certificate that isn't installed, or a key the service account can't use stops the service at startup with a message saying which.
+`Password` is never the password itself but a value from `Beryllium.exe --protect`, encrypted for a certificate: anyone with the certificate's public part can make a value, but only accounts allowed to use its private key can read it. Give that access to the service account only (SYSTEM and administrators can always get at the key). The service finds the certificate by itself, in `LocalMachine\My` (or `CurrentUser\My`, also when only that copy has the private key); its expiry doesn't matter for decrypting. A plain password, a damaged value, a value for a certificate that isn't installed, or a key the service account can't use stops the service at startup with a message saying which.
 
 Make the certificate once per server (elevated PowerShell), give the service account read access to its private key, and export the public part for making values elsewhere:
 

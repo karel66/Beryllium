@@ -64,6 +64,7 @@ namespace Beryllium.Tests.Integration
         {
             await live.ReplaceAsync(live.Value);
             await live.Handler.WaitForAsync(e => IsChange(e, live, "AddValue", live.Value), EventTimeout, live.Ct);
+            await live.Handler.WaitForAsync(e => IsChange(e, live, "DeleteAttribute", null), EventTimeout, live.Ct); // the first replace's, or it could be counted below
             await Task.Delay(TimeSpan.FromSeconds(1.5), live.Ct);
             int before = live.Handler.Received.Count;
 
@@ -111,10 +112,10 @@ namespace Beryllium.Tests.Integration
 
             BerylliumOptions options = LiveDirectory.ServiceOptions(config);
 
-            Assert.True(
-                options.Filters.Any(f => DN.IsInScope(entryDn, f.BaseDn, f.Scope)
-                                         && (f.Attributes.Count == 0 || f.Attributes.Contains(attribute, StringComparer.OrdinalIgnoreCase))),
-                $"No entry in Beryllium:Filters covers {entryDn} and monitors {attribute}.");
+            FilterOptions? filter = options.Filters.FirstOrDefault(f => DN.IsInScope(entryDn, f.BaseDn, f.Scope)
+                && (f.Attributes.Count == 0 || f.Attributes.Contains(attribute, StringComparer.OrdinalIgnoreCase)));
+            Assert.True(filter is not null, $"No entry in Beryllium:Filters covers {entryDn} and monitors {attribute}.");
+            options.Filters = [filter]; // a second one that covers the entry would report each change twice
 
             LdapConnectionFactory factory = new(options, NullLogger<LdapConnectionFactory>.Instance);
             CapturingHandler handler = new();
@@ -149,6 +150,11 @@ namespace Beryllium.Tests.Integration
                 catch (LdapException ex) when (ex.ResultCode == LdapException.NoSuchAttribute)
                 {
                     // already gone
+                }
+                catch (Exception ex) when (LiveDirectory.IsDirectoryError(ex))
+                {
+                    // Reported, not thrown: it would hide why the test itself failed.
+                    TestContext.Current.TestOutputHelper?.WriteLine($"Cleanup: could not clear {attribute} on {entryDn}, which may still have a test value: {ex.Message}");
                 }
                 finally
                 {

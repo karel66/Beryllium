@@ -23,10 +23,22 @@ namespace Beryllium.Commands
                 return 2;
             }
 
-            configuration ??= Program.LoadServiceConfiguration();
-            BerylliumOptions options = new();
-            configuration.GetSection(BerylliumOptions.SectionName).Bind(options);
-            string directory = options.EffectivePendingEventsDirectory;
+            string directory;
+            List<string> configured;
+            try
+            {
+                // Only the settings the listing needs: another one that is wrong must not keep the events from being listed.
+                configuration ??= Program.LoadServiceConfiguration();
+                IConfigurationSection section = configuration.GetSection(BerylliumOptions.SectionName);
+                directory = new BerylliumOptions { PendingEventsDirectory = section[nameof(BerylliumOptions.PendingEventsDirectory)] ?? "" }.EffectivePendingEventsDirectory;
+                configured = [.. section.GetSection(nameof(BerylliumOptions.Filters)).GetChildren().Select(static f => f[nameof(FilterOptions.Name)]).OfType<string>()];
+            }
+            catch (InvalidOperationException ex)
+            {
+                error.WriteLine($"Cannot find the pending-events database from the settings: {ex.Message}");
+                return 2;
+            }
+
             try
             {
                 Dictionary<string, (int Pending, int Poison)>? counts = SpoolStore.CountsOf(directory);
@@ -37,12 +49,10 @@ namespace Beryllium.Commands
                 }
                 output.WriteLine($"{Path.Combine(directory, SpoolStore.DatabaseName)}");
                 output.WriteLine($"{"Filter",-24} {"Pending",8} {"Poison",8}");
-                List<string> names = [.. options.Filters.Select(f => f.Name).Union(counts.Keys)];
-                foreach (string name in names)
+                foreach (string name in configured.Union(counts.Keys))
                 {
                     (int pending, int poison) = counts.GetValueOrDefault(name);
-                    bool configured = options.Filters.Any(f => f.Name == name);
-                    output.WriteLine($"{name,-24} {pending,8} {poison,8}{(configured ? "" : "  (not configured)")}");
+                    output.WriteLine($"{name,-24} {pending,8} {poison,8}{(configured.Contains(name) ? "" : "  (not configured)")}");
                 }
                 return 0;
             }

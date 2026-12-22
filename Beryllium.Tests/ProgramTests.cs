@@ -1,0 +1,31 @@
+using Beryllium.Commands;
+
+namespace Beryllium.Tests
+{
+    public sealed class ProgramTests
+    {
+        [Fact]
+        public void A_command_with_a_wrong_argument_is_still_a_command_and_does_not_start_the_service()
+        {
+            // Not through Main, which would set the exit code of the test run.
+            Assert.Equal(2, Program.RunCommand([PendingCommand.Name, "--help"]));
+            Assert.Equal(2, Program.RunCommand([ProtectCommand.Name, "--help"]));
+        }
+
+        [Fact]
+        public void Arguments_that_name_no_command_are_the_services()
+        {
+            Assert.Null(Program.RunCommand([]));
+            Assert.Null(Program.RunCommand(["--Beryllium:Host=ldap.test"]));
+        }
+
+        [Fact]
+        public void The_commands_know_the_Development_environment_in_any_case_as_the_host_does()
+        {
+            Assert.Equal(Directory.GetCurrentDirectory(), Program.CommandContentRoot("Development"));
+            Assert.Equal(Directory.GetCurrentDirectory(), Program.CommandContentRoot("development"));
+            Assert.Equal(AppContext.BaseDirectory, Program.CommandContentRoot("Production"));
+            Assert.Equal(AppContext.BaseDirectory, Program.CommandContentRoot(null));
+        }
+    }
+}

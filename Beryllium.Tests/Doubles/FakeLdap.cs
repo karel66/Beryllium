@@ -235,7 +235,7 @@ namespace Beryllium.Tests.Doubles
 
         public Task RenameAsync(string dn, string newRdn, string? newParent, bool deleteOldRdn, CancellationToken cancellationToken)
         {
-            string newDn = $"{newRdn},{newParent ?? DN.Parent(dn)}";
+            string newDn = (newParent ?? DN.Parent(dn)) is { Length: > 0 } parent ? $"{newRdn},{parent}" : newRdn;
             return directory.Run($"rename {dn} to {newDn}", () =>
             {
                 if (!directory.Has(dn))
@@ -248,6 +248,10 @@ namespace Beryllium.Tests.Doubles
                 }
                 directory.Entries.Remove(DN.Normalize(dn));
                 directory.Add(newDn);
+                if (directory.Values.Remove(DN.Normalize(dn), out Dictionary<string, List<string>>? values))
+                {
+                    directory.Values[DN.Normalize(newDn)] = values;
+                }
             });
         }
 

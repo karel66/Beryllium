@@ -29,27 +29,28 @@ namespace Beryllium.Commands
                     names.Add(args[++i]);
                     continue;
                 }
-                error.WriteLine($"Unknown argument \"{args[i]}\". Usage: Beryllium.exe {Name} [{CertificateOption} <thumbprint or .cer file>]...");
-                return 2;
-            }
-
-            if (names.Count == 0)
-            {
-                configuration ??= Program.LoadServiceConfiguration();
-                EncryptionOptions encryption = new();
-                configuration.GetSection($"{BerylliumOptions.SectionName}:Encryption").Bind(encryption);
-                names.AddRange(encryption.Certificates.Where(c => !string.IsNullOrWhiteSpace(c)));
-            }
-            if (names.Count == 0)
-            {
-                error.WriteLine($"No certificate to encrypt for. Set Beryllium:Encryption:Certificates (thumbprints or .cer files) " +
-                                $"in the settings, or pass {CertificateOption} <thumbprint or .cer file>.");
+                string problem = args[i] == CertificateOption ? $"{CertificateOption} needs a value" : $"Unknown argument \"{args[i]}\"";
+                error.WriteLine($"{problem}. Usage: Beryllium.exe {Name} [{CertificateOption} <thumbprint or .cer file>]...");
                 return 2;
             }
 
             List<X509Certificate2> certificates = [];
             try
             {
+                if (names.Count == 0)
+                {
+                    configuration ??= Program.LoadServiceConfiguration();
+                    EncryptionOptions encryption = new();
+                    configuration.GetSection($"{BerylliumOptions.SectionName}:Encryption").Bind(encryption);
+                    names.AddRange(encryption.Certificates.Where(c => !string.IsNullOrWhiteSpace(c)));
+                }
+                if (names.Count == 0)
+                {
+                    error.WriteLine($"No certificate to encrypt for. Set Beryllium:Encryption:Certificates (thumbprints or .cer files) " +
+                                    $"in the settings, or pass {CertificateOption} <thumbprint or .cer file>.");
+                    return 2;
+                }
+
                 foreach (string name in names)
                 {
                     certificates.Add(ProtectedPassword.LoadCertificate(name));
@@ -79,9 +80,9 @@ namespace Beryllium.Commands
             if (interactive)
             {
                 error.Write("Password: ");
-                password = ReadHidden();
+                password = ReadHidden(error);
                 error.Write("Again: ");
-                if (ReadHidden() != password)
+                if (ReadHidden(error) != password)
                 {
                     error.WriteLine("The passwords differ; nothing was written.");
                     return 1;
@@ -108,7 +109,7 @@ namespace Beryllium.Commands
             return 0;
         }
 
-        private static string ReadHidden()
+        private static string ReadHidden(TextWriter error)
         {
             StringBuilder text = new();
             while (true)
@@ -131,7 +132,7 @@ namespace Beryllium.Commands
                     _ = text.Append(key.KeyChar);
                 }
             }
-            Console.Error.WriteLine();
+            error.WriteLine();
             return text.ToString();
         }
     }

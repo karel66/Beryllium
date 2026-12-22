@@ -104,6 +104,22 @@ namespace Beryllium.Tests
             Assert.Equal(expected, Assert.Single(new SettingsValidator().Validate(null, options).Failures!));
         }
 
+        [Fact]
+        public void Spaces_around_the_pending_events_folder_are_not_part_of_it()
+        {
+            string folder = Path.Combine(Path.GetTempPath(), "pending");
+
+            Assert.Equal(folder, new BerylliumOptions { PendingEventsDirectory = $" {folder} " }.EffectivePendingEventsDirectory);
+        }
+
+        [Fact]
+        public void A_pending_events_folder_no_path_can_name_is_refused_at_startup()
+        {
+            BerylliumOptions options = Bind(Minimal(("Beryllium:PendingEventsDirectory", "C:\\Data|Pending")));
+
+            Assert.StartsWith("Beryllium:PendingEventsDirectory ", Assert.Single(new SettingsValidator().Validate(null, options).Failures!));
+        }
+
         [Theory]
         [InlineData("users ")]
         [InlineData(" users")]

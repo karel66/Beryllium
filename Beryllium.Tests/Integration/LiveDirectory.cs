@@ -82,7 +82,7 @@ namespace Beryllium.Tests.Integration
             {
                 return;
             }
-            catch (Exception ex) when (ex is LdapException or IOException or System.Net.Sockets.SocketException)
+            catch (Exception ex) when (IsDirectoryError(ex))
             {
                 // Reported, not thrown: it would hide why the test itself failed.
                 output?.WriteLine($"Cleanup: could not search {root}, which is left behind: {ex.Message}");
@@ -93,9 +93,12 @@ namespace Beryllium.Tests.Integration
             {
                 try { await LdapConnectionFactory.Limited(token => DeleteAsync(connection, dn, token), connection, CleanupTimeout, "clean-up delete", CancellationToken.None); }
                 catch (LdapException ex) when (ex.ResultCode == LdapException.NoSuchObject) { }
-                catch (LdapException ex) { output?.WriteLine($"Cleanup: could not delete {dn}: {ex.ResultCode} {ex.Message}"); }
+                catch (Exception ex) when (IsDirectoryError(ex)) { output?.WriteLine($"Cleanup: could not delete {dn}: {LdapErrors.Describe(ex)}"); }
             }
         }
+
+        /// <summary>An error of the directory or of the connection to it, which a clean-up step that timed out has dropped.</summary>
+        public static bool IsDirectoryError(Exception ex) => ex is LdapException || LdapErrors.IsConnectionError(ex);
 
         private static async Task<List<string>> EntriesUnderAsync(LdapConnection connection, string root, CancellationToken ct)
         {

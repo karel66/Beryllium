@@ -203,7 +203,7 @@ namespace Beryllium.Options
 
         public string EffectivePendingEventsDirectory => string.IsNullOrWhiteSpace(this.PendingEventsDirectory)
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Beryllium", "PendingEvents")
-            : Path.GetFullPath(Environment.ExpandEnvironmentVariables(this.PendingEventsDirectory), AppContext.BaseDirectory);
+            : Path.GetFullPath(Environment.ExpandEnvironmentVariables(this.PendingEventsDirectory.Trim()), AppContext.BaseDirectory);
 
         /// <summary>The parts of the tree to report on (config key Beryllium:Filters).</summary>
         public List<FilterOptions> Filters { get; set; } = [];

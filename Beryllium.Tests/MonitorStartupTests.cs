@@ -43,6 +43,22 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public async Task A_failed_start_leaves_the_pending_events_folder_free()
+        {
+            BerylliumOptions options = new()
+            {
+                Host = "localhost",
+                PendingEventsDirectory = this._dir,
+                Filters = [new() { Name = "first", BaseDn = "o=x" }],
+            };
+            DelegateHandlerFactory factory = new(_ => throw new InvalidOperationException("cannot be built"));
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Monitor(options, factory).RunAsync(TestContext.Current.CancellationToken));
+
+            using SpoolStore store = new(this._dir, NullLogger.Instance); // refused while the folder is locked
+        }
+
+        [Fact]
         public async Task Filters_with_the_same_name_are_refused()
         {
             BerylliumOptions options = new()

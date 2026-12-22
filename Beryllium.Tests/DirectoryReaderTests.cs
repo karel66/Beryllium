@@ -106,7 +106,8 @@ namespace Beryllium.Tests
             ServiceCollection services = new();
             new Startup(new ConfigurationBuilder().Build(), new Microsoft.Extensions.Hosting.Internal.HostingEnvironment(), AppContext.BaseDirectory)
                 .ConfigureBeryllium(services);
-            IServiceProviderIsService registered = services.BuildServiceProvider().GetRequiredService<IServiceProviderIsService>();
+            using ServiceProvider service = services.BuildServiceProvider();
+            IServiceProviderIsService registered = service.GetRequiredService<IServiceProviderIsService>();
             Assert.Null(HandlerConstructor.Problem(typeof(WithReader), registered));
 
             ServiceCollection fake = new();

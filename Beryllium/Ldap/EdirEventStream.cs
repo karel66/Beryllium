@@ -168,7 +168,11 @@ namespace Beryllium.Ldap
             {
                 this._logger.LogWarning(ex, "Event stream keep-alive failed");
                 _ = writer.TryComplete(KeepAliveFailed(ex));
-                try { this._connection?.Disconnect(); } catch { /* already broken */ }
+                if (this._connection is { } failed)
+                {
+                    // Not here: after a timeout the read may still hold the lock that closing needs, and DisposeAsync waits for this task.
+                    LdapConnectionFactory.Drop(failed);
+                }
             }
         }
 

@@ -13,7 +13,8 @@ namespace Beryllium.Tests
 
         public static X509Certificate2 Create(string name, DateTimeOffset? notAfter = null)
         {
-            CertificateRequest request = new($"CN={name}", RSA.Create(2048), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            using RSA key = RSA.Create(2048); // the certificate gets a copy
+            CertificateRequest request = new($"CN={name}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             return request.CreateSelfSigned(DateTimeOffset.Now.AddYears(-2), notAfter ?? DateTimeOffset.Now.AddYears(1));
         }
 

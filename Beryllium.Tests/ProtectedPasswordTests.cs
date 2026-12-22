@@ -1,4 +1,5 @@
 using System.Security.Cryptography.X509Certificates;
+using System.Security.Cryptography.Xml;
 
 using Beryllium.Commands;
 using Beryllium.Options;
@@ -19,8 +20,8 @@ namespace Beryllium.Tests
         [Fact]
         public void A_value_decrypts_with_any_certificate_it_was_made_for()
         {
-            X509Certificate2 a = TestCertificates.Create("a");
-            X509Certificate2 b = TestCertificates.Create("b");
+            using X509Certificate2 a = TestCertificates.Create("a");
+            using X509Certificate2 b = TestCertificates.Create("b");
             string value = ProtectedPassword.Protect(Password, [a, b]);
 
             Assert.StartsWith(ProtectedPassword.Prefix, value);
@@ -31,18 +32,20 @@ namespace Beryllium.Tests
         [Fact]
         public void Only_the_public_certificate_is_needed_to_encrypt()
         {
-            X509Certificate2 certificate = TestCertificates.Create("public");
-            string value = ProtectedPassword.Protect(Password, [TestCertificates.PublicOnly(certificate)]);
+            using X509Certificate2 certificate = TestCertificates.Create("public");
+            using X509Certificate2 publicOnly = TestCertificates.PublicOnly(certificate);
+            string value = ProtectedPassword.Protect(Password, [publicOnly]);
             Assert.Equal(Password, ProtectedPassword.Unprotect(value, [certificate]));
         }
 
         [Fact]
         public void A_value_for_a_certificate_that_is_not_here_says_which_one_it_needs()
         {
-            X509Certificate2 other = TestCertificates.Create("other");
+            using X509Certificate2 other = TestCertificates.Create("other");
+            using X509Certificate2 mine = TestCertificates.Create("mine");
             string value = ProtectedPassword.Protect(Password, [other]);
 
-            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => ProtectedPassword.Unprotect(value, [TestCertificates.Create("mine")]));
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => ProtectedPassword.Unprotect(value, [mine]));
             Assert.Contains("not installed", ex.Message);
             Assert.Contains(other.SerialNumber, ex.Message);
             Assert.Contains("CN=other", ex.Message);
@@ -51,11 +54,11 @@ namespace Beryllium.Tests
         [Fact]
         public void A_certificate_without_a_usable_private_key_is_reported_with_the_account()
         {
-            X509Certificate2 certificate = TestCertificates.Create("no key");
+            using X509Certificate2 certificate = TestCertificates.Create("no key");
+            using X509Certificate2 publicOnly = TestCertificates.PublicOnly(certificate);
             string value = ProtectedPassword.Protect(Password, [certificate]);
 
-            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
-                ProtectedPassword.Unprotect(value, [TestCertificates.PublicOnly(certificate)]));
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => ProtectedPassword.Unprotect(value, [publicOnly]));
             Assert.Contains("cannot use the private key", ex.Message);
             Assert.Contains(certificate.Thumbprint, ex.Message);
             Assert.Contains(Environment.UserName, ex.Message, StringComparison.OrdinalIgnoreCase);
@@ -84,7 +87,7 @@ namespace Beryllium.Tests
         [Fact]
         public void An_expired_certificate_is_not_used_for_new_values()
         {
-            X509Certificate2 expired = TestCertificates.Create("expired", notAfter: DateTimeOffset.Now.AddDays(-1));
+            using X509Certificate2 expired = TestCertificates.Create("expired", notAfter: DateTimeOffset.Now.AddDays(-1));
             InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => ProtectedPassword.Protect(Password, [expired]));
             Assert.Contains("expired", ex.Message);
         }
@@ -101,7 +104,7 @@ namespace Beryllium.Tests
         [Fact]
         public void The_protect_command_encrypts_for_a_certificate_file()
         {
-            X509Certificate2 certificate = TestCertificates.Create("file");
+            using X509Certificate2 certificate = TestCertificates.Create("file");
             string cer = Path.Combine(this._folder, "beryllium.cer");
             File.WriteAllBytes(cer, certificate.Export(X509ContentType.Cert));
             StringWriter output = new();
@@ -111,6 +114,64 @@ namespace Beryllium.Tests
 
             Assert.Equal(0, exit);
             Assert.Equal("s3cr3t", ProtectedPassword.Unprotect(output.ToString().Trim(), [certificate]));
+        }
+
+        [Fact]
+        public void The_protect_command_encrypts_for_each_certificate_it_is_given()
+        {
+            using X509Certificate2 a = TestCertificates.Create("first");
+            using X509Certificate2 b = TestCertificates.Create("second");
+            string first = Path.Combine(this._folder, "first.cer"), second = Path.Combine(this._folder, "second.cer");
+            File.WriteAllBytes(first, a.Export(X509ContentType.Cert));
+            File.WriteAllBytes(second, b.Export(X509ContentType.Cert));
+            StringWriter output = new();
+
+            Assert.Equal(0, ProtectCommand.Run([ProtectCommand.CertificateOption, first, ProtectCommand.CertificateOption, second],
+                new StringReader("s3cr3t\n"), output, new StringWriter(), interactive: false));
+
+            Assert.Equal("s3cr3t", ProtectedPassword.Unprotect(output.ToString().Trim(), [a]));
+            Assert.Equal("s3cr3t", ProtectedPassword.Unprotect(output.ToString().Trim(), [b]));
+        }
+
+        [Fact]
+        public void The_protect_command_reports_a_file_that_is_no_certificate()
+        {
+            string file = Path.Combine(this._folder, "notes.cer");
+            File.WriteAllText(file, "not a certificate");
+            StringWriter output = new(), error = new();
+
+            Assert.Equal(2, ProtectCommand.Run([ProtectCommand.CertificateOption, file], new StringReader("s3cr3t\n"), output, error, interactive: false));
+
+            Assert.Contains($"\"{file}\" cannot be read as a certificate", error.ToString());
+            Assert.Empty(output.ToString());
+        }
+
+        [Fact]
+        public void The_protect_command_reports_a_certificate_option_without_a_value()
+        {
+            StringWriter error = new();
+
+            Assert.Equal(2, ProtectCommand.Run([ProtectCommand.CertificateOption], new StringReader("s3cr3t\n"), new StringWriter(), error, interactive: false));
+
+            Assert.StartsWith("--certificate needs a value. Usage:", error.ToString());
+        }
+
+        [Fact]
+        public void A_copy_with_the_private_key_is_preferred_in_whichever_store_it_is()
+        {
+            using X509Certificate2 certificate = TestCertificates.Create("twice");
+            X509IssuerSerial id = new() { IssuerName = certificate.Issuer, SerialNumber = certificate.SerialNumber };
+            X509Certificate2Collection Store(bool withKey) =>
+                [TestCertificates.Create("another"), withKey ? new X509Certificate2(certificate) : TestCertificates.PublicOnly(certificate)];
+
+            using X509Certificate2? second = ProtectedPassword.FindCertificate(id, [Store(withKey: false), Store(withKey: true)]);
+            using X509Certificate2? first = ProtectedPassword.FindCertificate(id, [Store(withKey: true), Store(withKey: false)]);
+            using X509Certificate2? keyless = ProtectedPassword.FindCertificate(id, [Store(withKey: false), Store(withKey: false)]);
+
+            Assert.True(second?.HasPrivateKey);
+            Assert.True(first?.HasPrivateKey);
+            Assert.Equal(certificate.Thumbprint, keyless?.Thumbprint); // so that the error can name it
+            Assert.Null(ProtectedPassword.FindCertificate(id, []));
         }
 
         [Fact]
@@ -125,7 +186,7 @@ namespace Beryllium.Tests
         [Fact]
         public void The_protect_command_takes_the_certificates_from_the_settings()
         {
-            X509Certificate2 certificate = TestCertificates.Create("settings");
+            using X509Certificate2 certificate = TestCertificates.Create("settings");
             string cer = Path.Combine(this._folder, "settings.cer");
             File.WriteAllBytes(cer, certificate.Export(X509ContentType.Cert));
             IConfigurationRoot settings = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
@@ -179,15 +240,16 @@ namespace Beryllium.Tests
         public void A_certificate_that_cannot_be_used_does_not_stop_the_next_one_from_being_tried()
         {
             // While certificates are replaced: the first is here without its key, the second is usable.
-            X509Certificate2 old = TestCertificates.Create("old");
-            X509Certificate2 current = TestCertificates.Create("new");
+            using X509Certificate2 old = TestCertificates.Create("old");
+            using X509Certificate2 current = TestCertificates.Create("new");
+            using X509Certificate2 oldWithoutKey = TestCertificates.PublicOnly(old);
             string value = ProtectedPassword.Protect(Password, [old, current]);
             string reversed = ProtectedPassword.Protect(Password, [current, old]);
 
-            Assert.Equal(Password, ProtectedPassword.Unprotect(value, [TestCertificates.PublicOnly(old), current]));
-            Assert.Equal(Password, ProtectedPassword.Unprotect(reversed, [TestCertificates.PublicOnly(old), current]));
+            Assert.Equal(Password, ProtectedPassword.Unprotect(value, [oldWithoutKey, current]));
+            Assert.Equal(Password, ProtectedPassword.Unprotect(reversed, [oldWithoutKey, current]));
 
-            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => ProtectedPassword.Unprotect(value, [TestCertificates.PublicOnly(old)]));
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => ProtectedPassword.Unprotect(value, [oldWithoutKey]));
             Assert.Contains("cannot use the private key", ex.Message);
         }
     }

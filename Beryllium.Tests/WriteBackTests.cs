@@ -300,6 +300,33 @@ namespace Beryllium.Tests
             Assert.Equal(3, this.Records("applied"));
         }
 
+        [Theory]
+        [InlineData(LdapException.Busy)]
+        [InlineData(LdapException.Unavailable)]
+        public async Task A_busy_server_does_not_settle_whether_a_record_was_applied(int resultCode)
+        {
+            // The rename is applied but its answer is lost; the read that is to find the entry moved is refused once.
+            this._directory.SetValues(Jane, "mail", "jane@xiam.local");
+            int renames = 0, reads = 0;
+            this._directory.Script = op =>
+            {
+                if (op.StartsWith("rename ", StringComparison.Ordinal) && ++renames == 1)
+                {
+                    return (FakeLdap.Error(LdapException.ServerDown), true);
+                }
+                return (op.StartsWith("read ", StringComparison.Ordinal) && ++reads == 1 ? FakeLdap.Error(resultCode) : null, false);
+            };
+            PluginFilterHandler handler = this.Create(Response);
+
+            await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
+
+            Assert.Equal(ScriptApplied, this._directory.Applied);
+            Assert.Equal([TimeSpan.FromSeconds(1)], this._waits);
+            Assert.Equal(3, this.Records("applied"));
+            Assert.Equal(0, this.Records("failed"));
+            Assert.Equal(["jane@xiam.local"], this._directory.ValuesOf("cn=jane.doe,ou=users,o=org", "mail"));
+        }
+
         [Fact]
         public async Task While_the_server_is_down_it_waits_and_goes_on_from_the_first_record_not_applied()
         {

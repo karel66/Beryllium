@@ -356,7 +356,7 @@ namespace Beryllium.Tests
                 Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", Workers = workers }],
             };
             TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            ManualResetEventSlim release = new();
+            using ManualResetEventSlim release = new();
             DelegateHandler handler = new((_, _) =>
             {
                 entered.TrySetResult();
@@ -429,16 +429,14 @@ namespace Beryllium.Tests
             Task run = monitor.RunAsync(stop.Token);
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
+            // The handler may be entered before the reader has read the other events and the second one is saved and queued.
+            await TaskWait.UntilAsync(() => capture.Sum("beryllium.stream.events") == 3
+                && capture.Value("beryllium.delivery.queue.depth", "filter", "users") == 1);
             Assert.Equal(1, capture.Value("beryllium.stream.connected"));
             Assert.Equal(3, capture.Sum("beryllium.stream.events")); // read, whether or not a filter wants them
             Assert.Equal(1, capture.Sum("beryllium.stream.sessions"));
             Assert.Equal(1, capture.Value("beryllium.delivery.queue.depth", "filter", "users")); // the second waits behind the first
-            DateTime deadline = DateTime.UtcNow.AddSeconds(10);
-            while (capture.Value("beryllium.spool.pending", "filter", "users") != 2 && DateTime.UtcNow < deadline)
-            {
-                await Task.Delay(BerylliumMetrics.SpoolCacheTime / 5, TestContext.Current.CancellationToken);
-            }
-
+            await TaskWait.UntilAsync(() => capture.Value("beryllium.spool.pending", "filter", "users") == 2); // read every few seconds only
             Assert.Equal(2, capture.Value("beryllium.spool.pending", "filter", "users"));
             Assert.Equal(0, capture.Value("beryllium.spool.poison", "filter", "users"));
 

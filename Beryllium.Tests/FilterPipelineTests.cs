@@ -106,8 +106,22 @@ namespace Beryllium.Tests
             Assert.True(handler.Disposed);
         }
 
+        [Fact]
+        public async Task A_handler_that_fails_to_dispose_asynchronously_is_logged()
+        {
+            using CancellationTokenSource stop = new();
+            RecordingLogger<EventMonitor> logger = new();
+
+            await new FilterPipeline(Users, new AsyncDisposableHandler { Error = new InvalidOperationException("dispose failed") }, logger, stop).DisposeAsync();
+
+            LogLine line = Assert.Single(logger.Lines);
+            Assert.Equal(("dispose failed", Users.Name), (line.Exception?.Message, line.Filter));
+        }
+
         private sealed class AsyncDisposableHandler : IFilterHandler, IAsyncDisposable
         {
+            public Exception? Error { get; init; }
+
             public bool Disposed { get; private set; }
 
             public Task HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken) => Task.CompletedTask;
@@ -115,6 +129,10 @@ namespace Beryllium.Tests
             public async ValueTask DisposeAsync()
             {
                 await Task.Yield();
+                if (this.Error is not null)
+                {
+                    throw this.Error;
+                }
                 this.Disposed = true;
             }
         }
@@ -152,7 +170,7 @@ namespace Beryllium.Tests
         public async Task Changes_to_one_entry_stay_in_order_while_other_entries_run_in_parallel()
         {
             (string? a, string? b) = DnsOnDifferentLanes();
-            CountdownEvent bothInside = new(2);
+            using CountdownEvent bothInside = new(2);
             ConcurrentQueue<(string Dn, string Value)> handled = new();
             int inside = 0, maxInside = 0;
             DelegateHandler handler = new((change, _) =>
