@@ -35,7 +35,8 @@ namespace Beryllium.Tests
         {
             Name = name,
             BaseDn = "o=org",
-            Assembly = TestPlugin.Name,
+            HandlerAssembly = TestPlugin.Assembly,
+            HandlerClass = TestPlugin.Class,
             Workers = workers,
         };
 

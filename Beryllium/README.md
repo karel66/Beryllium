@@ -19,7 +19,7 @@ A .NET 10 Windows service that watches NetIQ/OpenText eDirectory and reports obj
 - **Worker threads and one handler per filter**: the event reader maps each event once and hands it to the delivery worker of every filter that takes it. Each filter has one worker by default; a worker is an asynchronous loop on the thread pool (named `Filter <name>` in logs) with its own queue and no LDAP connection, so filters run in parallel and a slow handler only delays its own filter. With one worker, a filter's changes are handled one at a time in event order; across filters there is no ordering.
 - **More workers per filter**: set a filter's `"Workers": 4` (1 to 32) to handle different entries in parallel. Each event goes to a worker (`Filter <name> #2`, ...) chosen by its entry's DN, so changes to one entry are still handled one at a time and in event order; changes to different entries are not ordered against each other. A rename or move goes to the worker of the new DN, where the entry's later changes go too; changes still queued under the old DN may be sent alongside it. Events replayed after a restart go to the same worker as before. The filter's handler is shared, so with `Workers` above 1 it gets up to that many calls at once (never two for the same entry). When the handler reports a transient failure, the workers of a filter wait together: after a failure none of them calls the handler until the wait is over, then one hands over a probe, and the others go on once it gets through (see **Retries**). The service refuses to start if `Workers` is outside 1 to 32. When a session ends on its own, the delivery workers are not stopped. Stopping the service cancels them at once, without waiting on retries, and leaves in-flight and queued events on disk (with `PersistPendingEvents` off they are dropped, with a warning naming how many); if a handler ignores cancellation, shutdown waits up to 10 seconds for it (the host allows 25 seconds in all) and does not dispose that handler. A handler that ignores cancellation never holds up a reconnect, for its filter or any other. Should a worker itself fail (not its handler, whose errors are logged per event), it logs the error and goes on with its next event after a pause (1 s, doubling up to a minute while failures repeat); the event it failed on stays on disk and is handed over again at the next start.
 - **Loopback prevention**: `Beryllium:WriterAccount` (`{ "User": "<dn>", "Password": "…" }`) is the one account Beryllium writes back as (see *Write-back*). Changes whose perpetrator is that DN are reported to no filter (compared case-insensitively, ignoring spaces around `,` and `=`), so no handler reacts to writes made on any handler's behalf. They are dropped on the reader side, before they are queued or saved, and logged at `Debug`. Without a `Password` the account only marks changes to skip; without a `WriterAccount` nothing is skipped and nothing is written back. Changes made by other tools under that account are not reported either, so give Beryllium an account of its own. The service refuses to start if its user is not an LDAP DN. Verified live by the loopback integration test: two filters watch a temporary container; a change by the monitor's account (`Beryllium:Credentials`) reaches both, a change by the `WriterAccount` reaches neither.
-- **Handlers**: every filter names the .NET assembly that handles its changes in `"Assembly": "Acme.Handlers"` (see *Handler assemblies*); the service refuses to start if a filter has none, or if the assembly is missing or has no handler class. Each filter gets its own handler object, created when the service starts and kept until it stops, across reconnects. Every change is written to the log file (and to the console in a console run) before the handler gets it, as a `DirectoryChangeEvent`, and to the filter's own trace file if it has one (`TraceFile`, see *Logging*).
+- **Handlers**: every filter names the .NET class that handles its changes: `HandlerAssembly` is the full path of its `.dll` file and `HandlerClass` its full name (see *Handler assemblies*). Both are required; the service refuses to start without them, or if the file or the class cannot be used. Each filter gets its own handler object, created when the service starts and kept until it stops, across reconnects. Every change is written to the log file (and to the console in a console run) before the handler gets it, as a `DirectoryChangeEvent`, and to the filter's own trace file if it has one (`TraceFile`, see *Logging*).
 - **Retries**: a handler that throws `Beryllium.API.TransientHandlerException` (the system it talks to is down or busy) gets the same event again after 1 s, doubling up to `Handlers:MaxRetryDelaySeconds` (300), each wait randomized by ±25 % so filters sharing a system do not retry in step, or after the exception's `RetryAfter` (plus up to 25 %, never earlier), until it succeeds. Calls already under way when the wait starts do not double it, but a longer `RetryAfter` from one of them makes it longer. The wait is per filter, not per worker: while it runs none of the filter's workers calls the handler, so a system that is coming back is not hit by every worker at once. When the wait is over, one worker hands its event over as a probe: another transient failure starts a wait twice as long, while any other outcome (success, or any other exception) lets all workers go on and resets the wait to 1 s; the filter's later events wait (with more than one worker, only those on the same worker), keeping the order, and stay in `pending.db`. Any other exception is logged as an error and the event is dropped: it is not handed over again. Since delivery is at least once (a stop or crash during a retry hands the event over again later), a handler should ignore a `DeliveryId` it has seen.
 
 ## eDirectory prerequisites
@@ -58,7 +58,7 @@ The rename/move, password, loopback, write-back, group-membership and directory-
 Settings are read from two files, in this order:
 
 1. `appsettings.json` next to `Beryllium.exe`: the shipped defaults, replaced by each new release.
-2. `..\config\appsettings.json`, the **server settings file**: one folder up from `Beryllium.exe`, then `config`. With the install folder below that is `C:\Services\config\appsettings.json`. It is not part of the published package, so a new release never overwrites it. Put each server's own values here (`Host`, `Credentials`, `WriterAccount`, certificate settings, filters' `Assembly`, ...). It is optional; the log says at startup whether it was found.
+2. `..\config\appsettings.json`, the **server settings file**: one folder up from `Beryllium.exe`, then `config`. With the install folder below that is `C:\Services\config\appsettings.json`. It is not part of the published package, so a new release never overwrites it. Put each server's own values here (`Host`, `Credentials`, `WriterAccount`, certificate settings, filters' `HandlerAssembly`, ...). It is optional; the log says at startup whether it was found.
 
 A setting in the server file overrides the same setting in `appsettings.json`; settings it leaves out keep their shipped value. User secrets (in Development), environment variables (`Beryllium__Host`) and command-line arguments (`--Beryllium:Host=...`) override both. Changes take effect when the service is restarted. During development `dotnet run` looks for the same file in a `config` folder at the root of the repository; none is there by default, and one you create must not be committed.
 
@@ -77,14 +77,22 @@ The filters go in the server settings file, for example:
       "ObjectClass": [ "inetOrgPerson" ],
       "Attributes": [ "cn", "givenName", "sn", "mail", "telephoneNumber", "groupMembership", "loginDisabled" ],
       "ChangeTypes": "Add, Delete, Modify, ModDn",
-      "Assembly": "Acme.Handlers"
+      "HandlerAssembly": "C:\\Services\\Beryllium\\Handlers\\Acme.Handlers\\Acme.Handlers.dll",
+      "HandlerClass": "Acme.Handlers.UserHandler"
     },
-    { "Name": "groups", "BaseDn": "ou=groups,o=org", "ObjectClass": [ "groupOfNames" ], "Attributes": [ "cn", "member" ], "Assembly": "Acme.Handlers" }
+    {
+      "Name": "groups",
+      "BaseDn": "ou=groups,o=org",
+      "ObjectClass": [ "groupOfNames" ],
+      "Attributes": [ "cn", "member" ],
+      "HandlerAssembly": "C:\\Services\\Beryllium\\Handlers\\Acme.Handlers\\Acme.Handlers.dll",
+      "HandlerClass": "Acme.Handlers.GroupHandler"
+    }
   ]
 }
 ```
 
-`Name`, `BaseDn` and `Assembly` are required. `Scope` is `Base`, `OneLevel` or `Subtree` (default), `ChangeTypes` one or more of `Add`, `Delete`, `Modify`, `ModDn`, `PasswordChange`, `Other` and `All` (default), and an empty or missing `ObjectClass` or `Attributes` takes every class or attribute.
+`Name`, `BaseDn` and `HandlerAssembly` are required. `Scope` is `Base`, `OneLevel` or `Subtree` (default), `ChangeTypes` one or more of `Add`, `Delete`, `Modify`, `ModDn`, `PasswordChange`, `Other` and `All` (default), and an empty or missing `ObjectClass` or `Attributes` takes every class or attribute.
 
 If another service installed in `C:\Services` (Rubidium, for example) also reads `C:\Services\config\appsettings.json`, both read the same file; their sections don't overlap, but each service account can read the other's settings.
 
@@ -119,7 +127,7 @@ The account the monitor binds with (it needs administrative rights to monitor ev
   "Credentials": { "User": "cn=admin,ou=users,ou=administration,o=sys", "Password": "<output of Beryllium.exe --protect>" },
   "WriterAccount": { "User": "cn=a1,ou=accounts,ou=administration,o=sys", "Password": "<output of Beryllium.exe --protect>" },
   "Filters": [
-    { "Name": "users", ..., "Assembly": "Acme.Handlers", "Workers": 1 }
+    { "Name": "users", ..., "Workers": 1 }
   ]
 }
 ```
@@ -154,31 +162,44 @@ type the password twice (it is not shown), and put the printed value (`cms:…`)
 
 To replace the certificate, list both thumbprints in `Certificates` (a value made then decrypts with either, also where one of them is installed without a usable key), run `--protect` again for each password, and remove the old certificate once every value is new. `--protect` refuses an expired certificate. A value decrypts only where its certificate and private key are installed, so copying the settings file to another server does not give the passwords away; run `--protect` there for that server's certificate.
 
-The values can also be set as environment variables, e.g. `Beryllium__Credentials__Password` or `Beryllium__WriterAccount__Password`, and a filter's settings by its position in `Filters` (0 = first), e.g. `Beryllium__Filters__0__Assembly`. Without `Beryllium:Credentials` the monitor binds anonymously, which eDirectory refuses for event monitoring.
+The values can also be set as environment variables, e.g. `Beryllium__Credentials__Password` or `Beryllium__WriterAccount__Password`, and a filter's settings by its position in `Filters` (0 = first), e.g. `Beryllium__Filters__0__HandlerAssembly`. Without `Beryllium:Credentials` the monitor binds anonymously, which eDirectory refuses for event monitoring.
 
 For development, `appsettings.Development.json` holds the lab host, credentials and a certificate thumbprint in `CurrentUser\My` (no elevation needed to make one: use `-CertStoreLocation Cert:\CurrentUser\My` and skip the icacls step), and `--protect` reads it when `DOTNET_ENVIRONMENT=Development`. Those encrypted credentials decrypt only on the computer that has that certificate.
 
 ### Handler assemblies
 
-A handler is a class in a .NET assembly (a `.dll`) that Beryllium loads at startup. The assembly lives in the
-handlers folder, `Handlers:Path` (default `Handlers`, taken from the folder of `Beryllium.exe` when relative; with the
-install folder below that is `C:\Services\Beryllium\Handlers`), either in a folder of its own with its dependencies,
-`Handlers\Acme.Handlers\Acme.Handlers.dll` (the output of `dotnet publish` for the handler project), or directly as
-`Handlers\Acme.Handlers.dll`. A filter names it without the `.dll`:
+A handler is a class in a .NET assembly (a `.dll`) that Beryllium loads at startup. A filter names it with two required
+settings:
+
+- `HandlerAssembly`: the full path of the `.dll` file, with drive (or `\\server\share`), folder and file name. A relative path is refused;
+  environment variables are expanded. Keep the handler in a folder of its own with its dependencies (the output of
+  `dotnet publish` for the handler project).
+- `HandlerClass`: the full name of the class, with its namespace and in the same upper and lower case.
 
 ```json
 "Beryllium": {
-  "Handlers": { "Path": "Handlers", "MaxRetryDelaySeconds": 300 },
+  "Handlers": { "MaxRetryDelaySeconds": 300 },
   "Filters": [
-    { "Name": "users", "BaseDn": "ou=users,o=org", "ObjectClass": [ "inetOrgPerson" ], "Assembly": "Acme.Handlers", "Workers": 1, "Target": "https://idm.example/users" }
+    {
+      "Name": "users",
+      "BaseDn": "ou=users,o=org",
+      "ObjectClass": [ "inetOrgPerson" ],
+      "HandlerAssembly": "C:\\Services\\Beryllium\\Handlers\\Acme.Handlers\\Acme.Handlers.dll",
+      "HandlerClass": "Acme.Handlers.UserHandler",
+      "Workers": 1,
+      "Target": "https://idm.example/users"
+    }
   ]
 }
 ```
 
-The assembly references `Beryllium.API` (plain `net10.0`, no Windows dependency) and has exactly one public,
-non-abstract class implementing `Beryllium.API.IDirectoryChangeHandler`:
+The assembly references `Beryllium.API` (plain `net10.0`, no Windows dependency). The class is public, not abstract, and
+implements `Beryllium.API.IDirectoryChangeHandler`. An assembly may have several handler classes, and filters may share
+one:
 
 ```csharp
+namespace Acme.Handlers;
+
 public sealed class UserHandler(IConfigurationSection settings, ILogger<UserHandler> logger) : IDirectoryChangeHandler
 {
     public async Task<HandlerResponse?> HandleAsync(DirectoryChangeEvent change, CancellationToken ct)
@@ -219,13 +240,12 @@ public sealed class UserHandler(IConfigurationSection settings, ILogger<UserHand
   libraries the service has are always the service's, so the types match; a copy in the handler's folder is ignored,
   and a handler built against a newer version of one than the service has does not load (two copies would split
   `ILogger<T>` and `IConfiguration` into types that are not the service's). Loading runs the assembly's code with the service
-  account's rights, so only put trusted assemblies in the handlers folder and let only administrators write to it.
-- **Checked at startup**: a filter without `Assembly`, a name with a path or `.dll`, an assembly that is missing or does
-  not load (also one built against a newer `Beryllium.API` or `Microsoft.Extensions.*` than the service's), one with no handler class or more than one, or a handler class with no constructor the service can call (it asks for something the service does not have, or two constructors tie) stops the service with a message naming the filter.
+  account's rights, so only name trusted assemblies and let only administrators write to their folders.
+- **Checked at startup**: a filter without `HandlerAssembly` or `HandlerClass`, a path that is not a full path, an assembly that is missing or does
+  not load, a class that is not in it, does not load (also one built against a newer `Beryllium.API` or `Microsoft.Extensions.*` than the service's) or is no handler, or a handler class with no constructor the service can call (it asks for something the service does not have, or two constructors tie) stops the service with a message naming the filter.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `Handlers:Path` | `Handlers` | folder of the handler assemblies, relative to `Beryllium.exe` or absolute |
 | `Handlers:MaxRetryDelaySeconds` | `300` | longest wait between retries of a transient failure (and of write-back), 1 to 86400 |
 
 ### Write-back
@@ -405,8 +425,9 @@ New-Service -Name Beryllium -BinaryPathName "C:\Services\Beryllium\Beryllium.exe
 
 Don't start it yet: it refuses to start without the settings and handlers below.
 
-Publish each handler assembly into its own folder under `C:\Services\Beryllium\Handlers` (see *Handler assemblies*),
-e.g. `dotnet publish -c Release -o C:\Services\Beryllium\Handlers\Acme.Handlers` in the handler's project. A new
+Publish each handler assembly into its own folder, for example under `C:\Services\Beryllium\Handlers`:
+`dotnet publish -c Release -o C:\Services\Beryllium\Handlers\Acme.Handlers` in the handler's project. The filters give
+the full path of the `.dll` there (see *Handler assemblies*). A new
 release of Beryllium leaves that folder alone, since `dotnet publish` only adds and replaces files.
 
 Create the server settings file `C:\Services\config\appsettings.json` with this server's values. A new file starts with a placeholder host and can be read only by administrators, SYSTEM and the service. A file that is there already (another service may use it) keeps its contents and permissions; the service is only given read access to it:

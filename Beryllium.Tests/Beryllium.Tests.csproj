@@ -12,11 +12,23 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Beryllium\Beryllium.csproj" />
-    <!-- Built, not referenced: the tests load it from Handlers\Beryllium.Tests.Plugin like a handler assembly. -->
+    <!-- Built, not referenced: the tests load it from its own output folder like a handler assembly. -->
     <ProjectReference Include="..\Beryllium.Tests.Plugin\Beryllium.Tests.Plugin.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
-  <Import Project="..\Beryllium.Tests.Plugin\CopyTestPlugin.targets" />
+  <!--
+    Notes the path of the test handler assembly in the test assembly, for TestPlugin. The path is asked for without the
+    properties a project reference does not pass on either (from "-f" or "-r"), as the plugin was built without them. An
+    output folder ("-o") is passed on, so it must stay.
+  -->
+  <Target Name="NoteTestPluginPath" BeforeTargets="GetAssemblyAttributes">
+    <MSBuild Projects="..\Beryllium.Tests.Plugin\Beryllium.Tests.Plugin.csproj" Targets="GetTargetPath" RemoveProperties="TargetFramework;RuntimeIdentifier;SelfContained">
+      <Output TaskParameter="TargetOutputs" PropertyName="TestPluginPath" />
+    </MSBuild>
+    <ItemGroup>
+      <AssemblyMetadata Include="TestPluginPath" Value="$(TestPluginPath)" />
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <!-- The integration test connects with the service's own settings. -->

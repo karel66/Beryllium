@@ -74,14 +74,14 @@ namespace Beryllium.Tests
             BerylliumOptions options = new()
             {
                 Host = "ldap.test",
-                Filters = [new FilterOptions { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name }],
+                Filters = [new FilterOptions { Name = "users", BaseDn = "o=org", HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class }],
             };
 
             // EchoHandler takes ILogger<EchoHandler>, which this service provider lacks.
             using ServiceProvider bare = new ServiceCollection().BuildServiceProvider();
             string failure = Assert.Single(new SettingsValidator(null, bare.GetRequiredService<IServiceProviderIsService>()).Validate(null, options).Failures!);
 
-            Assert.StartsWith("Beryllium:Filters:0:Assembly (filter \"users\"): ", failure);
+            Assert.StartsWith("Beryllium:Filters:0:HandlerClass (filter \"users\"): ", failure);
             Assert.Contains("ILogger", failure);
             using ServiceProvider services = Services();
             Assert.True(new SettingsValidator(null, services.GetRequiredService<IServiceProviderIsService>()).Validate(null, options).Succeeded);
@@ -90,7 +90,7 @@ namespace Beryllium.Tests
         [Fact]
         public void The_plugin_names_the_handler_in_the_log()
         {
-            PluginFilterHandler handler = new(new FilterOptions { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name },
+            PluginFilterHandler handler = new(new FilterOptions { Name = "users", BaseDn = "o=org", HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class },
                 new WithSection(this._section), new BerylliumOptions(), Microsoft.Extensions.Logging.Abstractions.NullLogger<PluginFilterHandler>.Instance);
 
             Assert.Equal(typeof(WithSection).FullName, ((IFilterHandler)handler).Name);

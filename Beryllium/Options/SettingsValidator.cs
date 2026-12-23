@@ -6,8 +6,8 @@ namespace Beryllium.Options
     /// Checks every Beryllium setting at startup. It fails when Host is missing, when there is no filter or a filter has
     /// no name or base DN, when filter names repeat or hold characters a file name cannot, when the monitor's credentials are half configured, its user is not an LDAP DN or its password does
     /// not decrypt on this computer, when the WriterAccount is not an LDAP DN or has a password that does not decrypt, when
-    /// a filter's handler assembly is missing, does not load, has no single handler class or (with <paramref name="services"/>)
-    /// no constructor the service can call, when a filter's base DN is not a DN its scope or change types are unknown, or its object classes or attributes can match nothing, when a PasswordAttributes or IgnoredAttributes name is blank or has spaces around it, when PendingEventsDirectory holds a character no path can, or when the connection, Handlers, Pool or
+    /// a filter's handler assembly is missing or does not load, its handler class is missing, is no handler or (with <paramref name="services"/>)
+    /// has no constructor the service can call, when a filter's base DN is not a DN its scope or change types are unknown, or its object classes or attributes can match nothing, when a PasswordAttributes or IgnoredAttributes name is blank or has spaces around it, when PendingEventsDirectory holds a character no path can, or when the connection, Handlers, Pool or
     /// Metrics settings are out of range. With <paramref name="configuration"/>, it also refuses keys in the Credentials and
     /// WriterAccount sections other than User and Password: a misspelt key binds nothing, so the account would quietly be
     /// anonymous, or the writer account would lose its password (no write-back) or its DN (no loopback prevention). It
@@ -35,7 +35,7 @@ namespace Beryllium.Options
                 .. options.WriterAccount?.Problems($"{BerylliumOptions.SectionName}:WriterAccount", "writer account", passwordRequired: false) ?? [],
             ];
             problems.AddRange(options.Handlers.Problems().Select(static p => $"{BerylliumOptions.SectionName}:Handlers: {p}"));
-            problems.AddRange(options.Filters.SelectMany((f, i) => f.Problems(i, this._loader, options.Handlers.Path, services, options.CanWriteBack)));
+            problems.AddRange(options.Filters.SelectMany((f, i) => f.Problems(i, this._loader, services, options.CanWriteBack)));
             problems.AddRange(options.Metrics.Problems().Select(static p => $"{BerylliumOptions.SectionName}:Metrics: {p}"));
             problems.AddRange(options.Pool.Problems().Select(static p => $"{BerylliumOptions.SectionName}:Pool: {p}"));
             if (options.PasswordAttributes.Any(static a => string.IsNullOrWhiteSpace(a) || a.Trim() != a || BerylliumOptions.CanonicalAttribute(a).Length == 0))

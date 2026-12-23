@@ -1,8 +1,8 @@
 namespace Beryllium.API
 {
     /// <summary>
-    /// Receives the changes of a filter. A handler assembly (named by the filter's <c>Assembly</c> setting) has exactly
-    /// one public class implementing it. Beryllium creates one instance per filter when the service starts and keeps it
+    /// Receives the changes of a filter. The filter's <c>HandlerAssembly</c> setting is the full path of the
+    /// assembly and its <c>HandlerClass</c> the full name of the public class implementing this. Beryllium creates one instance per filter when the service starts and keeps it
     /// across reconnects (a lost event stream does not create a new one); its
     /// constructor may take <c>ILogger&lt;T&gt;</c>, <c>ILoggerFactory</c>, <c>TimeProvider</c>, <c>IConfiguration</c> (all settings),
     /// <c>IConfigurationSection</c> (the filter's own section, <c>Beryllium:Filters:N</c>, where a handler can keep its

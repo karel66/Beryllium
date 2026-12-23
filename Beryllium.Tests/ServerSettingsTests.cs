@@ -90,7 +90,7 @@ namespace Beryllium.Tests
             Directory.CreateDirectory(Path.Combine(this._root, "config"));
             File.WriteAllText(Path.Combine(this._root, "config", "appsettings.json"), $$"""
             { "Beryllium": { "Host": "server", "EventTypes": [ "AddValue" ], "PasswordAttributes": [ "userPassword" ], "IgnoredAttributes": [ "loginTime" ],
-              "Filters": [ { "Name": "passwords", "BaseDn": "o=org", "ChangeTypes": "PasswordChange", "Assembly": "{{TestPlugin.Name}}" } ] } }
+              "Filters": [ { "Name": "passwords", "BaseDn": "o=org", "ChangeTypes": "PasswordChange", "HandlerAssembly": "{{TestPlugin.Assembly.Replace('\\', '/')}}", "HandlerClass": "{{TestPlugin.Class}}" } ] } }
             """);
 
             using IHost host = Build();

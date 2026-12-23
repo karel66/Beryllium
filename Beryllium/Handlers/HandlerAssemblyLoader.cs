@@ -1,119 +1,117 @@
 using System.Reflection;
 
 using Beryllium.API;
+using Beryllium.Options;
 
 namespace Beryllium.Handlers
 {
     /// <summary>
-    /// Finds the handler class of a filter's assembly (<see cref="Options.FilterOptions.Assembly"/>). Each assembly
-    /// file is loaded once, into a load context of its own (<see cref="HandlerLoadContext"/>), so handlers can bring
-    /// their own dependencies without clashing with each other or with the service. The settings validation and the
-    /// filters use the same instance, so the class checked at startup is the class the filters create.
+    /// Finds a filter's handler class (<see cref="FilterOptions.HandlerClass"/>) in its assembly
+    /// (<see cref="FilterOptions.HandlerAssembly"/>). Each assembly file is loaded once, into a load context of its own
+    /// (<see cref="HandlerLoadContext"/>), so handlers can bring their own dependencies without clashing with each other or
+    /// with the service. The settings validation and the filters use the same instance, so the class checked at startup is
+    /// the class the filters create.
     /// </summary>
-    public sealed class HandlerAssemblyLoader(string baseDirectory)
+    public sealed class HandlerAssemblyLoader
     {
-        private readonly Dictionary<string, Result> _loaded = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, (Assembly? Assembly, string? Problem)> _loaded = new(StringComparer.OrdinalIgnoreCase);
         private readonly Lock _lock = new();
 
-        /// <summary>A loader that resolves a relative handlers path against the service's folder.</summary>
-        public HandlerAssemblyLoader()
-            : this(AppContext.BaseDirectory)
-        {
-        }
-
-        private sealed record Result(Type? Type, string? Problem);
+        /// <summary>The class, or the setting that is wrong and why.</summary>
+        private readonly record struct Result(Type? Type, string Setting = "", string Problem = "");
 
         /// <summary>
-        /// The handler class of <paramref name="assembly"/> in <paramref name="handlersPath"/>. Throws
-        /// <see cref="InvalidOperationException"/> with the reason when there is none (see <see cref="Problem"/>).
+        /// The class <paramref name="handlerClass"/> of the file <paramref name="assembly"/>. Throws
+        /// <see cref="InvalidOperationException"/> with the reason when it cannot be used (see <see cref="Problem"/>).
         /// </summary>
-        public Type Resolve(string handlersPath, string? assembly)
+        public Type Resolve(string? assembly, string? handlerClass)
         {
-            Result result = Load(handlersPath, assembly);
-            return result.Type ?? throw new InvalidOperationException(result.Problem);
+            Result result = Find(assembly, handlerClass);
+            return result.Type ?? throw new InvalidOperationException($"{result.Setting}: {result.Problem}");
         }
 
         /// <summary>
-        /// Why <paramref name="assembly"/> has no usable handler class: not set, not a plain assembly name, no such file,
-        /// it does not load, or it does not have exactly one public, non-abstract class implementing
-        /// <see cref="IDirectoryChangeHandler"/>. Null when it has one.
+        /// Why there is no usable handler class, and the setting to correct. <see cref="FilterOptions.HandlerAssembly"/>: not a
+        /// full path, no such file, or it does not load. <see cref="FilterOptions.HandlerClass"/>: no such class, it does
+        /// not load, or it is not a public, non-abstract class implementing <see cref="IDirectoryChangeHandler"/>. Null when
+        /// the class can be used.
         /// </summary>
-        public string? Problem(string handlersPath, string? assembly) => Load(handlersPath, assembly).Problem;
-
-        /// <summary>The folder handler assemblies are looked for in.</summary>
-        public string Directory(string handlersPath) =>
-            System.IO.Path.GetFullPath(Environment.ExpandEnvironmentVariables(handlersPath.Trim()), baseDirectory);
-
-        private Result Load(string handlersPath, string? assembly)
+        public (string Setting, string Text)? Problem(string? assembly, string? handlerClass)
         {
-            if (string.IsNullOrWhiteSpace(assembly))
+            Result result = Find(assembly, handlerClass);
+            return result.Type is null ? (result.Setting, result.Problem) : null;
+        }
+
+        private Result Find(string? assembly, string? handlerClass)
+        {
+            string expanded = Environment.ExpandEnvironmentVariables(assembly?.Trim() ?? "");
+            if (!Path.IsPathFullyQualified(expanded))
             {
-                return new Result(null, "no Assembly is set; it is required (the name of the assembly whose handler gets the filter's changes).");
+                return new Result(null, nameof(FilterOptions.HandlerAssembly),
+                    $"\"{assembly}\" is not a full path; give the whole path of the .dll file, such as C:\\Services\\Handlers\\Acme.Handlers.dll.");
             }
 
-            string name = assembly.Trim();
-            if (name.IndexOfAny(['/', '\\', ':']) >= 0 || name.IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) >= 0 || name is "." or "..")
+            string path = Path.GetFullPath(expanded);
+            if (!File.Exists(path))
             {
-                return new Result(null, $"\"{assembly}\" is not an assembly name; give the name only, without folder (handler assemblies are in Handlers:Path).");
-            }
-            if (name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
-            {
-                return new Result(null, $"\"{assembly}\" ends with .dll; give the assembly name without it.");
+                return new Result(null, nameof(FilterOptions.HandlerAssembly), $"there is no file {path}.");
             }
 
-            string directory = Directory(handlersPath);
-            string inFolder = System.IO.Path.Combine(directory, name, name + ".dll");
-            string flat = System.IO.Path.Combine(directory, name + ".dll");
-            string? path = File.Exists(inFolder) ? inFolder : File.Exists(flat) ? flat : null;
-            if (path is null)
-            {
-                return new Result(null, $"neither {inFolder} nor {flat} exists.");
-            }
-
+            (Assembly? Assembly, string? Problem) loaded;
             lock (this._lock)
             {
-                if (!this._loaded.TryGetValue(path, out Result? result))
+                if (!this._loaded.TryGetValue(path, out loaded))
                 {
-                    result = FindHandler(path);
-                    this._loaded[path] = result;
+                    loaded = Load(path);
+                    this._loaded[path] = loaded;
                 }
-                return result;
+            }
+            return loaded.Assembly is null
+                ? new Result(null, nameof(FilterOptions.HandlerAssembly), loaded.Problem!)
+                : FindClass(loaded.Assembly, path, handlerClass?.Trim() ?? "");
+        }
+
+        private static (Assembly? Assembly, string? Problem) Load(string path)
+        {
+            try
+            {
+                return (new HandlerLoadContext(path).LoadFromAssemblyPath(path), null);
+            }
+            // IOException covers FileLoadException and FileNotFoundException, and a file another process has locked.
+            catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException)
+            {
+                return (null, $"{path} does not load: {ex.Message}");
             }
         }
 
-        private static Result FindHandler(string path)
+        private static Result FindClass(Assembly assembly, string path, string handlerClass)
         {
-            Type[] types;
+            Type type;
             try
             {
-                Assembly loaded = new HandlerLoadContext(path).LoadFromAssemblyPath(path);
-                types = loaded.GetExportedTypes();
+                // Throwing, since without it a class whose base class is missing looks like one that is not there.
+                type = assembly.GetType(handlerClass, throwOnError: true)!;
             }
-            catch (ReflectionTypeLoadException ex)
+            // Not a class name (empty, or with an assembly name after it), no such class, or one that breaks a type rule.
+            catch (Exception ex) when (ex is ArgumentException or TypeLoadException)
             {
-                string missing = string.Join("; ", ex.LoaderExceptions.OfType<Exception>().Select(e => e.Message).Distinct());
-                return new Result(null, $"{path} does not load: {missing}");
+                return new Result(null, nameof(FilterOptions.HandlerClass),
+                    $"{path} has no class \"{handlerClass}\" that loads; give the full name with its namespace, such as Acme.Handlers.UserHandler " +
+                    $"(upper and lower case matter). {ex.Message}");
             }
-            // IOException covers FileLoadException and FileNotFoundException, and a file another process has locked.
-            catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException or TypeLoadException)
+            // The class's base or interfaces are in an assembly that is missing, or newer than the service's.
+            catch (Exception ex) when (ex is BadImageFormatException or IOException)
             {
-                return new Result(null, $"{path} does not load: {ex.Message}");
-            }
-
-            Type[] handlers = [.. types.Where(static t => t is { IsClass: true, IsAbstract: false, ContainsGenericParameters: false }
-                && typeof(IDirectoryChangeHandler).IsAssignableFrom(t))];
-            if (handlers.Length == 1)
-            {
-                return new Result(handlers[0], null);
-            }
-            if (handlers.Length > 1)
-            {
-                return new Result(null, $"{path} has {handlers.Length} handler classes ({string.Join(", ", handlers.Select(t => t.FullName))}); it must have exactly one.");
+                return new Result(null, nameof(FilterOptions.HandlerClass), $"{handlerClass} in {path} does not load: {ex.Message}");
             }
 
             // Beryllium.API is always the service's (HandlerLoadContext refuses a newer one), so there is no other
             // IDirectoryChangeHandler a class could implement.
-            return new Result(null, $"{path} has no public class implementing {typeof(IDirectoryChangeHandler).FullName}.");
+            return type is { IsClass: true, IsVisible: true, IsAbstract: false, ContainsGenericParameters: false }
+                && typeof(IDirectoryChangeHandler).IsAssignableFrom(type)
+                ? new Result(type)
+                : new Result(null, nameof(FilterOptions.HandlerClass),
+                    $"{handlerClass} in {path} is not a public, non-abstract class implementing {typeof(IDirectoryChangeHandler).FullName}.");
         }
     }
 }

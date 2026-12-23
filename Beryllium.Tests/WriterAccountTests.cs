@@ -10,7 +10,8 @@ namespace Beryllium.Tests
         {
             Name = name,
             BaseDn = "o=org",
-            Assembly = TestPlugin.Name,
+            HandlerAssembly = TestPlugin.Assembly,
+            HandlerClass = TestPlugin.Class,
         };
 
         private static string Protected(string password) => ProtectedPassword.Protect(password, [TestCertificates.Default]);
@@ -95,7 +96,6 @@ namespace Beryllium.Tests
         {
             BerylliumOptions options = Options("cn=a1,o=sys");
             options.Handlers.MaxRetryDelaySeconds = 0;
-            options.Handlers.Path = "";
             options.Metrics.OtlpEndpoint = "nowhere";
             options.Metrics.OtlpProtocol = "http";
             options.Metrics.ExportIntervalSeconds = 0;
@@ -104,7 +104,7 @@ namespace Beryllium.Tests
 
             string[] sections = [.. Problems(options).Select(static p => string.Join(' ', p.Split(' ').Take(2)))];
 
-            Assert.Equal(["Beryllium:Handlers: Path", "Beryllium:Handlers: MaxRetryDelaySeconds", "Beryllium:Metrics: OtlpEndpoint",
+            Assert.Equal(["Beryllium:Handlers: MaxRetryDelaySeconds", "Beryllium:Metrics: OtlpEndpoint",
                 "Beryllium:Metrics: OtlpProtocol", "Beryllium:Metrics: ExportIntervalSeconds", "Beryllium:Pool: MaxConnections",
                 "Beryllium:Pool: BindPauseSeconds"], sections);
         }

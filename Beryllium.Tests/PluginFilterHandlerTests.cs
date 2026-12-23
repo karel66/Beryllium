@@ -25,7 +25,7 @@ namespace Beryllium.Tests
         };
 
         private static FilterOptions Filter(int workers = 1) =>
-            new() { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name, Workers = workers };
+            new() { Name = "users", BaseDn = "o=org", HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class, Workers = workers };
 
         private static (PluginFilterHandler Handler, List<TimeSpan> Waits) Create(IDirectoryChangeHandler plugin,
             int maxRetryDelaySeconds = 300, BerylliumMetrics? metrics = null)
@@ -410,7 +410,8 @@ namespace Beryllium.Tests
                 ["Beryllium:Host"] = "xiam.local",
                 ["Beryllium:Filters:0:Name"] = "users",
                 ["Beryllium:Filters:0:BaseDn"] = "o=org",
-                ["Beryllium:Filters:0:Assembly"] = TestPlugin.Name,
+                ["Beryllium:Filters:0:HandlerAssembly"] = TestPlugin.Assembly,
+                ["Beryllium:Filters:0:HandlerClass"] = TestPlugin.Class,
                 ["Beryllium:Filters:0:Reply"] = "# for {dn}",
             }).Build();
             services.AddSingleton(configuration);

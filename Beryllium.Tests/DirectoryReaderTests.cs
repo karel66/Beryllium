@@ -21,7 +21,7 @@ namespace Beryllium.Tests
         private readonly BerylliumOptions _options = new()
         {
             WriterAccount = new Credentials { User = "cn=a1,ou=accounts,o=sys", Password = "cms:pw" },
-            Filters = [new FilterOptions { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name }],
+            Filters = [new FilterOptions { Name = "users", BaseDn = "o=org", HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class }],
         };
 
         private readonly LdapConnectionPool _pool;

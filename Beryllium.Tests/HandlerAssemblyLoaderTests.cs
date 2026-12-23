@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.Loader;
 
 using Beryllium.API;
@@ -34,33 +35,50 @@ namespace Beryllium.Tests
         {
             HandlerAssemblyLoader loader = new();
 
-            Type type = loader.Resolve("Handlers", TestPlugin.Name);
+            Type type = loader.Resolve(TestPlugin.Assembly, TestPlugin.Class);
 
-            Assert.Equal("Beryllium.Tests.Plugin.EchoHandler", type.FullName);
+            Assert.Equal(TestPlugin.Class, type.FullName);
             // The plugin folder has its own Beryllium.API.dll, but the service's is used, so the class is a handler here.
             Assert.True(typeof(IDirectoryChangeHandler).IsAssignableFrom(type));
             Assert.Same(typeof(IDirectoryChangeHandler).Assembly, type.GetInterfaces().Single(static i => i.Name == nameof(IDirectoryChangeHandler)).Assembly);
-            Assert.Null(loader.Problem("Handlers", TestPlugin.Name));
+            Assert.Null(loader.Problem(TestPlugin.Assembly, TestPlugin.Class));
         }
 
         [Fact]
         public void An_assembly_is_loaded_once_for_every_filter_naming_it()
         {
             HandlerAssemblyLoader loader = new();
+            string sameFile = Path.Combine(TestPlugin.Folder.ToUpperInvariant(), "..", Path.GetFileName(TestPlugin.Folder), "Beryllium.Tests.Plugin.dll");
 
-            Assert.Same(loader.Resolve("Handlers", TestPlugin.Name), loader.Resolve("Handlers", " " + TestPlugin.Name + " "));
+            Assert.Same(loader.Resolve(TestPlugin.Assembly, TestPlugin.Class), loader.Resolve($" {sameFile} ", $" {TestPlugin.Class} "));
         }
 
         [Fact]
-        public void A_rooted_handlers_path_and_a_flat_assembly_file_are_found()
+        public void Each_filter_gets_the_class_it_names_from_an_assembly_with_several()
         {
-            string source = Path.Combine(AppContext.BaseDirectory, "Handlers", TestPlugin.Name);
-            foreach (string file in Directory.GetFiles(source))
-            {
-                File.Copy(file, Path.Combine(this._folder, Path.GetFileName(file)));
-            }
+            HandlerAssemblyLoader loader = new();
 
-            Assert.Equal("Beryllium.Tests.Plugin.EchoHandler", new HandlerAssemblyLoader().Resolve(this._folder, TestPlugin.Name).FullName);
+            Type first = loader.Resolve(typeof(First).Assembly.Location, typeof(First).FullName);
+            Type second = loader.Resolve(typeof(Second).Assembly.Location, typeof(Second).FullName);
+
+            Assert.Equal(typeof(First).FullName, first.FullName);
+            Assert.Equal(typeof(Second).FullName, second.FullName);
+            Assert.Same(first.Assembly, second.Assembly);
+        }
+
+        [Fact]
+        public void Environment_variables_in_the_path_are_expanded()
+        {
+            string variable = "BERYLLIUM_TEST_" + Guid.NewGuid().ToString("N");
+            Environment.SetEnvironmentVariable(variable, TestPlugin.Folder);
+            try
+            {
+                Assert.Null(new HandlerAssemblyLoader().Problem($@"%{variable}%\Beryllium.Tests.Plugin.dll", TestPlugin.Class));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(variable, null);
+            }
         }
 
         [Fact]
@@ -102,8 +120,8 @@ namespace Beryllium.Tests
         /// </summary>
         private string Bring(params string[] libraries)
         {
-            string plugin = Path.Combine(this._folder, TestPlugin.Name + ".dll");
-            File.Copy(Path.Combine(AppContext.BaseDirectory, "Handlers", TestPlugin.Name, TestPlugin.Name + ".dll"), plugin);
+            string plugin = Path.Combine(this._folder, "Beryllium.Tests.Plugin.dll");
+            File.Copy(TestPlugin.Assembly, plugin);
             foreach (string library in libraries)
             {
                 File.Copy(Path.Combine(AppContext.BaseDirectory, library + ".dll"), Path.Combine(this._folder, library + ".dll"));
@@ -112,92 +130,154 @@ namespace Beryllium.Tests
         }
 
         [Theory]
-        [InlineData(null, "no Assembly is set")]
-        [InlineData(" ", "no Assembly is set")]
-        [InlineData("Acme.Handlers.dll", "ends with .dll")]
-        [InlineData(@"..\Acme.Handlers", "is not an assembly name")]
-        [InlineData("C:Acme", "is not an assembly name")]
-        [InlineData("Acme.Missing", "Acme.Missing.dll")]
-        public void A_missing_or_misnamed_assembly_is_refused(string? assembly, string problem)
+        [InlineData(null)]
+        [InlineData("Acme.Handlers")] // a name
+        [InlineData("Acme.Handlers.dll")]
+        [InlineData("Beryllium.dll")] // there, seen from the service's folder
+        [InlineData(@"\Handlers\Acme.Handlers.dll")] // no drive
+        [InlineData("C:Acme.Handlers.dll")]
+        [InlineData(@"%BERYLLIUM_NOT_SET%\Acme.Handlers.dll")]
+        public void An_assembly_without_its_full_path_is_refused(string? assembly)
         {
-            Assert.Contains(problem, new HandlerAssemblyLoader().Problem(this._folder, assembly));
-            Assert.Throws<InvalidOperationException>(() => new HandlerAssemblyLoader().Resolve(this._folder, assembly));
+            (string setting, string text) = Problem(assembly, TestPlugin.Class);
+
+            Assert.Equal("HandlerAssembly", setting);
+            Assert.StartsWith($"\"{assembly}\" is not a full path", text);
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => new HandlerAssemblyLoader().Resolve(assembly, TestPlugin.Class));
+            Assert.Equal($"HandlerAssembly: {text}", ex.Message);
         }
 
         [Fact]
-        public void An_assembly_without_a_handler_class_is_refused()
+        public void An_assembly_that_is_not_there_is_refused()
         {
-            Directory.CreateDirectory(Path.Combine(this._folder, "Empty"));
-            File.Copy(typeof(IDirectoryChangeHandler).Assembly.Location, Path.Combine(this._folder, "Empty", "Empty.dll"));
+            string missing = Path.Combine(this._folder, "Missing.dll");
 
-            Assert.Contains("has no public class implementing Beryllium.API.IDirectoryChangeHandler",
-                new HandlerAssemblyLoader().Problem(this._folder, "Empty"));
+            Assert.Equal(("HandlerAssembly", $"there is no file {missing}."), Problem(missing, TestPlugin.Class));
+            Assert.Equal(("HandlerAssembly", $"there is no file {this._folder}."), Problem(this._folder, TestPlugin.Class));
+        }
+
+        [Theory]
+        [InlineData("")]
+        [InlineData("EchoHandler")] // no namespace
+        [InlineData("beryllium.tests.plugin.echohandler")]
+        [InlineData("Beryllium.Tests.Plugin.EchoHandler, Beryllium.Tests.Plugin")]
+        public void A_class_the_assembly_does_not_have_is_refused(string handlerClass)
+        {
+            (string setting, string text) = Problem(TestPlugin.Assembly, handlerClass);
+
+            Assert.Equal("HandlerClass", setting);
+            Assert.StartsWith($"{TestPlugin.Assembly} has no class \"{handlerClass}\"", text);
+        }
+
+        [Theory]
+        [InlineData(typeof(NotAHandler))]
+        [InlineData(typeof(AbstractHandler))]
+        [InlineData(typeof(InternalHandler))]
+        [InlineData(typeof(GenericHandler<>))]
+        public void A_class_that_cannot_be_a_handler_is_refused(Type type)
+        {
+            (string setting, string text) = Problem(type.Assembly.Location, type.FullName);
+
+            Assert.Equal("HandlerClass", setting);
+            Assert.EndsWith("is not a public, non-abstract class implementing Beryllium.API.IDirectoryChangeHandler.", text);
+        }
+
+        [Fact]
+        public void A_class_whose_base_class_is_not_deployed_is_a_problem_not_a_crash()
+        {
+            PersistedAssemblyBuilder missing = new(new AssemblyName("Beryllium.NotDeployed"), typeof(object).Assembly);
+            Type notDeployed = missing.DefineDynamicModule("m").DefineType("Base", TypeAttributes.Public).CreateType();
+            PersistedAssemblyBuilder assembly = new(new AssemblyName("Beryllium.Broken"), typeof(object).Assembly);
+            _ = assembly.DefineDynamicModule("m").DefineType("Broken", TypeAttributes.Public, notDeployed).CreateType();
+            string path = Path.Combine(this._folder, "Beryllium.Broken.dll");
+            assembly.Save(path);
+
+            (string setting, string text) = Problem(path, "Broken");
+
+            Assert.Equal("HandlerClass", setting);
+            Assert.StartsWith($"Broken in {path} does not load: ", text);
+            Assert.Contains("Beryllium.NotDeployed", text);
         }
 
         [Fact]
         public void A_file_that_is_not_an_assembly_is_refused()
         {
-            File.WriteAllText(Path.Combine(this._folder, "Broken.dll"), "not a dll");
+            string path = Path.Combine(this._folder, "Broken.dll");
+            File.WriteAllText(path, "not a dll");
 
-            Assert.Contains("does not load", new HandlerAssemblyLoader().Problem(this._folder, "Broken"));
+            (string setting, string text) = Problem(path, TestPlugin.Class);
+
+            Assert.Equal("HandlerAssembly", setting);
+            Assert.StartsWith($"{path} does not load: ", text);
         }
 
         [Fact]
         public void An_assembly_that_cannot_be_read_is_a_problem_not_a_crash()
         {
-            File.Copy(Path.Combine(AppContext.BaseDirectory, "Handlers", TestPlugin.Name, TestPlugin.Name + ".dll"),
-                Path.Combine(this._folder, "Locked.dll"));
-            using FileStream locked = new(Path.Combine(this._folder, "Locked.dll"), FileMode.Open, FileAccess.Read, FileShare.None);
+            string path = Path.Combine(this._folder, "Locked.dll");
+            File.Copy(TestPlugin.Assembly, path);
+            using FileStream locked = new(path, FileMode.Open, FileAccess.Read, FileShare.None);
 
-            Assert.Contains("does not load", new HandlerAssemblyLoader().Problem(this._folder, "Locked"));
+            Assert.StartsWith($"{path} does not load: ", Problem(path, TestPlugin.Class).Text);
         }
 
-        [Fact]
-        public void The_services_loader_resolves_the_handlers_folder_against_the_given_base_folder()
+        private static (string Setting, string Text) Problem(string? assembly, string? handlerClass)
         {
-            Microsoft.Extensions.DependencyInjection.ServiceCollection services = new();
-            Microsoft.Extensions.Configuration.IConfiguration configuration = new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build();
-            new Startup(configuration, new Microsoft.Extensions.Hosting.Internal.HostingEnvironment(), this._folder).ConfigureBeryllium(services);
-            using Microsoft.Extensions.DependencyInjection.ServiceProvider provider =
-                Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions.BuildServiceProvider(services);
-
-            HandlerAssemblyLoader loader = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions
-                .GetRequiredService<HandlerAssemblyLoader>(provider);
-
-            Assert.Equal(Path.Combine(this._folder, "Handlers"), loader.Directory("Handlers"));
+            (string Setting, string Text)? problem = new HandlerAssemblyLoader().Problem(assembly, handlerClass);
+            Assert.NotNull(problem);
+            return problem.Value;
         }
 
         [Fact]
-        public void The_validator_names_the_filters_assembly_setting()
+        public void The_validator_names_the_filter_and_the_setting_to_correct()
         {
             BerylliumOptions options = new()
             {
                 Host = "ldap.test",
                 Filters =
                 [
-                    new FilterOptions { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name },
-                    new FilterOptions { Name = "groups", BaseDn = "o=org", Assembly = "Acme.Missing" },
+                    new FilterOptions { Name = "users", BaseDn = "o=org", HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class },
+                    new FilterOptions { Name = "groups", BaseDn = "o=org", HandlerAssembly = "Acme.Handlers", HandlerClass = TestPlugin.Class },
+                    new FilterOptions { Name = "roles", BaseDn = "o=org", HandlerAssembly = TestPlugin.Assembly, HandlerClass = "Acme.Roles" },
+                    new FilterOptions { Name = "none", BaseDn = "o=org", HandlerClass = " " },
                 ],
             };
 
-            string failure = Assert.Single(new SettingsValidator().Validate(null, options).Failures!);
-
-            Assert.StartsWith("Beryllium:Filters:1:Assembly (filter \"groups\"): neither ", failure);
+            Assert.Collection(new SettingsValidator().Validate(null, options).Failures!,
+                static p => Assert.StartsWith("Beryllium:Filters:1:HandlerAssembly (filter \"groups\"): \"Acme.Handlers\" is not a full path", p),
+                static p => Assert.StartsWith("Beryllium:Filters:2:HandlerClass (filter \"roles\"): ", p),
+                static p => Assert.StartsWith("Beryllium:Filters:3:HandlerAssembly (filter \"none\"): it is required", p),
+                static p => Assert.StartsWith("Beryllium:Filters:3:HandlerClass (filter \"none\"): it is required", p));
         }
 
-        [Theory]
-        [InlineData("", 300, "Path is empty")]
-        [InlineData("Handlers", 0, "MaxRetryDelaySeconds 0 is not between 1 and 86400.")]
-        public void Bad_handler_settings_are_refused(string path, int maxRetryDelaySeconds, string problem)
+        [Fact]
+        public void A_retry_delay_out_of_range_is_refused()
         {
             BerylliumOptions options = new()
             {
                 Host = "ldap.test",
-                Handlers = { Path = path, MaxRetryDelaySeconds = maxRetryDelaySeconds },
-                Filters = [new FilterOptions { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name }],
+                Handlers = { MaxRetryDelaySeconds = 0 },
+                Filters = [new FilterOptions { Name = "users", BaseDn = "o=org", HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class }],
             };
 
-            Assert.Contains(problem, Assert.Single(new SettingsValidator().Validate(null, options).Failures!));
+            Assert.Equal("Beryllium:Handlers: MaxRetryDelaySeconds 0 is not between 1 and 86400.",
+                Assert.Single(new SettingsValidator().Validate(null, options).Failures!));
         }
+
+        public class NotAHandler;
+
+        public abstract class AbstractHandler : IDirectoryChangeHandler
+        {
+            public Task<HandlerResponse?> HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken) =>
+                Task.FromResult<HandlerResponse?>(null);
+        }
+
+        public sealed class First : AbstractHandler;
+
+        public sealed class Second : AbstractHandler;
+
+        internal sealed class InternalHandler : AbstractHandler;
+
+        public sealed class GenericHandler<T> : AbstractHandler;
     }
 }

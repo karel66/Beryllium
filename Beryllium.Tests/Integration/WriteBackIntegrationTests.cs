@@ -41,7 +41,8 @@ namespace Beryllium.Tests.Integration
             {
                 Name = "write-back-test",
                 BaseDn = root,
-                Assembly = TestPlugin.Name,
+                HandlerAssembly = TestPlugin.Assembly,
+                HandlerClass = TestPlugin.Class,
                 Workers = 2,
             };
             options.WriterAccount = account;

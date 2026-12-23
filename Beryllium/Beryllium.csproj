@@ -15,13 +15,6 @@
     <ProjectReference Include="..\Beryllium.API\Beryllium.API.csproj" />
   </ItemGroup>
 
-  <!-- Debug builds only: the test handler assembly, so that `dotnet run` (Development settings) has a handler to load. -->
-  <ItemGroup Condition="'$(Configuration)' == 'Debug'">
-    <ProjectReference Include="..\Beryllium.Tests.Plugin\Beryllium.Tests.Plugin.csproj" ReferenceOutputAssembly="false" />
-  </ItemGroup>
-
-  <Import Project="..\Beryllium.Tests.Plugin\CopyTestPlugin.targets" Condition="'$(Configuration)' == 'Debug'" />
-
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />

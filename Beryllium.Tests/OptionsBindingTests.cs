@@ -75,7 +75,8 @@ namespace Beryllium.Tests
                 ["Beryllium:Host"] = "ldap.example.org",
                 ["Beryllium:Filters:0:Name"] = "users",
                 ["Beryllium:Filters:0:BaseDn"] = "ou=users,o=org",
-                ["Beryllium:Filters:0:Assembly"] = TestPlugin.Name,
+                ["Beryllium:Filters:0:HandlerAssembly"] = TestPlugin.Assembly,
+                ["Beryllium:Filters:0:HandlerClass"] = TestPlugin.Class,
             };
             foreach ((string key, string value) in more)
             {
@@ -203,14 +204,15 @@ namespace Beryllium.Tests
             new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Beryllium:Filters:0:Name"] = "users",
-                ["Beryllium:Filters:0:Assembly"] = "Acme.Handlers",
+                ["Beryllium:Filters:0:HandlerAssembly"] = @"C:\Handlers\Acme.Handlers.dll",
+                ["Beryllium:Filters:0:HandlerClass"] = "Acme.Handlers.UserHandler",
                 ["Beryllium:Handlers:MaxRetryDelaySeconds"] = "60",
             }).Build().GetSection(BerylliumOptions.SectionName).Bind(options);
 
             FilterOptions filter = Assert.Single(options.Filters);
             Assert.Equal(60, options.Handlers.MaxRetryDelaySeconds);
-            Assert.Equal("Handlers", options.Handlers.Path);
-            Assert.Equal("users → Acme.Handlers", filter.ToString());
+            Assert.Equal(@"C:\Handlers\Acme.Handlers.dll", filter.HandlerAssembly);
+            Assert.Equal("users → Acme.Handlers.UserHandler", filter.ToString());
         }
 
         [Fact]

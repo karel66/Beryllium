@@ -34,12 +34,18 @@ namespace Beryllium.Options
         public ChangeTypes ChangeTypes { get; set; } = ChangeTypes.All;
 
         /// <summary>
-        /// Name of the assembly whose handler gets the filter's changes, without <c>.dll</c> (e.g. <c>Acme.Handlers</c>).
-        /// Required. Loaded from <see cref="HandlersOptions.Path"/> (see <see cref="HandlerAssemblyLoader"/>); it has exactly
-        /// one public class implementing <see cref="API.IDirectoryChangeHandler"/>. Filters may share an assembly; each gets
-        /// its own instance.
+        /// Full path of the assembly file with the filter's handler (e.g. <c>C:\Services\Handlers\Acme.Handlers.dll</c>).
+        /// Required. Environment variables are expanded; a relative path is refused. The handler's own dependencies are next
+        /// to it (see <see cref="HandlerLoadContext"/>). Filters may share an assembly.
         /// </summary>
-        public string? Assembly { get; set; }
+        public string? HandlerAssembly { get; set; }
+
+        /// <summary>
+        /// Full name, with the namespace, of the class in <see cref="HandlerAssembly"/> that gets the filter's changes (e.g.
+        /// <c>Acme.Handlers.UserHandler</c>). Required. A public class implementing
+        /// <see cref="API.IDirectoryChangeHandler"/>. Filters may share a class; each gets its own instance.
+        /// </summary>
+        public string? HandlerClass { get; set; }
 
         /// <summary>
         /// Optional file that gets a copy of every log line about this filter: each change before the handler gets it, the
@@ -63,25 +69,31 @@ namespace Beryllium.Options
         public int Workers { get; set; } = 1;
 
         /// <summary>
-        /// Configuration errors in the handler assembly (checked with <paramref name="loader"/> in
-        /// <paramref name="handlersPath"/>, and its constructor against <paramref name="services"/> when given), the base
-        /// DN, object classes and workers of the filter at <paramref name="index"/>. With no <paramref name="handlersPath"/> the assembly is not
-        /// looked for: the empty <c>Handlers:Path</c> is reported on its own, and looking in the service's folder instead
-        /// would add a second, misleading error per filter.
+        /// Configuration errors in the handler's assembly and class (checked with <paramref name="loader"/>, and the
+        /// class's constructor against <paramref name="services"/> when given), the base DN, object classes and workers of
+        /// the filter at <paramref name="index"/>.
         /// </summary>
-        public IEnumerable<string> Problems(int index, HandlerAssemblyLoader loader, string handlersPath, IServiceProviderIsService? services = null,
-            bool canRead = true)
+        public IEnumerable<string> Problems(int index, HandlerAssemblyLoader loader, IServiceProviderIsService? services = null, bool canRead = true)
         {
             string at = $"{BerylliumOptions.SectionName}:Filters:{index}";
-            if (!string.IsNullOrWhiteSpace(handlersPath))
+            bool hasAssembly = !string.IsNullOrWhiteSpace(this.HandlerAssembly), hasClass = !string.IsNullOrWhiteSpace(this.HandlerClass);
+            if (!hasAssembly)
             {
-                if (loader.Problem(handlersPath, this.Assembly) is { } assemblyProblem)
+                yield return $"{at}:HandlerAssembly (filter \"{this.Name}\"): it is required (the full path of the .dll file with the filter's handler).";
+            }
+            if (!hasClass)
+            {
+                yield return $"{at}:HandlerClass (filter \"{this.Name}\"): it is required (the full name of the class that gets the filter's changes).";
+            }
+            if (hasAssembly && hasClass)
+            {
+                if (loader.Problem(this.HandlerAssembly, this.HandlerClass) is (string setting, string text))
                 {
-                    yield return $"{at}:Assembly (filter \"{this.Name}\"): {assemblyProblem}";
+                    yield return $"{at}:{setting} (filter \"{this.Name}\"): {text}";
                 }
-                else if (services is not null && HandlerConstructor.Problem(loader.Resolve(handlersPath, this.Assembly), services, canRead) is { } constructorProblem)
+                else if (services is not null && HandlerConstructor.Problem(loader.Resolve(this.HandlerAssembly, this.HandlerClass), services, canRead) is { } constructorProblem)
                 {
-                    yield return $"{at}:Assembly (filter \"{this.Name}\"): {constructorProblem}";
+                    yield return $"{at}:HandlerClass (filter \"{this.Name}\"): {constructorProblem}";
                 }
             }
 
@@ -118,6 +130,6 @@ namespace Beryllium.Options
             }
         }
 
-        public override string ToString() => $"{this.Name} → {this.Assembly}";
+        public override string ToString() => $"{this.Name} → {this.HandlerClass}";
     }
 }

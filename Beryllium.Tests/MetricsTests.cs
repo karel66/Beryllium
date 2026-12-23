@@ -188,7 +188,8 @@ namespace Beryllium.Tests
                 ["Beryllium:Host"] = "xiam.local",
                 ["Beryllium:Filters:0:Name"] = "users",
                 ["Beryllium:Filters:0:BaseDn"] = "o=org",
-                ["Beryllium:Filters:0:Assembly"] = TestPlugin.Name,
+                ["Beryllium:Filters:0:HandlerAssembly"] = TestPlugin.Assembly,
+                ["Beryllium:Filters:0:HandlerClass"] = TestPlugin.Class,
             }.Concat(settings).ToDictionary()).Build(),
             new Microsoft.Extensions.Hosting.Internal.HostingEnvironment(), AppContext.BaseDirectory);
 
@@ -220,7 +221,7 @@ namespace Beryllium.Tests
             BerylliumOptions options = new()
             {
                 Host = "ldap.test",
-                Filters = [new FilterOptions { Name = "users", BaseDn = "o=org", Assembly = TestPlugin.Name }],
+                Filters = [new FilterOptions { Name = "users", BaseDn = "o=org", HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class }],
                 Metrics = { OtlpEndpoint = endpoint },
             };
 

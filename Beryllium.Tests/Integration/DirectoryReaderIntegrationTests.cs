@@ -47,7 +47,8 @@ namespace Beryllium.Tests.Integration
                 BaseDn = root,
                 Scope = SearchScope.Subtree,
                 ObjectClass = ["inetOrgPerson"],
-                Assembly = TestPlugin.Name,
+                HandlerAssembly = TestPlugin.Assembly,
+                HandlerClass = TestPlugin.Class,
             };
             options.Filters = [filter];
 

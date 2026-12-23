@@ -266,8 +266,8 @@ namespace Beryllium.Tests
         [InlineData(33)]
         public void Workers_outside_1_to_32_are_refused(int workers)
         {
-            FilterOptions filter = new() { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, Workers = workers };
-            string problem = Assert.Single(filter.Problems(0, new HandlerAssemblyLoader(), "Handlers"));
+            FilterOptions filter = new() { Name = "users", BaseDn = "o=x", HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class, Workers = workers };
+            string problem = Assert.Single(filter.Problems(0, new HandlerAssemblyLoader()));
             Assert.Equal($"Beryllium:Filters:0:Workers (filter \"users\"): {workers} is not between 1 and 32.", problem);
         }
 
@@ -275,7 +275,7 @@ namespace Beryllium.Tests
         [InlineData(1)]
         [InlineData(32)]
         public void Workers_from_1_to_32_are_accepted(int workers) =>
-            Assert.Empty(new FilterOptions { Name = "users", BaseDn = "o=x", Assembly = TestPlugin.Name, Workers = workers }.Problems(0, new HandlerAssemblyLoader(), "Handlers"));
+            Assert.Empty(new FilterOptions { Name = "users", BaseDn = "o=x", HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class, Workers = workers }.Problems(0, new HandlerAssemblyLoader()));
 
         private static void InterlockedMax(ref int target, int value)
         {

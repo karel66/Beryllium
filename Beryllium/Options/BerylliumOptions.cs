@@ -46,7 +46,7 @@ namespace Beryllium.Options
         /// <summary>Which certificates <c>Beryllium.exe --protect</c> encrypts passwords for. The service itself does not use it.</summary>
         public EncryptionOptions Encryption { get; set; } = new();
 
-        /// <summary>Where handler assemblies are and how failed handler calls are retried (section <c>Beryllium:Handlers</c>).</summary>
+        /// <summary>How failed handler calls are retried (section <c>Beryllium:Handlers</c>).</summary>
         public HandlersOptions Handlers { get; set; } = new();
 
         /// <summary>Where the service's metrics go besides dotnet-counters (section <c>Beryllium:Metrics</c>).</summary>

@@ -47,7 +47,8 @@ namespace Beryllium.Tests
             {
                 Name = "users",
                 BaseDn = "ou=users,o=org",
-                Assembly = TestPlugin.Name,
+                HandlerAssembly = TestPlugin.Assembly,
+                HandlerClass = TestPlugin.Class,
             };
             BerylliumOptions options = new() { WriterAccount = new Credentials { User = "cn=a1,o=sys", Password = "cms:pw" }, Filters = [filter] };
             this._pool = new LdapConnectionPool(options, this._directory.ConnectAsync, new FakeTimeProvider(), NullLogger.Instance, this._metrics);

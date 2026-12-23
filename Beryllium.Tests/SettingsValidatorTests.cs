@@ -7,7 +7,7 @@ namespace Beryllium.Tests
 {
     public sealed class SettingsValidatorTests
     {
-        private static FilterOptions Users(string? assembly = TestPlugin.Name, string name = "users") => new() { Name = name, BaseDn = "ou=users,o=xiam", Assembly = assembly };
+        private static FilterOptions Users(string? assembly = null, string name = "users") => new() { Name = name, BaseDn = "ou=users,o=xiam", HandlerAssembly = assembly ?? TestPlugin.Assembly, HandlerClass = TestPlugin.Class };
 
         [Fact]
         public void The_validator_reports_every_filter()
@@ -98,7 +98,8 @@ namespace Beryllium.Tests
                 ["Beryllium:Host"] = "ldap.test",
                 ["Beryllium:Filters:0:Name"] = "users",
                 ["Beryllium:Filters:0:BaseDn"] = "ou=users,o=x",
-                ["Beryllium:Filters:0:Assembly"] = TestPlugin.Name,
+                ["Beryllium:Filters:0:HandlerAssembly"] = TestPlugin.Assembly,
+                ["Beryllium:Filters:0:HandlerClass"] = TestPlugin.Class,
                 ["Beryllium:Filters:0:ObjectClass"] = "inetOrgPerson",
             }).Build();
             BerylliumOptions options = configuration.GetSection(BerylliumOptions.SectionName).Get<BerylliumOptions>()!;

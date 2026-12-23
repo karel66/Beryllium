@@ -90,7 +90,7 @@ namespace Beryllium
                 .Bind(this.Configuration.GetSection(BerylliumOptions.SectionName))
                 .ValidateOnStart();
             // One loader for the validation and the filters, so the handler classes checked at startup are the ones used.
-            _ = services.AddSingleton(_ => new HandlerAssemblyLoader(baseDirectory)); // Handlers:Path is relative to the service's folder
+            _ = services.AddSingleton<HandlerAssemblyLoader>();
             _ = services.AddSingleton<IValidateOptions<BerylliumOptions>, SettingsValidator>(); // every Beryllium setting
 
             services.TryAddSingleton(TimeProvider.System);
