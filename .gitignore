@@ -364,3 +364,4 @@ FodyWeavers.xsd
 *.out
 /Beryllium/appsettings.Development.json
 /config/appsettings.json
+/docs/findings.md
