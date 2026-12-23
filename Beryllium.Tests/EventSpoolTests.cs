@@ -414,14 +414,26 @@ namespace Beryllium.Tests
                 trigger.CommandText = "CREATE TRIGGER full BEFORE INSERT ON events WHEN NEW.body = 'boom' BEGIN SELECT RAISE(ROLLBACK, 'disk full'); END";
                 _ = trigger.ExecuteNonQuery();
             }
-            using ManualResetEventSlim queued = new();
+            using ManualResetEventSlim entered = new(), queued = new();
             ConcurrentQueue<string> committed = new(), failed = new();
-            store.AfterCommitted(() => queued.Wait(TimeSpan.FromSeconds(10))); // so that the next ones are one batch
-            foreach (string body in new[] { "before", "boom", "after" })
+            store.AfterCommitted(() => // holds the writer, so that the next ones are one batch
             {
-                store.Insert("users", body, _ => committed.Enqueue(body), ex => failed.Enqueue($"{body}: {ex.GetType().Name} {ex.Message.Contains("disk full", StringComparison.Ordinal)}"));
+                entered.Set();
+                _ = queued.Wait(TimeSpan.FromSeconds(10));
+            });
+            try
+            {
+                // Not before the writer is held: it could take the first of them into the batch it is on.
+                Assert.True(entered.Wait(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+                foreach (string body in new[] { "before", "boom", "after" })
+                {
+                    store.Insert("users", body, _ => committed.Enqueue(body), ex => failed.Enqueue($"{body}: {ex.GetType().Name} {ex.Message.Contains("disk full", StringComparison.Ordinal)}"));
+                }
             }
-            queued.Set();
+            finally
+            {
+                queued.Set();
+            }
             store.Flush();
 
             Assert.Empty(committed);

@@ -31,13 +31,13 @@ namespace Beryllium.Tests
             (string Name, double value, Dictionary<string, object?>) entry = (instrument.Name, value, tags.ToArray().ToDictionary(t => t.Key, t => t.Value));
             lock (this._recorded)
             {
-                if (this._observed is not null)
+                if (instrument.IsObservable)
                 {
-                    this._observed.Add(entry);
+                    this._observed?.Add(entry);
                 }
                 else
                 {
-                    this._recorded.Add(entry);
+                    this._recorded.Add(entry); // also while observing: other threads go on recording
                 }
             }
         }

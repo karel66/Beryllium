@@ -48,6 +48,20 @@ namespace Beryllium.Tests
             DateTimeOffset.UtcNow);
 
         [Fact]
+        public void A_counter_counted_while_the_gauges_are_read_is_captured()
+        {
+            this._metrics.TrackSpool(() =>
+            {
+                this._metrics.EventRead(); // as the event reader may, on its own thread, at any moment
+                return [];
+            }, ["users"]);
+
+            Assert.Equal(0, this._capture.Value("beryllium.spool.pending", "filter", "users"));
+
+            Assert.Equal(1, this._capture.Sum("beryllium.stream.events"));
+        }
+
+        [Fact]
         public void Delivery_lag_is_measured_on_the_metrics_clock()
         {
             this._time.SetUtcNow(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));

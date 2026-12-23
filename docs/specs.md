@@ -16,7 +16,7 @@
 ## 4. Password & Secret Confidentiality
 - Given a password change in the directory, when the directory emits password and key-material events, then the service reports a single password-change event without values and suppresses all raw value events on password attributes (regardless of letter case, attribute options, or standard identifier aliases).
 - Given a downstream handler reading an entry from the directory, when the entry contains password attributes—even if explicitly requested—then password values are omitted from the returned entry.
-- Given diagnostic logging or durable event storage, when events or write-back changes are logged or persisted, then password values and write-back attribute values are never written to logs or saved to disk.
+- Given diagnostic logging or durable event storage, when events or write-back changes are logged or persisted, then password values are never written to logs or saved to disk, and write-back attribute values are never written to logs.
 ## 5. Handler Delivery, Isolation & Ordering
 - Given multiple active subscriptions, when one subscription's handler is slow or failing, then event delivery for all other subscriptions continues unaffected.
 - Given multiple changes affecting the same directory entry within a subscription (including across renames or moves), when those changes are delivered, then they are processed one at a time in strict arrival order.

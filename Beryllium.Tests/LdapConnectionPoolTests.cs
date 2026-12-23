@@ -54,6 +54,7 @@ namespace Beryllium.Tests
 
             Task run = pool.ExecuteAsync(static (c, ct) => c.DeleteAsync("cn=x,o=org", ct), TestContext.Current.CancellationToken);
             await this._directory.Hung.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            await this._time.WaitForTimerAsync(TimeSpan.FromSeconds(30)); // the operation's time limit runs
             Assert.False(run.IsCompleted);
             this._time.Advance(TimeSpan.FromSeconds(29));
             Assert.False(run.IsCompleted);
