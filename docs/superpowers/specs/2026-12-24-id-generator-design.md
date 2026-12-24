@@ -2,27 +2,27 @@
 
 **Intent.** A handler asks for the next ID of a named policy (`wfid` → `WFID10000042`) and writes it to the entry in the records it returns, so that new entries get unique IDs without the NetIQ ID Provider driver.
 
-**Decided with the user (2026-12-24).** The policies are eDirectory objects with NetIQ's attributes, directly under `o=Beryllium`, of a class of our own. Only Beryllium issues IDs from them: the driver is retired or uses other policies.
+**Decided with the user (2026-12-24).** The policies are eDirectory objects like NetIQ's, directly under `o=Beryllium`, with a class and attributes (`beryl-idPol*`) of our own. Only Beryllium issues IDs from them: the driver is retired or uses other policies.
 
 ## Approaches
 
 | Option | Trade-off |
 |---|---|
-| **A. NetIQ-style policy objects in eDirectory (picked)** | Existing policies and numbers carry on, and the counter survives a reinstall. Needs NetIQ's schema and rights for `WriterAccount`. |
+| **A. NetIQ-style policy objects in eDirectory (picked)** | The numbers of existing policies can be copied, and the counter survives a reinstall. Needs a schema extension and rights for `WriterAccount`. |
 | B. A counter in a local SQLite file | Simple and fast, but losing or restoring the file could issue the same IDs again. |
 | C. Highest ID in use plus one | Nothing to store, but needs searches, can give the same ID to two callers, and reuses deleted IDs. |
 
 ## What a policy holds
 
-One object of class `berylliumIdPolicy` per policy, directly under one container (`o=Beryllium` by default), named by `cn`. All attributes are single-valued ([NetIQ schema](https://www.netiq.com/documentation/idm45drivers/idprovider/data/bccfz4h.html)).
+One object of class `berylliumIdPolicy` per policy, directly under one container (`o=Beryllium` by default), named by `cn`. All attributes are single-valued and mean the same as NetIQ's `DirXML-idPol*` ([NetIQ schema](https://www.netiq.com/documentation/idm45drivers/idprovider/data/bccfz4h.html)).
 
 | Attribute | Use |
 |---|---|
-| `DirXML-idPolLastID` | last ID issued; the only one Beryllium writes. Missing = none issued yet, so the next is the minimum |
-| `DirXML-idPolMin`, `DirXML-idPolMax` | range, both required |
-| `DirXML-idPolPrefix` | put before the number; optional |
-| `DirXML-idPolFill` | `TRUE`: zeros on the left up to the number of digits of the maximum, the prefix not counted |
-| `DirXML-idPolArea`, `DirXML-idPolAreaEI` | numbers and ranges (`10,100,5000-10000`) that are left out, or with `AreaEI` `TRUE` the only ones issued. A blank list restricts nothing |
+| `beryl-idPolLastID` | last ID issued; the only one Beryllium writes. Missing = none issued yet, so the next is the minimum |
+| `beryl-idPolMin`, `beryl-idPolMax` | range, both required |
+| `beryl-idPolPrefix` | put before the number; optional |
+| `beryl-idPolFill` | `TRUE`: zeros on the left up to the number of digits of the maximum, the prefix not counted |
+| `beryl-idPolArea`, `beryl-idPolAreaEI` | numbers and ranges (`10,100,5000-10000`) that are left out, or with `AreaEI` `TRUE` the only ones issued. A blank list restricts nothing |
 
 ## Behaviour
 
@@ -45,9 +45,9 @@ RMI, NetIQ's client list (`DirXML-idPolAccessControl`, `DirXML-idPolACL`: eDirec
 
 ## Checked in the lab (2026-12-24, schema read only)
 
-The schema is installed, and all the attributes above are single-valued. A policy is a `DirXML-idPolicy` (only `cn` is required, and names it). It can be created only in a `DirXML-idPolicyContainer`, which can be created only under a `DirXML-Driver` or `DirXML-DriverSet`. There were no policies yet.
+NetIQ's schema is installed, and all its attributes are single-valued. A policy is a `DirXML-idPolicy` (only `cn` is required, and names it). It can be created only in a `DirXML-idPolicyContainer`, which can be created only under a `DirXML-Driver` or `DirXML-DriverSet`. There were no policies yet.
 
-So `cn=wfid,o=Beryllium` is not possible with NetIQ's class. The user chose a class of our own that may be created under an organization or organizational unit and uses NetIQ's attributes, over an empty driver set that only holds a policy container. Cost: every tree needs `schema/id-policy-schema.ldif` first, and Identity Manager's schema for the attributes.
+So `cn=wfid,o=Beryllium` is not possible with NetIQ's class. The user chose a class of our own that may be created under an organization or organizational unit over an empty driver set that only holds a policy container. Cost: every tree needs `schema/id-policy-schema.ldif` first. It first used NetIQ's attributes; on 2026-12-24 the user had them renamed to `beryl-idPol*`, so Identity Manager's schema is no longer needed.
 
 ## Calls made while writing this up
 

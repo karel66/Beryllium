@@ -47,7 +47,7 @@ A .NET 10 Windows service that watches NetIQ/OpenText eDirectory and reports obj
 - **Password change** (verified by the password integration test): an LDAP `userPassword` replace produces a `ChangePassword` event plus `DeleteValue`/`AddValue` on `privateKey` and `publicKey`, with no event on `userPassword`. `ChangePassword` uses the general event format, not the entry format: `[1]` time, `[2]` milliseconds, `[3]` verb, `[4]` process, `[5]` perpetrator, `[7]` values (container DN, entry DN, an integer and 6 bytes). Its timestamp has no replica or event counter (`seconds.0.0`), and it does not name the entry's class. Events the decoder does not understand are logged at `Debug` with their event type, data type and length, and with their raw bytes only when their data type holds no values: value and general event data, bindery and debug data, and data whose header cannot be read may hold a password attribute's value, so their bytes are never logged (also not in the warning for a notification that cannot be decoded at all).
 - **Write-back** (verified by the write-back integration test, 2026-12-19): add, modify (replace and multi-valued add), rename with `DeleteOldRdn` (the old RDN value is gone afterwards), UTF-8 values and delete, all over one pooled connection. A modify of a missing entry answers 32 with `NDS error: no such entry (-601)`, and the records after it are still applied. eDirectory keeps telephone numbers as given.
 - **Reading entries** (verified by the directory-reader integration test, 2026-12-20): when the `CreateEntry` change of a new user is handled, a read of the user already returns every attribute it was created with (`cn`, `sn`, `mail`, both `telephoneNumber` values). Reading all attributes (`*`) also returns `ACL`, but not `GUID`; `GUID`, named, comes as 16 bytes. `userPassword` is not returned. A malformed DN is refused by the server with 34 (invalid DN syntax), which the reader turns into `DirectoryReadException`.
-- **ID policies** (2026-12-24, eDirectory 9.2.9): the server takes the class in `schema/id-policy-schema.ldif` and entries of it directly under an organization. NetIQ's attributes for ID policies are all single-valued.
+- **ID policies** (verified by the ID-generator integration test, 2026-12-24, eDirectory 9.2.9): the server takes the attributes and the class in `schema/id-policy-schema.ldif` and entries of it directly under an organization. An update that was not first is refused: deleting a last ID that has changed with 16 (no such attribute), adding a second one with 19 (constraint violation). Two generators with connections of their own, asked for 40 IDs at once, issued each number of the range once; 20 of their updates lost to another caller's and were tried again.
 - **groupMembership** (verified by the group-membership integration test, 2026-12-19): writing a user's `groupMembership` over LDAP does not change the group's `member`; each added value arrives as its own `AddValue` event, and a removed one as `DeleteValue` with the group's DN. Adding `member` back from a write-back works as a separate account (the `WriterAccount`) with no "value exists" conflict.
 
 The `IntegrationTest` switches are in `appsettings.Development.json` (copied next to the test exe and read by the integration tests only; the service ignores the section, and outside Development does not load the file). Environment variables such as `IntegrationTest__Enabled=false` override them.
@@ -280,22 +280,22 @@ public sealed class WorkforceIdHandler(IDirectoryReader reader, IIdGenerator ids
 
 **The policies** are entries directly under `IdPolicies:ContainerDn`; `wfid` is `cn=wfid,o=Beryllium`. They have a class of
 Beryllium's own, `berylliumIdPolicy`, because NetIQ's class can only be created under an Identity Manager driver or driver
-set. To set them up:
+set, and attributes of its own, so Identity Manager's schema is not needed. To set them up:
 
-1. Apply `schema/id-policy-schema.ldif` once per tree. It uses NetIQ's attributes, so the tree must have Identity Manager's schema.
+1. Apply `schema/id-policy-schema.ldif` once per tree. It adds the attributes and the class.
 2. Create the container and the policies; `schema/id-policy-example.ldif` has `o=Beryllium` and the sample policies of NetIQ's driver, `pid`, `wfid` and `woid`.
-3. Give the `WriterAccount` the rights to read all attributes of the policies and to write their `DirXML-idPolLastID`. eDirectory leaves out what an
+3. Give the `WriterAccount` the rights to read all attributes of the policies and to write their `beryl-idPolLastID`. eDirectory leaves out what an
    account may not read, so a prefix, fill flag or list it cannot see counts as not set, and IDs are issued without it.
 4. Make sure the option `ldapPermissiveModify` is off on the LDAP Server object (see below).
 
 | Attribute | Meaning |
 |---|---|
-| `DirXML-idPolMin`, `DirXML-idPolMax` | first and last number, 0 to 2147483647 |
-| `DirXML-idPolLastID` | last number issued, without the prefix; written by Beryllium. Leave it out for a new policy; to go on from numbers in use, set it to the highest of them |
-| `DirXML-idPolPrefix` | text before the number; optional |
-| `DirXML-idPolFill` | `TRUE`: leading zeros to the length of the maximum (not counting the prefix) |
-| `DirXML-idPolArea` | numbers and ranges to leave out, such as `10,100,5000-10000`; optional |
-| `DirXML-idPolAreaEI` | `TRUE`: `DirXML-idPolArea` lists the only numbers to issue |
+| `beryl-idPolMin`, `beryl-idPolMax` | first and last number, 0 to 2147483647 |
+| `beryl-idPolLastID` | last number issued, without the prefix; written by Beryllium. Leave it out for a new policy; to go on from numbers in use, set it to the highest of them |
+| `beryl-idPolPrefix` | text before the number; optional |
+| `beryl-idPolFill` | `TRUE`: leading zeros to the length of the maximum (not counting the prefix) |
+| `beryl-idPolArea` | numbers and ranges to leave out, such as `10,100,5000-10000`; optional |
+| `beryl-idPolAreaEI` | `TRUE`: `beryl-idPolArea` lists the only numbers to issue |
 
 **No ID is issued twice.** The number is recorded in the policy before the handler gets it, by a modify that deletes the
 last ID that was read and adds the new one. If another worker or service was first, that fails and the policy is read again. This needs two things:
@@ -306,13 +306,13 @@ last ID that was read and adds the new one. If another worker or service was fir
 - **`ldapPermissiveModify` off.** With it on, the server takes deleting a value that is gone for done instead of refusing it, and two callers could get the same ID.
   The service checks this before the first ID it issues after a start, and on such a server issues none; the changes wait. Turning the option on while the service runs is not noticed.
 
-Let nothing else update a policy, NetIQ's driver included. Beryllium does not check whether some entry already has an ID.
+Let nothing else update a policy. To take over from NetIQ's driver, stop it, then copy its policy's values: the attributes have the same names with `DirXML-` for `beryl-`. Beryllium does not check whether some entry already has an ID.
 
 **Some numbers are skipped**: when the handler fails after it got an ID, when the server's answer to the update is lost, or when a change
 is handed over again and gets another ID. So check first whether the entry has one, as above, and ask for the ID last.
 
 **Errors**: a directory that is down or busy, a refused bind and a policy without numbers left throw `TransientHandlerException`. The change, and the
-filter's others with it, waits until an ID can be issued: for a used-up policy, until someone raises `DirXML-idPolMax`. `ldapPermissiveModify` does the same until it is turned off. A policy that is missing, that the account has
+filter's others with it, waits until an ID can be issued: for a used-up policy, until someone raises `beryl-idPolMax`. `ldapPermissiveModify` does the same until it is turned off. A policy that is missing, that the account has
 no rights to, or that has unusable values throws `IdPolicyException`, which drops the change if the handler lets it go.
 
 | Setting | Default | Meaning |

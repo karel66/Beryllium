@@ -16,7 +16,7 @@ namespace Beryllium.Tests
     public sealed class IdGeneratorTests : IDisposable
     {
         private const string Wfid = "cn=wfid,o=Beryllium";
-        private const string LastId = "DirXML-idPolLastID";
+        private const string LastId = "beryl-idPolLastID";
 
         private readonly FakeLdap _directory = new();
         private readonly BerylliumOptions _options = new()
@@ -34,9 +34,9 @@ namespace Beryllium.Tests
             this._pool = new LdapConnectionPool(this._options, this._directory.ConnectAsync, new FakeTimeProvider(), NullLogger.Instance);
             this._ids = new IdGenerator(this._pool, this._options, this._log);
             this._directory.SingleValued.Add(LastId);
-            this._directory.SetValues(Wfid, "DirXML-idPolMin", "10000000");
-            this._directory.SetValues(Wfid, "DirXML-idPolMax", "99999999");
-            this._directory.SetValues(Wfid, "DirXML-idPolPrefix", "WFID");
+            this._directory.SetValues(Wfid, "beryl-idPolMin", "10000000");
+            this._directory.SetValues(Wfid, "beryl-idPolMax", "99999999");
+            this._directory.SetValues(Wfid, "beryl-idPolPrefix", "WFID");
             this._directory.SetValues(Wfid, LastId, "10000000");
         }
 
@@ -176,7 +176,7 @@ namespace Beryllium.Tests
         [Fact]
         public async Task A_policy_with_unusable_values_is_an_error_and_the_connection_is_kept()
         {
-            this._directory.SetValues(Wfid, "DirXML-idPolMin", "x");
+            this._directory.SetValues(Wfid, "beryl-idPolMin", "x");
 
             await Assert.ThrowsAsync<IdPolicyException>(() => Next());
 

@@ -36,8 +36,9 @@ namespace Beryllium.Tests.Integration
             await live.CreateAsync(ct);
             LdapConnection admin = live.Admin;
             LdapEntry schema = await admin.ReadAsync("cn=schema", ["objectClasses"], ct);
-            Assert.SkipUnless(schema.GetAttributeSet().Values.Any(static a => a.StringValueArray.Any(static v => v.Contains("'berylliumIdPolicy'", StringComparison.OrdinalIgnoreCase))),
-                "The tree does not have the class berylliumIdPolicy. Apply schema/id-policy-schema.ldif to run this test.");
+            Assert.SkipUnless(schema.GetAttributeSet().Values.Any(static a => a.StringValueArray.Any(static v => v.Contains("'berylliumIdPolicy'", StringComparison.OrdinalIgnoreCase)
+                    && v.Contains(IdPolicy.MinAttribute, StringComparison.OrdinalIgnoreCase))),
+                "The tree does not have the class berylliumIdPolicy with the beryl-idPol attributes. Apply schema/id-policy-schema.ldif to run this test.");
 
             string policy = $"cn=tid,{live.Root}";
             await admin.AddAsync(new LdapEntry(policy,

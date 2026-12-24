@@ -1,10 +1,21 @@
-# The class of Beryllium's ID policies. Apply once per tree, as an account that may change the schema.
-# NetIQ's own class (DirXML-idPolicy) can only be created under an Identity Manager driver or driver set; this one can
-# be created under an organization or organizational unit, such as o=Beryllium. It uses NetIQ's attributes, so Identity
-# Manager's schema must be in the tree.
+# The attributes and the class of Beryllium's ID policies. Apply once per tree, as an account that may change the schema.
+# They mean the same as those of NetIQ's ID Provider driver (DirXML-idPol...), but do not need Identity Manager's schema,
+# and a policy can be created under an organization or organizational unit, such as o=Beryllium. NetIQ's class
+# (DirXML-idPolicy) can only be created under an Identity Manager driver or driver set.
 version: 1
 
 dn: cn=schema
 changetype: modify
+add: attributeTypes
+attributeTypes: ( 1.2.840.113556.1.8000.2554.46462.26415.26706.17178.1 NAME 'beryl-idPolLastID' DESC 'ID policy: last number issued' SYNTAX 1.3.6.1.4.1.1466.115.121.1.36{64512} SINGLE-VALUE X-NDS_UPPER_BOUND '64512' )
+attributeTypes: ( 1.2.840.113556.1.8000.2554.46462.26415.26706.17178.2 NAME 'beryl-idPolMin' DESC 'ID policy: first number' SYNTAX 1.3.6.1.4.1.1466.115.121.1.36{64512} SINGLE-VALUE X-NDS_UPPER_BOUND '64512' )
+attributeTypes: ( 1.2.840.113556.1.8000.2554.46462.26415.26706.17178.3 NAME 'beryl-idPolMax' DESC 'ID policy: last number of the range' SYNTAX 1.3.6.1.4.1.1466.115.121.1.36{64512} SINGLE-VALUE X-NDS_UPPER_BOUND '64512' )
+attributeTypes: ( 1.2.840.113556.1.8000.2554.46462.26415.26706.17178.4 NAME 'beryl-idPolPrefix' DESC 'ID policy: text before the number' SYNTAX 1.3.6.1.4.1.1466.115.121.1.15{64512} SINGLE-VALUE X-NDS_UPPER_BOUND '64512' )
+attributeTypes: ( 1.2.840.113556.1.8000.2554.46462.26415.26706.17178.5 NAME 'beryl-idPolFill' DESC 'ID policy: leading zeros to the length of the maximum' SYNTAX 1.3.6.1.4.1.1466.115.121.1.7 SINGLE-VALUE )
+attributeTypes: ( 1.2.840.113556.1.8000.2554.46462.26415.26706.17178.6 NAME 'beryl-idPolArea' DESC 'ID policy: numbers and ranges to leave out' SYNTAX 1.3.6.1.4.1.1466.115.121.1.15{64512} SINGLE-VALUE X-NDS_UPPER_BOUND '64512' )
+attributeTypes: ( 1.2.840.113556.1.8000.2554.46462.26415.26706.17178.7 NAME 'beryl-idPolAreaEI' DESC 'ID policy: the area lists the only numbers to issue' SYNTAX 1.3.6.1.4.1.1466.115.121.1.7 SINGLE-VALUE )
+
+dn: cn=schema
+changetype: modify
 add: objectClasses
-objectClasses: ( 1.2.840.113556.1.8000.2554.46462.26415.26706.17178 NAME 'berylliumIdPolicy' DESC 'ID policy of the Beryllium service' SUP Top STRUCTURAL MUST ( cn $ DirXML-idPolMin $ DirXML-idPolMax ) MAY ( description $ DirXML-idPolLastID $ DirXML-idPolPrefix $ DirXML-idPolFill $ DirXML-idPolArea $ DirXML-idPolAreaEI ) X-NDS_NAMING 'cn' X-NDS_CONTAINMENT ( 'Organization' 'organizationalUnit' ) X-NDS_NOT_CONTAINER '1' )
+objectClasses: ( 1.2.840.113556.1.8000.2554.46462.26415.26706.17178 NAME 'berylliumIdPolicy' DESC 'ID policy of the Beryllium service' SUP Top STRUCTURAL MUST ( cn $ beryl-idPolMin $ beryl-idPolMax ) MAY ( description $ beryl-idPolLastID $ beryl-idPolPrefix $ beryl-idPolFill $ beryl-idPolArea $ beryl-idPolAreaEI ) X-NDS_NAMING 'cn' X-NDS_CONTAINMENT ( 'Organization' 'organizationalUnit' ) X-NDS_NOT_CONTAINER '1' )

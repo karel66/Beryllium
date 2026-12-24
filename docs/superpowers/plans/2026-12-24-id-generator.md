@@ -10,6 +10,8 @@
 
 **Spec:** [docs/superpowers/specs/2026-12-24-id-generator-design.md](../specs/2026-12-24-id-generator-design.md)
 
+> **Later change (2026-12-24):** the attributes are now `beryl-idPol*`, defined in `schema/id-policy-schema.ldif`. The names below are as the plan was carried out.
+
 ## Global Constraints
 
 - Follow `CLAUDE.md`: explicit types, `this.`, braces always, block-scoped namespaces, sealed classes, one public type per file, CRLF without a final newline, XML comments that say why.

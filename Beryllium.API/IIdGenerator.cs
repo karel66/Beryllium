@@ -2,7 +2,7 @@ namespace Beryllium.API
 {
     /// <summary>
     /// Issues unique IDs (a workforce ID, a uid number) for a handler to write to entries. The numbers come from ID
-    /// policies, objects in eDirectory with the attributes of NetIQ's ID Provider driver: a range, a prefix, and the last ID
+    /// policies, objects in eDirectory like those of NetIQ's ID Provider driver: a range, a prefix, and the last ID
     /// issued. A handler gets the generator by taking it in its constructor; the service then requires
     /// <c>Beryllium:IdPolicies:ContainerDn</c>, where the policies are, and <c>Beryllium:WriterAccount</c> with a
     /// password, the account that reads and updates them.

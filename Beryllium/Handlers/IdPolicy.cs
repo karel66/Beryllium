@@ -7,18 +7,18 @@ using Novell.Directory.Ldap;
 namespace Beryllium.Handlers
 {
     /// <summary>
-    /// An ID policy as its entry holds it (class <c>berylliumIdPolicy</c>, schema/id-policy-schema.ldif, with the attributes
-    /// of NetIQ's ID Provider driver), and the arithmetic on it: which number is next, and how it is written. It issues nothing itself, <see cref="IdGenerator"/> does.
+    /// An ID policy as its entry holds it (class <c>berylliumIdPolicy</c>, schema/id-policy-schema.ldif, whose attributes
+    /// mean the same as those of NetIQ's ID Provider driver), and the arithmetic on it: which number is next, and how it is written. It issues nothing itself, <see cref="IdGenerator"/> does.
     /// </summary>
     internal sealed class IdPolicy
     {
-        public const string LastIdAttribute = "DirXML-idPolLastID";
-        public const string MinAttribute = "DirXML-idPolMin";
-        public const string MaxAttribute = "DirXML-idPolMax";
-        public const string PrefixAttribute = "DirXML-idPolPrefix";
-        public const string FillAttribute = "DirXML-idPolFill";
-        public const string AreaAttribute = "DirXML-idPolArea";
-        public const string AreaIncludesAttribute = "DirXML-idPolAreaEI";
+        public const string LastIdAttribute = "beryl-idPolLastID";
+        public const string MinAttribute = "beryl-idPolMin";
+        public const string MaxAttribute = "beryl-idPolMax";
+        public const string PrefixAttribute = "beryl-idPolPrefix";
+        public const string FillAttribute = "beryl-idPolFill";
+        public const string AreaAttribute = "beryl-idPolArea";
+        public const string AreaIncludesAttribute = "beryl-idPolAreaEI";
 
         /// <summary>What a policy is read with.</summary>
         public static readonly string[] Attributes =
