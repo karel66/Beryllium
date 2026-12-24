@@ -73,7 +73,8 @@ namespace Beryllium.Options
         /// class's constructor against <paramref name="services"/> when given), the base DN, object classes and workers of
         /// the filter at <paramref name="index"/>.
         /// </summary>
-        public IEnumerable<string> Problems(int index, HandlerAssemblyLoader loader, IServiceProviderIsService? services = null, bool canRead = true)
+        public IEnumerable<string> Problems(int index, HandlerAssemblyLoader loader, IServiceProviderIsService? services = null, bool canRead = true,
+            bool canIssueIds = true)
         {
             string at = $"{BerylliumOptions.SectionName}:Filters:{index}";
             bool hasAssembly = !string.IsNullOrWhiteSpace(this.HandlerAssembly), hasClass = !string.IsNullOrWhiteSpace(this.HandlerClass);
@@ -91,7 +92,7 @@ namespace Beryllium.Options
                 {
                     yield return $"{at}:{setting} (filter \"{this.Name}\"): {text}";
                 }
-                else if (services is not null && HandlerConstructor.Problem(loader.Resolve(this.HandlerAssembly, this.HandlerClass), services, canRead) is { } constructorProblem)
+                else if (services is not null && HandlerConstructor.Problem(loader.Resolve(this.HandlerAssembly, this.HandlerClass), services, canRead, canIssueIds) is { } constructorProblem)
                 {
                     yield return $"{at}:HandlerClass (filter \"{this.Name}\"): {constructorProblem}";
                 }

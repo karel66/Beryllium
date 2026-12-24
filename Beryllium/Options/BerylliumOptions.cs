@@ -43,11 +43,17 @@ namespace Beryllium.Options
         /// <summary>The writer account has a password, so Beryllium can bind as it to write back.</summary>
         public bool CanWriteBack => this.WriterDn is not null && !string.IsNullOrWhiteSpace(this.WriterAccount!.Password);
 
+        /// <summary>Handlers can get IDs: there is a container of policies, and an account to update them as.</summary>
+        public bool CanIssueIds => this.CanWriteBack && !string.IsNullOrWhiteSpace(this.IdPolicies.ContainerDn);
+
         /// <summary>Which certificates <c>Beryllium.exe --protect</c> encrypts passwords for. The service itself does not use it.</summary>
         public EncryptionOptions Encryption { get; set; } = new();
 
         /// <summary>How failed handler calls are retried (section <c>Beryllium:Handlers</c>).</summary>
         public HandlersOptions Handlers { get; set; } = new();
+
+        /// <summary>Where the policies are that handlers get IDs from (section <c>Beryllium:IdPolicies</c>).</summary>
+        public IdPolicyOptions IdPolicies { get; set; } = new();
 
         /// <summary>Where the service's metrics go besides dotnet-counters (section <c>Beryllium:Metrics</c>).</summary>
         public MetricsOptions Metrics { get; set; } = new();

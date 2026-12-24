@@ -23,16 +23,30 @@ namespace Beryllium.Handlers
         /// Why no constructor of <paramref name="type"/> can be called with <paramref name="services"/>, or null. With
         /// <paramref name="canRead"/> false (no WriterAccount password), a constructor that takes
         /// <see cref="IDirectoryReader"/> is refused too, even with a default value: every read would fail, so the
-        /// service stops at startup rather than dropping or holding up changes later.
+        /// service stops at startup rather than dropping or holding up changes later. The same goes for
+        /// <see cref="IIdGenerator"/> with <paramref name="canIssueIds"/> false (no password, or no container of policies).
         /// </summary>
-        public static string? Problem(Type type, IServiceProviderIsService services, bool canRead = true)
+        public static string? Problem(Type type, IServiceProviderIsService services, bool canRead = true, bool canIssueIds = true)
         {
             ConstructorInfo? constructor = Choose(type, services, out string? problem);
-            return constructor is not null && !canRead && constructor.GetParameters().Any(static p => p.ParameterType == typeof(IDirectoryReader))
-                ? $"{type.FullName} takes IDirectoryReader, which reads as {Options.BerylliumOptions.SectionName}:WriterAccount; " +
-                    "set the WriterAccount's User and Password."
-                : problem;
+            if (constructor is null)
+            {
+                return problem;
+            }
+            if (!canRead && Takes(constructor, typeof(IDirectoryReader)))
+            {
+                return $"{type.FullName} takes IDirectoryReader, which reads as {Options.BerylliumOptions.SectionName}:WriterAccount; " +
+                    "set the WriterAccount's User and Password.";
+            }
+            if (!canIssueIds && Takes(constructor, typeof(IIdGenerator)))
+            {
+                return $"{type.FullName} takes IIdGenerator, which updates the policies under {Options.BerylliumOptions.SectionName}:IdPolicies:ContainerDn " +
+                    $"as {Options.BerylliumOptions.SectionName}:WriterAccount; set the ContainerDn and the WriterAccount's User and Password.";
+            }
+            return null;
         }
+
+        private static bool Takes(ConstructorInfo constructor, Type service) => constructor.GetParameters().Any(p => p.ParameterType == service);
 
         /// <summary>A new <paramref name="type"/>, its constructor given <paramref name="section"/> and services.</summary>
         /// <exception cref="InvalidOperationException">No constructor can be called (see <see cref="Problem"/>).</exception>
@@ -92,7 +106,7 @@ namespace Beryllium.Handlers
                 problem = candidates.Length == 0
                     ? $"{type.FullName} has no public constructor."
                     : $"no constructor of {type.FullName} can be called: the service has no {string.Join(", ", missing)}. A handler's " +
-                        "constructor may take IConfigurationSection (the filter's settings), ILogger<T>, ILoggerFactory, TimeProvider, IConfiguration and IDirectoryReader.";
+                        "constructor may take IConfigurationSection (the filter's settings), ILogger<T>, ILoggerFactory, TimeProvider, IConfiguration, IDirectoryReader and IIdGenerator.";
                 return null;
             }
             if (usable.Length > 1 && usable[1].GetParameters().Length == usable[0].GetParameters().Length)
@@ -115,7 +129,8 @@ namespace Beryllium.Handlers
         /// some (IOptionsSnapshot&lt;T&gt;) count as registered but cannot be resolved outside a scope.
         /// </summary>
         private static bool IsForHandlers(Type type) =>
-            type == typeof(IConfiguration) || type == typeof(TimeProvider) || type == typeof(IDirectoryReader) || type == typeof(ILoggerFactory)
+            type == typeof(IConfiguration) || type == typeof(TimeProvider) || type == typeof(IDirectoryReader) || type == typeof(IIdGenerator)
+            || type == typeof(ILoggerFactory)
             || (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(ILogger<>));
 
         private static bool IsLoadError(Exception ex) => ex is IOException or TypeLoadException or BadImageFormatException;

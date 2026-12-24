@@ -1,0 +1,10 @@
+# The class of Beryllium's ID policies. Apply once per tree, as an account that may change the schema.
+# NetIQ's own class (DirXML-idPolicy) can only be created under an Identity Manager driver or driver set; this one can
+# be created under an organization or organizational unit, such as o=Beryllium. It uses NetIQ's attributes, so Identity
+# Manager's schema must be in the tree.
+version: 1
+
+dn: cn=schema
+changetype: modify
+add: objectClasses
+objectClasses: ( 1.2.840.113556.1.8000.2554.46462.26415.26706.17178 NAME 'berylliumIdPolicy' DESC 'ID policy of the Beryllium service' SUP Top STRUCTURAL MUST ( cn $ DirXML-idPolMin $ DirXML-idPolMax ) MAY ( description $ DirXML-idPolLastID $ DirXML-idPolPrefix $ DirXML-idPolFill $ DirXML-idPolArea $ DirXML-idPolAreaEI ) X-NDS_NAMING 'cn' X-NDS_CONTAINMENT ( 'Organization' 'organizationalUnit' ) X-NDS_NOT_CONTAINER '1' )

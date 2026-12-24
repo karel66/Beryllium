@@ -44,6 +44,18 @@ namespace Beryllium.Tests.Doubles
                 ? values
                 : [];
 
+        /// <summary>Attributes that take one value: an add that would leave two fails with "constraint violation".</summary>
+        public HashSet<string> SingleValued { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// The server's option ldapPermissiveModify: adding a value that is there and deleting one that is not are taken
+        /// for done, instead of refused.
+        /// </summary>
+        public bool PermissiveModify { get; set; }
+
+        /// <summary>Attributes the account has no right to read: a read leaves them out, as eDirectory does.</summary>
+        public HashSet<string> Unreadable { get; } = new(StringComparer.OrdinalIgnoreCase);
+
         /// <summary>Other names of attributes (an OID, an alias), by the schema name a read returns them under.</summary>
         public Dictionary<string, string> Aliases { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -201,14 +213,22 @@ namespace Beryllium.Tests.Doubles
                         switch (m.Op)
                         {
                             case LdapModification.Add:
+                                if (directory.PermissiveModify)
+                                {
+                                    given = [.. given.Except(values)];
+                                }
                                 if (given.Any(values.Contains))
                                 {
                                     throw FakeLdap.Error(LdapException.AttributeOrValueExists);
                                 }
                                 values.AddRange(given);
+                                if (values.Count > 1 && directory.SingleValued.Contains(attribute))
+                                {
+                                    throw FakeLdap.Error(LdapException.ConstraintViolation);
+                                }
                                 break;
                             case LdapModification.Delete:
-                                if (values.Count == 0 || given.Any(v => !values.Contains(v)))
+                                if (!directory.PermissiveModify && (values.Count == 0 || given.Any(v => !values.Contains(v))))
                                 {
                                     throw FakeLdap.Error(LdapException.NoSuchAttribute);
                                 }
@@ -273,7 +293,8 @@ namespace Beryllium.Tests.Doubles
                 {
                     foreach ((string name, List<string> given) in values)
                     {
-                        if (attributes.Contains("*") || attributes.Select(directory.SchemaName).Contains(name, StringComparer.OrdinalIgnoreCase))
+                        if (!directory.Unreadable.Contains(name)
+                            && (attributes.Contains("*") || attributes.Select(directory.SchemaName).Contains(name, StringComparer.OrdinalIgnoreCase)))
                         {
                             set.Add(new LdapAttribute(name, [.. given]));
                         }

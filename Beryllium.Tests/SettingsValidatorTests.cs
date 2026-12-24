@@ -1,6 +1,7 @@
 using Beryllium.Options;
 
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
 namespace Beryllium.Tests
@@ -39,6 +40,38 @@ namespace Beryllium.Tests
 
             Assert.Equal($"Beryllium:Filters:0:Workers (filter \"users\"): {workers} is not between 1 and 32.",
                 Assert.Single(new SettingsValidator().Validate(null, options).Failures!));
+        }
+
+        [Theory]
+        [InlineData("ou=ids,o=Beryllium", true)]
+        [InlineData("", true)] // an error only when a handler takes the generator
+        [InlineData("ids.Beryllium", false)]
+        public void The_container_of_the_id_policies_must_be_an_LDAP_DN(string container, bool accepted)
+        {
+            BerylliumOptions options = new() { Host = "ldap.test", Filters = [Users()], IdPolicies = { ContainerDn = container } };
+
+            ValidateOptionsResult result = new SettingsValidator().Validate(null, options);
+
+            Assert.Equal(accepted, result.Succeeded);
+            Assert.Equal(accepted ? 0 : 1, result.Failures?.Count(f => f.StartsWith($"Beryllium:IdPolicies: ContainerDn \"{container}\"", StringComparison.Ordinal)) ?? 0);
+        }
+
+        [Fact]
+        public void A_handler_that_takes_the_generator_stops_the_service_without_a_container()
+        {
+            FilterOptions filter = Users();
+            filter.HandlerAssembly = typeof(IdGeneratorTests).Assembly.Location;
+            filter.HandlerClass = typeof(IdGeneratorTests.WithGenerator).FullName;
+            ServiceCollection services = new();
+            new Startup(new ConfigurationBuilder().Build(), new Microsoft.Extensions.Hosting.Internal.HostingEnvironment(), AppContext.BaseDirectory)
+                .ConfigureBeryllium(services);
+            using ServiceProvider provider = services.BuildServiceProvider();
+            BerylliumOptions options = new() { Host = "ldap.test", Filters = [filter], IdPolicies = { ContainerDn = "" } };
+
+            string problem = Assert.Single(new SettingsValidator(null, provider.GetRequiredService<IServiceProviderIsService>()).Validate(null, options).Failures!);
+
+            Assert.StartsWith("Beryllium:Filters:0:HandlerClass (filter \"users\")", problem);
+            Assert.Contains("Beryllium:IdPolicies:ContainerDn", problem);
         }
 
         [Fact]

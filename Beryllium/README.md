@@ -47,11 +47,12 @@ A .NET 10 Windows service that watches NetIQ/OpenText eDirectory and reports obj
 - **Password change** (verified by the password integration test): an LDAP `userPassword` replace produces a `ChangePassword` event plus `DeleteValue`/`AddValue` on `privateKey` and `publicKey`, with no event on `userPassword`. `ChangePassword` uses the general event format, not the entry format: `[1]` time, `[2]` milliseconds, `[3]` verb, `[4]` process, `[5]` perpetrator, `[7]` values (container DN, entry DN, an integer and 6 bytes). Its timestamp has no replica or event counter (`seconds.0.0`), and it does not name the entry's class. Events the decoder does not understand are logged at `Debug` with their event type, data type and length, and with their raw bytes only when their data type holds no values: value and general event data, bindery and debug data, and data whose header cannot be read may hold a password attribute's value, so their bytes are never logged (also not in the warning for a notification that cannot be decoded at all).
 - **Write-back** (verified by the write-back integration test, 2026-12-19): add, modify (replace and multi-valued add), rename with `DeleteOldRdn` (the old RDN value is gone afterwards), UTF-8 values and delete, all over one pooled connection. A modify of a missing entry answers 32 with `NDS error: no such entry (-601)`, and the records after it are still applied. eDirectory keeps telephone numbers as given.
 - **Reading entries** (verified by the directory-reader integration test, 2026-12-20): when the `CreateEntry` change of a new user is handled, a read of the user already returns every attribute it was created with (`cn`, `sn`, `mail`, both `telephoneNumber` values). Reading all attributes (`*`) also returns `ACL`, but not `GUID`; `GUID`, named, comes as 16 bytes. `userPassword` is not returned. A malformed DN is refused by the server with 34 (invalid DN syntax), which the reader turns into `DirectoryReadException`.
+- **ID policies** (2026-12-24, eDirectory 9.2.9): the server takes the class in `schema/id-policy-schema.ldif` and entries of it directly under an organization. NetIQ's attributes for ID policies are all single-valued.
 - **groupMembership** (verified by the group-membership integration test, 2026-12-19): writing a user's `groupMembership` over LDAP does not change the group's `member`; each added value arrives as its own `AddValue` event, and a removed one as `DeleteValue` with the group's DN. Adding `member` back from a write-back works as a separate account (the `WriterAccount`) with no "value exists" conflict.
 
 The `IntegrationTest` switches are in `appsettings.Development.json` (copied next to the test exe and read by the integration tests only; the service ignores the section, and outside Development does not load the file). Environment variables such as `IntegrationTest__Enabled=false` override them.
 
-The rename/move, password, loopback, write-back, group-membership and directory-reader tests create objects (the password test a throwaway user), so they need `IntegrationTest:CreateObjects=true` in addition to `IntegrationTest:Enabled`. They work only inside a temporary `ou=beryllium-test-<id>` container under `IntegrationTest:TempParentDn` (default `o=org`) and delete it afterwards. After a move, eDirectory answers deletes with `Busy` (51) until it has finished the move in the background, so the tests retry. If a test crashes and leaves a container behind, run the tests with `IntegrationTest:CleanupLeftovers=true`: that deletes every `ou=beryllium-test-*` container directly under `TempParentDn`, and nothing else.
+The rename/move, password, loopback, write-back, group-membership, directory-reader and ID-generator tests create objects (the password test a throwaway user), so they need `IntegrationTest:CreateObjects=true` in addition to `IntegrationTest:Enabled`. They work only inside a temporary `ou=beryllium-test-<id>` container under `IntegrationTest:TempParentDn` (default `o=org`) and delete it afterwards. The ID-generator test also needs the class from `schema/id-policy-schema.ldif` in the tree, and is skipped without it. After a move, eDirectory answers deletes with `Busy` (51) until it has finished the move in the background, so the tests retry. If a test crashes and leaves a container behind, run the tests with `IntegrationTest:CleanupLeftovers=true`: that deletes every `ou=beryllium-test-*` container directly under `TempParentDn`, and nothing else.
 
 ## Configure
 
@@ -92,7 +93,7 @@ The filters go in the server settings file, for example:
 }
 ```
 
-`Name`, `BaseDn` and `HandlerAssembly` are required. `Scope` is `Base`, `OneLevel` or `Subtree` (default), `ChangeTypes` one or more of `Add`, `Delete`, `Modify`, `ModDn`, `PasswordChange`, `Other` and `All` (default), and an empty or missing `ObjectClass` or `Attributes` takes every class or attribute.
+`Name`, `BaseDn`, `HandlerAssembly` and `HandlerClass` are required. `Scope` is `Base`, `OneLevel` or `Subtree` (default), `ChangeTypes` one or more of `Add`, `Delete`, `Modify`, `ModDn`, `PasswordChange`, `Other` and `All` (default), and an empty or missing `ObjectClass` or `Attributes` takes every class or attribute.
 
 If another service installed in `C:\Services` (Rubidium, for example) also reads `C:\Services\config\appsettings.json`, both read the same file; their sections don't overlap, but each service account can read the other's settings.
 
@@ -211,7 +212,7 @@ public sealed class UserHandler(IConfigurationSection settings, ILogger<UserHand
 ```
 
 - **Constructor**: Beryllium creates one instance per filter. Its constructor may take `ILogger<T>`, `ILoggerFactory`, `TimeProvider`,
-  `IConfiguration` (all settings), `IDirectoryReader` (see *Reading entries*) and `IConfigurationSection`: the filter's
+  `IConfiguration` (all settings), `IDirectoryReader` (see *Reading entries*), `IIdGenerator` (see *Issuing IDs*) and `IConfigurationSection`: the filter's
   own section, `Beryllium:Filters:<n>`, so a handler reads its own settings (like `Target` above) from the filter that
   uses it. Of the public constructors whose
   parameters the service can all give (or that have default values), the one with the most parameters is used, or the
@@ -231,6 +232,7 @@ public sealed class UserHandler(IConfigurationSection settings, ILogger<UserHand
   other refusal (no rights, bad DN) throws `DirectoryReadException` with the LDAP result code. The read shows the entry
   as it is when the handler runs: after a backlog or a restart it may have changed since, or be gone. When a
   `CreateEntry` change is handled, the entry already has every attribute it was created with (see *What was verified*).
+- **Issuing IDs**: a handler that gives new entries a unique ID takes `IIdGenerator` (see *Issuing IDs* below).
 - **Result**: a `HandlerResponse` of change records, applied as described in *Write-back*; `null` means nothing to write
   back. `TransientHandlerException` asks for the event again (see *Retries*); any other exception drops it.
 - **Disposal**: a handler that implements `IDisposable` or `IAsyncDisposable` is disposed when the service stops (not when the event stream reconnects). One whose worker is still inside it at shutdown is not disposed.
@@ -247,6 +249,75 @@ public sealed class UserHandler(IConfigurationSection settings, ILogger<UserHand
 | Setting | Default | Meaning |
 |---|---|---|
 | `Handlers:MaxRetryDelaySeconds` | `300` | longest wait between retries of a transient failure (and of write-back), 1 to 86400 |
+
+### Issuing IDs
+
+A handler that takes `IIdGenerator` gets unique IDs for the entries it changes, as NetIQ's ID Provider driver would issue
+them: `NextIdAsync("wfid", ct)` returns `WFID10000042`. The handler writes the ID with the records it returns:
+
+```csharp
+public sealed class WorkforceIdHandler(IDirectoryReader reader, IIdGenerator ids) : IDirectoryChangeHandler
+{
+    public async Task<HandlerResponse?> HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken)
+    {
+        if (change.ChangeType != DirectoryChangeType.Add)
+        {
+            return null;
+        }
+
+        // The change may be handed over again after a restart: the entry may have its ID by now.
+        DirectoryEntry? user = await reader.ReadEntryAsync(change.Dn, ["workforceID"], cancellationToken);
+        if (user is null || user.Has("workforceID"))
+        {
+            return null;
+        }
+
+        string id = await ids.NextIdAsync("wfid", cancellationToken);
+        return new HandlerResponse(new ModifyEntry(change.Dn, [AttributeModification.Add("workforceID", id)]));
+    }
+}
+```
+
+**The policies** are entries directly under `IdPolicies:ContainerDn`; `wfid` is `cn=wfid,o=Beryllium`. They have a class of
+Beryllium's own, `berylliumIdPolicy`, because NetIQ's class can only be created under an Identity Manager driver or driver
+set. To set them up:
+
+1. Apply `schema/id-policy-schema.ldif` once per tree. It uses NetIQ's attributes, so the tree must have Identity Manager's schema.
+2. Create the container and the policies; `schema/id-policy-example.ldif` has `o=Beryllium` and the sample policies of NetIQ's driver, `pid`, `wfid` and `woid`.
+3. Give the `WriterAccount` the rights to read all attributes of the policies and to write their `DirXML-idPolLastID`. eDirectory leaves out what an
+   account may not read, so a prefix, fill flag or list it cannot see counts as not set, and IDs are issued without it.
+4. Make sure the option `ldapPermissiveModify` is off on the LDAP Server object (see below).
+
+| Attribute | Meaning |
+|---|---|
+| `DirXML-idPolMin`, `DirXML-idPolMax` | first and last number, 0 to 2147483647 |
+| `DirXML-idPolLastID` | last number issued, without the prefix; written by Beryllium. Leave it out for a new policy; to go on from numbers in use, set it to the highest of them |
+| `DirXML-idPolPrefix` | text before the number; optional |
+| `DirXML-idPolFill` | `TRUE`: leading zeros to the length of the maximum (not counting the prefix) |
+| `DirXML-idPolArea` | numbers and ranges to leave out, such as `10,100,5000-10000`; optional |
+| `DirXML-idPolAreaEI` | `TRUE`: `DirXML-idPolArea` lists the only numbers to issue |
+
+**No ID is issued twice.** The number is recorded in the policy before the handler gets it, by a modify that deletes the
+last ID that was read and adds the new one. If another worker or service was first, that fails and the policy is read again. This needs two things:
+
+- **One server.** `Host` must name one eDirectory server, not a load balancer or a DNS name for several, and be the same for every service that
+  issues from a policy: replicas synchronise with a delay, so two servers could each accept the same number. Before you point `Host` at another
+  server, let the replicas synchronise.
+- **`ldapPermissiveModify` off.** With it on, the server takes deleting a value that is gone for done instead of refusing it, and two callers could get the same ID.
+  The service checks this before the first ID it issues after a start, and on such a server issues none; the changes wait. Turning the option on while the service runs is not noticed.
+
+Let nothing else update a policy, NetIQ's driver included. Beryllium does not check whether some entry already has an ID.
+
+**Some numbers are skipped**: when the handler fails after it got an ID, when the server's answer to the update is lost, or when a change
+is handed over again and gets another ID. So check first whether the entry has one, as above, and ask for the ID last.
+
+**Errors**: a directory that is down or busy, a refused bind and a policy without numbers left throw `TransientHandlerException`. The change, and the
+filter's others with it, waits until an ID can be issued: for a used-up policy, until someone raises `DirXML-idPolMax`. `ldapPermissiveModify` does the same until it is turned off. A policy that is missing, that the account has
+no rights to, or that has unusable values throws `IdPolicyException`, which drops the change if the handler lets it go.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `IdPolicies:ContainerDn` | `o=Beryllium` | the entry the policies are directly under. Without it, or without the `WriterAccount`'s password, a handler that takes `IIdGenerator` stops the service at startup |
 
 ### Write-back
 
@@ -320,7 +391,7 @@ return new HandlerResponse(
   fails as well and is logged too. The event is done when every record is applied or failed.
 
 Connections of the `WriterAccount` are kept in one pool shared by all filters, so a write-back does not open, secure
-and bind a connection each time. Handlers' reads (`IDirectoryReader`) use the same connections. The pool has at most as many connections as all filters together have `Workers`, up
+and bind a connection each time. Handlers' reads (`IDirectoryReader`) and IDs (`IIdGenerator`) use the same connections. The pool has at most as many connections as all filters together have `Workers`, up
 to `MaxConnections`. eDirectory, firewalls and load balancers
 drop idle connections without telling the client, so a connection idle for `ValidateAfterSeconds` is checked with a root
 DSE read before it is used, and one idle for `IdleTimeoutSeconds` is closed. A connection that breaks during a write is

@@ -30,7 +30,7 @@ namespace Beryllium.Handlers
             {
                 await pool.ExecuteAsync(async (connection, ct) => entry = await connection.ReadAsync(dn, attributesToQuery, ct), cancellationToken);
             }
-            catch (Exception ex) when (!cancellationToken.IsCancellationRequested && IsTransient(ex))
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested && LdapErrors.IsTransientForHandlers(ex))
             {
                 throw new TransientHandlerException($"Reading {dn} failed for now: {LdapErrors.Describe(ex)}", null, ex);
             }
@@ -66,13 +66,6 @@ namespace Beryllium.Handlers
             string[] nonPasswordAttributes = [.. requestedAttributes.Where(a => !IsPassword(a))];
             return nonPasswordAttributes.Length > 0 ? nonPasswordAttributes : NoAttributes;
         }
-
-        /// <summary>
-        /// Errors trying again may fix: the connection's (server down, timeout), a busy server, and a refused bind of the
-        /// WriterAccount, which is the service's settings, not the handler's change, so the change waits for it.
-        /// </summary>
-        private static bool IsTransient(Exception ex) =>
-            LdapErrors.IsTransient(ex) || ex is LdapException { ResultCode: LdapException.InvalidCredentials };
 
         private bool IsPassword(string attribute) => options.IsPasswordAttribute(attribute);
     }

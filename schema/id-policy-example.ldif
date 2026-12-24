@@ -1,0 +1,33 @@
+# The container of the ID policies (Beryllium:IdPolicies:ContainerDn) and the sample policies of NetIQ's ID Provider
+# driver: PID100000 on, WFID10000000 to WFID99999999, WOID100000 on.
+# Leave out DirXML-idPolLastID for a new policy. To go on from numbers already in use, set it to the highest of them.
+version: 1
+
+dn: o=Beryllium
+changetype: add
+objectClass: organization
+o: Beryllium
+
+dn: cn=pid,o=Beryllium
+changetype: add
+objectClass: berylliumIdPolicy
+cn: pid
+DirXML-idPolMin: 100000
+DirXML-idPolMax: 2000000000
+DirXML-idPolPrefix: PID
+
+dn: cn=wfid,o=Beryllium
+changetype: add
+objectClass: berylliumIdPolicy
+cn: wfid
+DirXML-idPolMin: 10000000
+DirXML-idPolMax: 99999999
+DirXML-idPolPrefix: WFID
+
+dn: cn=woid,o=Beryllium
+changetype: add
+objectClass: berylliumIdPolicy
+cn: woid
+DirXML-idPolMin: 100000
+DirXML-idPolMax: 2000000000
+DirXML-idPolPrefix: WOID

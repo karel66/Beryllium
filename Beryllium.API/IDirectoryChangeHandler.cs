@@ -6,7 +6,8 @@ namespace Beryllium.API
     /// across reconnects (a lost event stream does not create a new one); its
     /// constructor may take <c>ILogger&lt;T&gt;</c>, <c>ILoggerFactory</c>, <c>TimeProvider</c>, <c>IConfiguration</c> (all settings),
     /// <c>IConfigurationSection</c> (the filter's own section, <c>Beryllium:Filters:N</c>, where a handler can keep its
-    /// own settings) and <see cref="IDirectoryReader"/> (to read other attributes of the changed entry, or other entries). If it implements <see cref="IDisposable"/> or <see cref="IAsyncDisposable"/>, it is disposed when
+    /// own settings), <see cref="IDirectoryReader"/> (to read other attributes of the changed entry, or other entries) and
+    /// <see cref="IIdGenerator"/> (to get unique IDs). If it implements <see cref="IDisposable"/> or <see cref="IAsyncDisposable"/>, it is disposed when
     /// the service stops.
     /// <para>
     /// The filter's workers call it in parallel, one change per entry at a time and in that entry's order, so an
