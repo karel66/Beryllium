@@ -29,7 +29,7 @@ dotnet format Beryllium.slnx --severity info --verify-no-changes   # check it, a
 
 The projects target `net10.0-windows`, so building and running need Windows (or the Windows targeting pack).
 
-**Integration tests write to a live eDirectory.** `Beryllium/appsettings.Development.json` (copied next to the test exe) has `IntegrationTest:Enabled`, `CreateObjects` and `CleanupLeftovers` set to `true`, and points at the lab directory (xiam.local). Those tests create and delete `ou=beryllium-test-*` containers under `IntegrationTest:TempParentDn`. To run unit tests only, set `IntegrationTest__Enabled=false` and `IntegrationTest__CleanupLeftovers=false` in the environment. Without the lab and its certificate (the dev credentials are `cms:` values that decrypt only on the dev machine), the integration tests cannot pass.
+**Integration tests write to a live eDirectory.** `Beryllium/appsettings.Development.json` (copied next to the test exe) has `IntegrationTest:Enabled`, `CreateObjects` and `CleanupLeftovers` set to `true`, and points at the lab directory (xiam.local). Those tests create and delete `ou=beryllium-test-*` containers under `IntegrationTest:TempParentDn`; `NewUserIntegrationTests` creates a user in `ou=users,o=org` on every run and leaves it there. To run unit tests only, set `IntegrationTest__Enabled=false` and `IntegrationTest__CleanupLeftovers=false` in the environment. Without the lab and its certificate (the dev credentials are `cms:` values that decrypt only on the dev machine), the integration tests cannot pass.
 
 ## C# coding style
 
