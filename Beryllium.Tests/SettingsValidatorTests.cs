@@ -66,9 +66,17 @@ namespace Beryllium.Tests
             new Startup(new ConfigurationBuilder().Build(), new Microsoft.Extensions.Hosting.Internal.HostingEnvironment(), AppContext.BaseDirectory)
                 .ConfigureBeryllium(services);
             using ServiceProvider provider = services.BuildServiceProvider();
-            BerylliumOptions options = new() { Host = "ldap.test", Filters = [filter], IdPolicies = { ContainerDn = "" } };
+            BerylliumOptions options = new()
+            {
+                Host = "ldap.test",
+                Filters = [filter],
+                WriterAccount = new Credentials { User = "cn=a1,o=sys", Password = ProtectedPassword.Protect("pw", [TestCertificates.Default]) },
+            };
+            SettingsValidator validator = new(null, provider.GetRequiredService<IServiceProviderIsService>());
+            Assert.True(validator.Validate(null, options).Succeeded); // the container has a default
 
-            string problem = Assert.Single(new SettingsValidator(null, provider.GetRequiredService<IServiceProviderIsService>()).Validate(null, options).Failures!);
+            options.IdPolicies.ContainerDn = "";
+            string problem = Assert.Single(validator.Validate(null, options).Failures!);
 
             Assert.StartsWith("Beryllium:Filters:0:HandlerClass (filter \"users\")", problem);
             Assert.Contains("Beryllium:IdPolicies:ContainerDn", problem);

@@ -51,7 +51,15 @@ namespace Beryllium.Handlers
                     $"\"{assembly}\" is not a full path; give the whole path of the .dll file, such as C:\\Services\\Handlers\\Acme.Handlers.dll.");
             }
 
-            string path = Path.GetFullPath(expanded);
+            string path;
+            try
+            {
+                path = Path.GetFullPath(expanded);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return new Result(null, nameof(FilterOptions.HandlerAssembly), $"it is not a path that can be used: {ex.Message}");
+            }
             if (!File.Exists(path))
             {
                 return new Result(null, nameof(FilterOptions.HandlerAssembly), $"there is no file {path}.");
@@ -77,8 +85,9 @@ namespace Beryllium.Handlers
             {
                 return (new HandlerLoadContext(path).LoadFromAssemblyPath(path), null);
             }
-            // IOException covers FileLoadException and FileNotFoundException, and a file another process has locked.
-            catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException)
+            // IOException covers FileLoadException and FileNotFoundException, and a file another process has locked;
+            // InvalidOperationException is a .deps.json that cannot be read.
+            catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException or InvalidOperationException)
             {
                 return (null, $"{path} does not load: {ex.Message}");
             }

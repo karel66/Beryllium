@@ -108,6 +108,18 @@ namespace Beryllium.Tests
             Assert.Empty(this._waits);
         }
 
+        [Fact]
+        public async Task With_every_record_done_before_a_restart_nothing_is_left_to_write()
+        {
+            WriteBack writeBack = this.Create(Response).WriteBack!;
+            this._directory.ConnectError = FakeLdap.Error(LdapException.ServerDown);
+
+            await writeBack.ApplyAsync(new FilterOptions { Name = "users" }, Change, Response.Records, static (_, _) => throw new InvalidOperationException("waits"),
+                TestContext.Current.CancellationToken, start: Response.Records.Count);
+
+            Assert.Equal(0, this._directory.Connects);
+        }
+
         [Theory]
         [InlineData("null")]
         [InlineData("None")]

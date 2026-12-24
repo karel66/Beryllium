@@ -86,11 +86,15 @@ namespace Beryllium.Options
             {
                 yield return $"{at}:HandlerClass (filter \"{this.Name}\"): it is required (the full name of the class that gets the filter's changes).";
             }
-            if (hasAssembly && hasClass)
+            if (hasAssembly)
             {
                 if (loader.Problem(this.HandlerAssembly, this.HandlerClass) is (string setting, string text))
                 {
-                    yield return $"{at}:{setting} (filter \"{this.Name}\"): {text}";
+                    // Without a class, only the assembly can have a problem that is not reported yet.
+                    if (hasClass || setting == nameof(this.HandlerAssembly))
+                    {
+                        yield return $"{at}:{setting} (filter \"{this.Name}\"): {text}";
+                    }
                 }
                 else if (services is not null && HandlerConstructor.Problem(loader.Resolve(this.HandlerAssembly, this.HandlerClass), services, canRead, canIssueIds) is { } constructorProblem)
                 {

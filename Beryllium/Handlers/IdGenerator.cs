@@ -3,6 +3,7 @@ using System.Globalization;
 
 using Beryllium.API;
 using Beryllium.Ldap;
+using Beryllium.Logging;
 using Beryllium.Options;
 
 using Novell.Directory.Ldap;
@@ -34,22 +35,64 @@ namespace Beryllium.Handlers
         /// <summary>Characters with a meaning in a DN: with one, a name from data could point at an entry elsewhere.</summary>
         private static readonly SearchValues<char> DnCharacters = SearchValues.Create(",+\"\\<>;=#\0");
 
+        /// <summary>
+        /// Updates tried for one ID before the change is left for later. Each one lost is an ID another caller got, so
+        /// only a very busy policy, or one that something else keeps changing, gets there.
+        /// </summary>
+        internal const int MaxAttempts = 50;
+
+        /// <summary>The longest wait after a lost update; the first are shorter.</summary>
+        private static readonly TimeSpan MaxWait = TimeSpan.FromMilliseconds(100);
+
         /// <summary>A number above every policy's maximum, so that no policy ever has it as its last ID.</summary>
         private const string NeverIssued = "99999999999";
 
         /// <summary>The server is known to refuse an update that is not first. Set once; two callers checking at once do no harm.</summary>
         private volatile bool _refusesStaleUpdates;
 
+        /// <summary>How it waits after a lost update (tests set it).</summary>
+        internal Func<TimeSpan, CancellationToken, Task> Delay { get; set; } = Task.Delay;
+
         public async Task<string> NextIdAsync(string policy, CancellationToken cancellationToken = default)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(policy);
-            if (policy.Trim() != policy || policy.AsSpan().ContainsAny(DnCharacters))
+            if (policy.Trim() != policy || policy.AsSpan().ContainsAny(DnCharacters) || policy.Any(char.IsControl))
             {
-                throw new ArgumentException($"\"{policy}\" is not a policy name: it begins or ends with a space, or holds a character with a meaning in a DN.", nameof(policy));
+                throw new ArgumentException($"\"{AttributeChangeText.ForLog(policy)}\" is not a policy name: it begins or ends with a space, or holds a control character or one with a meaning in a DN.", nameof(policy));
             }
-            string dn = $"cn={policy},{options.IdPolicies.ContainerDn}";
+            string dn = $"cn={policy},{DN.Trim(options.IdPolicies.ContainerDn)}";
 
-            string? id = null;
+            LostUpdate? lost = null;
+            TimeSpan wait = TimeSpan.FromMilliseconds(5);
+            for (int attempt = 1; attempt <= MaxAttempts; attempt++)
+            {
+                (string? id, lost) = await TryIssueAsync(policy, dn, lost, cancellationToken);
+                if (id is not null)
+                {
+                    logger.LogDebug("Issued an ID from policy {Policy}", policy);
+                    return id;
+                }
+                logger.LogDebug("Policy {Policy} was changed by another caller; reading it again", policy);
+                if (attempt < MaxAttempts)
+                {
+                    // Without a connection, so callers that compete for one policy do not keep the pool from the others.
+                    await this.Delay(Backoff.Jitter(wait, MaxWait, Random.Shared.NextDouble()), cancellationToken);
+                    wait = Backoff.Double(wait, MaxWait);
+                }
+            }
+            throw new TransientHandlerException($"No ID from policy {policy} for now: other callers were first {MaxAttempts} times in a row.");
+        }
+
+        /// <summary>An update another caller was before: the last ID it was to replace, and the server's answer.</summary>
+        private sealed record LostUpdate(string? LastId, LdapException Answer);
+
+        /// <summary>
+        /// Tries once to take the next number, on a pooled connection: the ID, or the update that was lost.
+        /// <paramref name="lost"/> is the one lost before.
+        /// </summary>
+        private async Task<(string? Id, LostUpdate? Lost)> TryIssueAsync(string policy, string dn, LostUpdate? lost, CancellationToken cancellationToken)
+        {
+            (string? Id, LostUpdate? Lost) result = default;
             Exception? failure = null;
             try
             {
@@ -58,7 +101,7 @@ namespace Beryllium.Handlers
                     // Handed back, not thrown: the pool takes an exception that is not an LDAP answer for a broken connection.
                     try
                     {
-                        id = await IssueAsync(connection, policy, dn, ct);
+                        result = await IssueAsync(connection, policy, dn, lost, ct);
                     }
                     catch (Exception ex) when (ex is IdPolicyException or TransientHandlerException)
                     {
@@ -79,53 +122,45 @@ namespace Beryllium.Handlers
             {
                 throw failure;
             }
-            logger.LogDebug("Issued an ID from policy {Policy}", policy);
-            return id!;
+            return result;
         }
 
         /// <summary>
         /// Takes the next number. The pool runs this again on a new connection when the first one broke; whether the update
         /// was applied by then is unknown, so it starts with reading the policy, and at worst skips a number.
         /// </summary>
-        private async Task<string> IssueAsync(IPooledLdapConnection connection, string name, string dn, CancellationToken ct)
+        private async Task<(string? Id, LostUpdate? Lost)> IssueAsync(IPooledLdapConnection connection, string name, string dn, LostUpdate? lost, CancellationToken ct)
         {
-            LdapException? conflict = null;
-            string? lastSeen = null;
-            while (true)
+            LdapEntry entry = await connection.ReadAsync(dn, IdPolicy.Attributes, ct)
+                ?? throw new IdPolicyException($"There is no ID policy {dn}, or the WriterAccount has no right to see it.");
+            IdPolicy policy = IdPolicy.Read(name, entry);
+            if (lost is not null && policy.LastId == lost.LastId)
             {
-                LdapEntry entry = await connection.ReadAsync(dn, IdPolicy.Attributes, ct)
-                    ?? throw new IdPolicyException($"There is no ID policy {dn}, or the WriterAccount has no right to see it.");
-                IdPolicy policy = IdPolicy.Read(name, entry);
-                if (conflict is not null && policy.LastId == lastSeen)
-                {
-                    // Nobody else was first, so trying again would go on for ever. The account may not see the last ID:
-                    // taken for a new policy, it would start again from the minimum, had the server not refused the add.
-                    throw new IdPolicyException($"ID policy {dn} has a last ID that cannot be updated; the WriterAccount needs the rights to read " +
-                        $"and write {IdPolicy.LastIdAttribute}. {LdapErrors.Describe(conflict)}", conflict);
-                }
-                long next = policy.Next()
-                    ?? throw new TransientHandlerException($"ID policy {name} has no IDs left; raise its {IdPolicy.MaxAttribute}.");
+                // Nobody else was first, so trying again would not help. The account may not see the last ID:
+                // taken for a new policy, it would start again from the minimum, had the server not refused the add.
+                throw new IdPolicyException($"ID policy {dn} has a last ID that cannot be updated; the WriterAccount needs the rights to read " +
+                    $"and write {IdPolicy.LastIdAttribute}. {LdapErrors.Describe(lost.Answer)}", lost.Answer);
+            }
+            long next = policy.Next()
+                ?? throw new TransientHandlerException($"ID policy {name} has no IDs left; raise its {IdPolicy.MaxAttribute}.");
 
-                if (!this._refusesStaleUpdates)
-                {
-                    await CheckStaleUpdatesAreRefusedAsync(connection, dn, ct);
-                }
+            if (!this._refusesStaleUpdates)
+            {
+                await CheckStaleUpdatesAreRefusedAsync(connection, dn, ct);
+            }
 
-                LdapModification add = new(LdapModification.Add, new LdapAttribute(IdPolicy.LastIdAttribute, next.ToString(CultureInfo.InvariantCulture)));
-                LdapModification[] update = policy.LastId is null
-                    ? [add]
-                    : [new LdapModification(LdapModification.Delete, new LdapAttribute(IdPolicy.LastIdAttribute, policy.LastId)), add];
-                try
-                {
-                    await connection.ModifyAsync(dn, update, ct);
-                    return policy.Format(next);
-                }
-                catch (LdapException ex) when (IsConflict(ex))
-                {
-                    logger.LogDebug("Policy {Policy} was changed by another caller; reading it again", name);
-                    conflict = ex;
-                    lastSeen = policy.LastId;
-                }
+            LdapModification add = new(LdapModification.Add, new LdapAttribute(IdPolicy.LastIdAttribute, next.ToString(CultureInfo.InvariantCulture)));
+            LdapModification[] update = policy.LastId is null
+                ? [add]
+                : [new LdapModification(LdapModification.Delete, new LdapAttribute(IdPolicy.LastIdAttribute, policy.LastId)), add];
+            try
+            {
+                await connection.ModifyAsync(dn, update, ct);
+                return (policy.Format(next), null);
+            }
+            catch (LdapException ex) when (IsConflict(ex))
+            {
+                return (null, new LostUpdate(policy.LastId, ex));
             }
         }
 
@@ -139,7 +174,8 @@ namespace Beryllium.Handlers
             {
                 await connection.ModifyAsync(dn, [new LdapModification(LdapModification.Delete, new LdapAttribute(IdPolicy.LastIdAttribute, NeverIssued))], ct);
             }
-            catch (LdapException ex) when (IsConflict(ex))
+            // Only this answer proves it: another one may be about the value or the schema.
+            catch (LdapException ex) when (ex.ResultCode == LdapException.NoSuchAttribute)
             {
                 this._refusesStaleUpdates = true;
                 return;

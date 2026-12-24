@@ -133,6 +133,32 @@ namespace Beryllium.Tests
             }
         }
 
+        [Fact]
+        public void A_constructor_with_an_attribute_that_does_not_load_can_be_used()
+        {
+            PersistedAssemblyBuilder missing = new(new AssemblyName("Beryllium.NotDeployed"), typeof(object).Assembly);
+            TypeBuilder attribute = missing.DefineDynamicModule("m").DefineType("NoteAttribute", TypeAttributes.Public, typeof(Attribute));
+            ConstructorBuilder note = attribute.DefineDefaultConstructor(MethodAttributes.Public);
+            _ = attribute.CreateType();
+            PersistedAssemblyBuilder assembly = new(new AssemblyName("Beryllium.Broken"), typeof(object).Assembly);
+            TypeBuilder handler = assembly.DefineDynamicModule("m").DefineType("BrokenHandler", TypeAttributes.Public);
+            ConstructorBuilder constructor = handler.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [typeof(IConfigurationSection)]);
+            constructor.GetILGenerator().Emit(OpCodes.Ret);
+            constructor.SetCustomAttribute(note, [1, 0, 0, 0]);
+            _ = handler.CreateType();
+            using ServiceProvider services = Services();
+
+            Assert.Null(HandlerConstructor.Problem(Load(assembly), services.GetRequiredService<IServiceProviderIsService>()));
+        }
+
+        private static Type Load(PersistedAssemblyBuilder assembly)
+        {
+            using MemoryStream file = new();
+            assembly.Save(file);
+            file.Position = 0;
+            return new AssemblyLoadContext("broken", isCollectible: true).LoadFromStream(file).GetType("BrokenHandler", throwOnError: true)!;
+        }
+
         /// <summary>
         /// A class whose constructor takes a type from an assembly that is not there, next to one that takes the filter's
         /// section when <paramref name="hasAnother"/>.
@@ -151,11 +177,7 @@ namespace Beryllium.Tests
                 handler.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [parameter]).GetILGenerator().Emit(OpCodes.Ret);
             }
             _ = handler.CreateType();
-
-            using MemoryStream file = new();
-            assembly.Save(file);
-            file.Position = 0;
-            return new AssemblyLoadContext("broken", isCollectible: true).LoadFromStream(file).GetType("BrokenHandler", throwOnError: true)!;
+            return Load(assembly);
         }
 
         public sealed class NeedsSnapshot(Microsoft.Extensions.Options.IOptionsSnapshot<BerylliumOptions> options) : Handler

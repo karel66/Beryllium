@@ -114,6 +114,21 @@ namespace Beryllium.Tests
             Assert.DoesNotContain(context.Assemblies, a => a.GetName().Name == library);
         }
 
+        [Fact]
+        public void A_Microsoft_Extensions_library_the_service_lacks_is_the_handlers_own()
+        {
+            const string Library = "Microsoft.Extensions.HandlerOnly";
+            string plugin = this.Bring();
+            PersistedAssemblyBuilder library = new(new AssemblyName(Library), typeof(object).Assembly);
+            _ = library.DefineDynamicModule("m").DefineType("Something", TypeAttributes.Public).CreateType();
+            library.Save(Path.Combine(this._folder, Library + ".dll"));
+            HandlerLoadContext context = new(plugin);
+
+            Assembly loaded = context.LoadFromAssemblyName(new AssemblyName(Library));
+
+            Assert.Same(context, AssemblyLoadContext.GetLoadContext(loaded));
+        }
+
         /// <summary>
         /// A handler folder without a .deps.json (so the folder is its dependencies) holding the test plugin and copies of
         /// <paramref name="libraries"/> from the service's folder; the path of the plugin.
@@ -212,6 +227,27 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public void An_assembly_with_a_broken_deps_json_is_a_problem_not_a_crash()
+        {
+            string path = this.Bring();
+            File.WriteAllText(Path.ChangeExtension(path, ".deps.json"), "{ \"runtimeTarget\": ");
+
+            (string setting, string text) = Problem(path, TestPlugin.Class);
+
+            Assert.Equal("HandlerAssembly", setting);
+            Assert.StartsWith($"{path} does not load: ", text);
+        }
+
+        [Fact]
+        public void A_path_longer_than_Windows_takes_is_a_problem_not_a_crash()
+        {
+            (string setting, string text) = Problem($@"C:\{new string('a', 40_000)}.dll", TestPlugin.Class);
+
+            Assert.Equal("HandlerAssembly", setting);
+            Assert.StartsWith("it is not a path that can be used: ", text);
+        }
+
+        [Fact]
         public void An_assembly_that_cannot_be_read_is_a_problem_not_a_crash()
         {
             string path = Path.Combine(this._folder, "Locked.dll");
@@ -240,6 +276,8 @@ namespace Beryllium.Tests
                     new FilterOptions { Name = "groups", BaseDn = "o=org", HandlerAssembly = "Acme.Handlers", HandlerClass = TestPlugin.Class },
                     new FilterOptions { Name = "roles", BaseDn = "o=org", HandlerAssembly = TestPlugin.Assembly, HandlerClass = "Acme.Roles" },
                     new FilterOptions { Name = "none", BaseDn = "o=org", HandlerClass = " " },
+                    new FilterOptions { Name = "both", BaseDn = "o=org", HandlerAssembly = "Acme.Handlers" },
+                    new FilterOptions { Name = "classless", BaseDn = "o=org", HandlerAssembly = TestPlugin.Assembly },
                 ],
             };
 
@@ -247,7 +285,10 @@ namespace Beryllium.Tests
                 static p => Assert.StartsWith("Beryllium:Filters:1:HandlerAssembly (filter \"groups\"): \"Acme.Handlers\" is not a full path", p),
                 static p => Assert.StartsWith("Beryllium:Filters:2:HandlerClass (filter \"roles\"): ", p),
                 static p => Assert.StartsWith("Beryllium:Filters:3:HandlerAssembly (filter \"none\"): it is required", p),
-                static p => Assert.StartsWith("Beryllium:Filters:3:HandlerClass (filter \"none\"): it is required", p));
+                static p => Assert.StartsWith("Beryllium:Filters:3:HandlerClass (filter \"none\"): it is required", p),
+                static p => Assert.StartsWith("Beryllium:Filters:4:HandlerClass (filter \"both\"): it is required", p),
+                static p => Assert.StartsWith("Beryllium:Filters:4:HandlerAssembly (filter \"both\"): \"Acme.Handlers\" is not a full path", p),
+                static p => Assert.StartsWith("Beryllium:Filters:5:HandlerClass (filter \"classless\"): it is required", p));
         }
 
         [Fact]

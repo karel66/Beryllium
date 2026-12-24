@@ -52,6 +52,11 @@ namespace Beryllium.Handlers
         public async Task ApplyAsync(FilterOptions filter, DirectoryChangeEvent change, IReadOnlyList<ChangeRecord> records,
             Func<TimeSpan, CancellationToken, Task> delay, CancellationToken cancellationToken, int start = 0, Action<int>? progress = null)
         {
+            if (start >= records.Count)
+            {
+                return;
+            }
+
             int recordIndex = start; // the first record not done yet, so also how many are done
             int lastAttemptedIndex = -1, failedCount = 0;
             TimeSpan backoff = Backoff.First;

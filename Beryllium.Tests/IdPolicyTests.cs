@@ -46,8 +46,19 @@ namespace Beryllium.Tests
         [InlineData("200", "300-310,200", "TRUE", 300L)]
         [InlineData("310", "300-310,200", "TRUE", null)]
         [InlineData("100", " ", "TRUE", 101L)] // a blank list restricts nothing
+        [InlineData(null, "50-105", "TRUE", 100L)] // the list reaches outside the range
+        [InlineData("1999", "1990-3000", "TRUE", 2000L)]
+        [InlineData("2000", "1990-3000", "TRUE", null)]
+        [InlineData(null, "50-60,3000-4000", "TRUE", null)]
         public void The_list_leaves_numbers_out_or_names_the_only_ones(string? last, string area, string? include, long? next) =>
             Assert.Equal(next, Policy(last, area: area, include: include).Next());
+
+        [Fact]
+        public void The_largest_number_is_that_of_a_32_bit_integer()
+        {
+            Assert.Equal(2147483647L, Policy("2147483646", max: "2147483647").Next());
+            Assert.Null(Policy("2147483647", max: "2147483647").Next());
+        }
 
         [Fact]
         public void The_number_is_filled_to_the_digits_of_the_maximum_and_follows_the_prefix()
@@ -69,6 +80,9 @@ namespace Beryllium.Tests
         [InlineData("x1", "100", "2000", null)]
         [InlineData("99999999999999999999", "100", "2000", null)]
         [InlineData("9223372036854775807", "100", "9223372036854775807", null)] // one more would wrap round to a negative number
+        [InlineData(null, "100", "2147483648", null)]
+        [InlineData("2147483648", "100", "2147483647", null)]
+        [InlineData(null, "100", "2000", "10-20-30")]
         [InlineData(null, "100", "2000", "10-")]
         [InlineData(null, "100", "2000", "9-3")]
         [InlineData(null, "100", "2000", "a")]

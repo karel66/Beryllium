@@ -45,7 +45,7 @@ namespace Beryllium.Logging
         /// service's own. CR and LF become <c>\r</c> and <c>\n</c>, other line breaks and control characters (but tab)
         /// <c>\uXXXX</c>, and a backslash is doubled, so the escapes cannot be mistaken for the value's own text.
         /// </summary>
-        private static string ForLog(string value)
+        internal static string ForLog(string value)
         {
             if (!value.Any(static c => c == '\\' || NeedsEscape(c)))
             {

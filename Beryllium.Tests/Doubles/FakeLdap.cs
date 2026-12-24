@@ -185,6 +185,7 @@ namespace Beryllium.Tests.Doubles
                 {
                     throw FakeLdap.Error(LdapException.NoSuchObject);
                 }
+                directory.Values.Remove(DN.Normalize(dn));
             });
         }
 
@@ -238,7 +239,14 @@ namespace Beryllium.Tests.Doubles
                                 values = [.. given];
                                 break;
                         }
-                        next[attribute] = values;
+                        if (values.Count == 0)
+                        {
+                            next.Remove(attribute); // an attribute without values is not there
+                        }
+                        else
+                        {
+                            next[attribute] = values;
+                        }
                     }
                     directory.Values[DN.Normalize(dn)] = next;
                 }

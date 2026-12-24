@@ -124,6 +124,59 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public async Task Another_refusal_does_not_prove_that_stale_updates_are_refused()
+        {
+            this._directory.PermissiveModify = true;
+            this._directory.FailOnce($"modify {Wfid} delete:{LastId}[1]", LdapException.ConstraintViolation, afterApply: false);
+
+            await Assert.ThrowsAsync<IdPolicyException>(() => Next());
+
+            await Assert.ThrowsAsync<TransientHandlerException>(() => Next()); // checked again, not taken for proven
+            Assert.Equal("10000000", this.Last);
+        }
+
+        [Fact]
+        public async Task An_id_lost_to_others_every_time_is_tried_again_later_without_holding_a_connection()
+        {
+            int last = 10000000, waits = 0;
+            this._directory.Script = operation =>
+            {
+                if (operation.Contains($" add:{LastId}", StringComparison.Ordinal))
+                {
+                    this._directory.SetValues(Wfid, LastId, $"{++last}");
+                }
+                return (null, false);
+            };
+            this._ids.Delay = async (_, ct) =>
+            {
+                waits++;
+                // All of the pool's connections can be in use at once: the caller that waits holds none.
+                using CancellationTokenSource limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                limit.CancelAfter(TimeSpan.FromSeconds(5));
+                using Barrier all = new(this._options.Pool.MaxConnections);
+                await Task.WhenAll(Enumerable.Range(0, all.ParticipantCount).Select(_ => Task.Factory.StartNew(
+                    () => this._pool.ExecuteAsync((_, inner) => { all.SignalAndWait(inner); return Task.CompletedTask; }, limit.Token),
+                    limit.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap()));
+            };
+
+            TransientHandlerException ex = await Assert.ThrowsAsync<TransientHandlerException>(() => Next());
+
+            Assert.Contains("wfid", ex.Message);
+            Assert.Equal(IdGenerator.MaxAttempts, last - 10000000);
+            Assert.Equal(IdGenerator.MaxAttempts - 1, waits);
+        }
+
+        [Fact]
+        public async Task Spaces_around_the_container_are_ignored()
+        {
+            this._options.IdPolicies.ContainerDn = "  o=Beryllium ";
+
+            Assert.Equal("WFID10000001", await Next());
+
+            Assert.Equal([$"modify {Wfid} delete:{LastId}[1] add:{LastId}[1]"], this._directory.Applied);
+        }
+
+        [Fact]
         public async Task A_last_id_the_account_cannot_read_is_an_error_not_a_new_start()
         {
             this._directory.Unreadable.Add(LastId);
@@ -203,9 +256,13 @@ namespace Beryllium.Tests
         [InlineData("x+y=z")]
         [InlineData("x\\2c")]
         [InlineData("#78")]
+        [InlineData("x\r\ny")]
+        [InlineData("x\u007f")]
         public async Task A_policy_name_cannot_change_the_dn(string policy)
         {
-            await Assert.ThrowsAsync<ArgumentException>(() => Next(policy));
+            ArgumentException ex = await Assert.ThrowsAsync<ArgumentException>(() => Next(policy));
+
+            Assert.False(ex.Message.Any(char.IsControl), "a line break in a name from data would start a line of its own in the log");
 
             Assert.Equal(0, this._directory.Connects);
         }

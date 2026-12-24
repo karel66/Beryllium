@@ -71,7 +71,7 @@ namespace Beryllium.Handlers
                 problem = $"the constructors of {type.FullName} cannot be read: {ex.Message}";
                 return null;
             }
-            ConstructorInfo[] marked = [.. all.Where(static c => c.IsDefined(typeof(ActivatorUtilitiesConstructorAttribute), false))];
+            ConstructorInfo[] marked = [.. all.Where(IsMarked)];
             ConstructorInfo[] candidates = marked.Length > 0 ? marked : all;
             // Reading a constructor's parameters loads their types: a test constructor may name an assembly that is not
             // deployed, or the handler may be built against a newer Microsoft.Extensions.* than the service has.
@@ -117,6 +117,22 @@ namespace Beryllium.Handlers
             }
             problem = null;
             return usable[0];
+        }
+
+        /// <summary>
+        /// Whether the constructor is marked as the one to use. Looking for the mark loads the types of its other attributes;
+        /// when one is not deployed the constructor counts as not marked, as it can be called all the same.
+        /// </summary>
+        private static bool IsMarked(ConstructorInfo constructor)
+        {
+            try
+            {
+                return constructor.IsDefined(typeof(ActivatorUtilitiesConstructorAttribute), false);
+            }
+            catch (Exception ex) when (IsLoadError(ex))
+            {
+                return false;
+            }
         }
 
         private static bool CanGive(ParameterInfo parameter, IServiceProviderIsService services) =>

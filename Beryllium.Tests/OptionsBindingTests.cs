@@ -185,6 +185,17 @@ namespace Beryllium.Tests
         }
 
         [Theory]
+        [InlineData("Beryllium:Handlers:MaxRetryDelay", "Beryllium:Handlers:MaxRetryDelay is not a setting; the section has only MaxRetryDelaySeconds.")]
+        [InlineData("Beryllium:Handlers", "Beryllium:Handlers is a value; it is a section with MaxRetryDelaySeconds.")]
+        public void A_misspelt_handlers_setting_is_refused_at_startup(string key, string expected)
+        {
+            Dictionary<string, string?> values = Minimal((key, "60"));
+            IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+
+            Assert.Equal(expected, Assert.Single(new SettingsValidator(configuration: configuration).Validate(null, Bind(values)).Failures!));
+        }
+
+        [Theory]
         [InlineData("WriterAccount")]
         [InlineData("Credentials")]
         public void An_account_given_as_a_value_is_refused_at_startup(string account)

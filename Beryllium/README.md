@@ -298,7 +298,7 @@ set, and attributes of its own, so Identity Manager's schema is not needed. To s
 | `beryl-idPolAreaEI` | `TRUE`: `beryl-idPolArea` lists the only numbers to issue |
 
 **No ID is issued twice.** The number is recorded in the policy before the handler gets it, by a modify that deletes the
-last ID that was read and adds the new one. If another worker or service was first, that fails and the policy is read again. This needs two things:
+last ID that was read and adds the new one. If another worker or service was first, that fails and the policy is read again after a short wait. This needs two things:
 
 - **One server.** `Host` must name one eDirectory server, not a load balancer or a DNS name for several, and be the same for every service that
   issues from a policy: replicas synchronise with a delay, so two servers could each accept the same number. Before you point `Host` at another
@@ -312,7 +312,7 @@ Let nothing else update a policy. To take over from NetIQ's driver, stop it, the
 is handed over again and gets another ID. So check first whether the entry has one, as above, and ask for the ID last.
 
 **Errors**: a directory that is down or busy, a refused bind and a policy without numbers left throw `TransientHandlerException`. The change, and the
-filter's others with it, waits until an ID can be issued: for a used-up policy, until someone raises `beryl-idPolMax`. `ldapPermissiveModify` does the same until it is turned off. A policy that is missing, that the account has
+filter's others with it, waits until an ID can be issued: for a used-up policy, until someone raises `beryl-idPolMax`. `ldapPermissiveModify` does the same until it is turned off. So does losing the number to other callers 50 times in a row. A policy that is missing, that the account has
 no rights to, or that has unusable values throws `IdPolicyException`, which drops the change if the handler lets it go.
 
 | Setting | Default | Meaning |

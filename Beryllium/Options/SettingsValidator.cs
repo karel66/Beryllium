@@ -10,14 +10,15 @@ namespace Beryllium.Options
     /// has no constructor the service can call, when a filter's base DN is not a DN its scope or change types are unknown, or its object classes or attributes can match nothing, when a PasswordAttributes or IgnoredAttributes name is blank or has spaces around it, when PendingEventsDirectory holds a character no path can, when the container of the ID policies is not a DN, or when the connection, Handlers, Pool or
     /// Metrics settings are out of range. With <paramref name="configuration"/>, it also refuses keys in the Credentials and
     /// WriterAccount sections other than User and Password: a misspelt key binds nothing, so the account would quietly be
-    /// anonymous, or the writer account would lose its password (no write-back) or its DN (no loopback prevention). It
-    /// also refuses a list given as one value, which binds nothing either, and filters not numbered from 0 without gaps.
+    /// anonymous, or the writer account would lose its password (no write-back) or its DN (no loopback prevention). The
+    /// same goes for the Handlers section, where the default would quietly be used. It also refuses a list given as one value, which binds nothing either, and filters not numbered from 0 without gaps.
     /// <paramref name="loader"/> is the service's own, so the assemblies checked here are the ones the filters then use.
     /// </summary>
     public sealed class SettingsValidator(HandlerAssemblyLoader? loader = null, IServiceProviderIsService? services = null,
         Microsoft.Extensions.Configuration.IConfiguration? configuration = null) : Microsoft.Extensions.Options.IValidateOptions<BerylliumOptions>
     {
         private static readonly string[] AccountKeys = [nameof(Credentials.User), nameof(Credentials.Password)];
+        private static readonly string[] HandlersKeys = [nameof(HandlersOptions.MaxRetryDelaySeconds)];
 
         private readonly HandlerAssemblyLoader _loader = loader ?? new HandlerAssemblyLoader();
 
@@ -29,8 +30,9 @@ namespace Beryllium.Options
                 .. options.ConnectionProblems(),
                 .. ListValues(),
                 .. FilterKeys(),
-                .. UnknownAccountKeys(nameof(BerylliumOptions.Credentials)),
-                .. UnknownAccountKeys(nameof(BerylliumOptions.WriterAccount)),
+                .. UnknownKeys(nameof(BerylliumOptions.Credentials), AccountKeys, "an account"),
+                .. UnknownKeys(nameof(BerylliumOptions.WriterAccount), AccountKeys, "an account"),
+                .. UnknownKeys(nameof(BerylliumOptions.Handlers), HandlersKeys, "the section"),
                 .. options.Credentials?.Problems($"{BerylliumOptions.SectionName}:Credentials", "monitor account") ?? [],
                 .. options.WriterAccount?.Problems($"{BerylliumOptions.SectionName}:WriterAccount", "writer account", passwordRequired: false) ?? [],
             ];
@@ -124,22 +126,23 @@ namespace Beryllium.Options
         }
 
         /// <summary>
-        /// Keys of an account section other than User and Password, and an account given as one value instead of a
-        /// section (<c>"WriterAccount": "cn=a1,o=sys"</c>): both bind to nothing, so the account would quietly be unset.
+        /// Keys of a section other than <paramref name="known"/>, and a section given as one value
+        /// (<c>"WriterAccount": "cn=a1,o=sys"</c>): both bind to nothing, so an account would quietly be unset, or a
+        /// setting keep its default. <paramref name="what"/> names the section in the message.
         /// </summary>
-        private IEnumerable<string> UnknownAccountKeys(string account)
+        private IEnumerable<string> UnknownKeys(string name, string[] known, string what)
         {
-            if (configuration?.GetSection($"{BerylliumOptions.SectionName}:{account}") is not { } section)
+            if (configuration?.GetSection($"{BerylliumOptions.SectionName}:{name}") is not { } section)
             {
                 return [];
             }
             if (!string.IsNullOrEmpty(section.Value))
             {
-                return [$"{section.Path} is a value; an account is a section with User and Password."];
+                return [$"{section.Path} is a value; {(what == "the section" ? "it" : what)} is a section with {string.Join(" and ", known)}."];
             }
             return section.GetChildren()
-                .Where(c => !AccountKeys.Contains(c.Key, StringComparer.OrdinalIgnoreCase))
-                .Select(c => $"{c.Path} is not a setting; an account has only User and Password.");
+                .Where(c => !known.Contains(c.Key, StringComparer.OrdinalIgnoreCase))
+                .Select(c => $"{c.Path} is not a setting; {what} has only {string.Join(" and ", known)}.");
         }
     }
 }
