@@ -398,8 +398,6 @@ return new HandlerResponse(
 - **All or nothing up front**: the records are checked when the handler builds them, so a mistake there is an exception
   in the handler (logged, the event is dropped, nothing is written). Beryllium then checks that the `WriterAccount` has a
   `Password`; without one, none of the records is applied. The error names the cause and the event, never a value. The event counts as delivered either way: it is not handed over again.
-  A record's `ToString()` is its LDIF (RFC 2849), values included, so a handler should not log records that may carry
-  secrets such as a password; log the DN and `ChangeType`.
 - **Server down**: when eDirectory is unreachable or busy, or does not answer an operation within
   `Pool:OperationTimeoutSeconds`, Beryllium tries again from the first record not yet applied,
   waiting 1 s, doubling up to `Handlers:MaxRetryDelaySeconds`, randomized by ±25 %, for as long as it takes; the event stays

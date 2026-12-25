@@ -10,8 +10,8 @@ namespace Beryllium.API
         public static string AttributeName(string? value, string name)
         {
             string text = NotBlank(value, name);
-            // An LDIF line that starts with '-' ends a modification and one that starts with '#' is a comment, so a name
-            // must start with a letter or digit (a name or an OID). Inner spaces stay: eDirectory has names like "Login Disabled".
+            // A name or an OID, so a mistake fails in the handler and not halfway through the write-back. Inner spaces stay:
+            // eDirectory has names like "Login Disabled".
             if (text.AsSpan().IndexOfAny("\r\n\0:") >= 0 || !char.IsAsciiLetterOrDigit(text[0]) || char.IsWhiteSpace(text[^1]))
             {
                 throw new ArgumentException("Must start with a letter or digit, not end with whitespace, and not contain CR, LF, NUL or ':'.", name);
@@ -26,7 +26,7 @@ namespace Beryllium.API
         /// which would make it a DN (the new DN would then be that DN under the old parent, and the rename would go
         /// elsewhere), and no '\' at the end, which would escape the ',' the new DN is joined with. A value of only spaces
         /// is empty (unescaped spaces at the ends of a value are not part of it; write <c>cn=\ </c> for a space), and CR,
-        /// LF and NUL are refused as in attribute names: they would break the LDIF a record is written as.
+        /// LF and NUL are refused as in attribute names.
         /// </summary>
         public static string Rdn(string? value, string name)
         {

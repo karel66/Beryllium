@@ -12,7 +12,7 @@ namespace Beryllium.API
         {
         }
 
-        /// <summary>The attribute name, or OID. It must start with a letter or digit (a line starting with <c>-</c> or <c>#</c> means something else in LDIF), and not contain CR, LF, NUL or <c>:</c> or end with whitespace, which would make <see cref="ChangeRecord.ToString"/> invalid LDIF. Inner spaces are allowed.</summary>
+        /// <summary>The attribute name, or OID. It must start with a letter or digit, and not contain CR, LF, NUL or <c>:</c> or end with whitespace: no attribute has such a name. Inner spaces are allowed.</summary>
         public string Name { get; } = Require.AttributeName(Name, nameof(Name));
 
         /// <summary>The values, copied. There must be at least one.</summary>

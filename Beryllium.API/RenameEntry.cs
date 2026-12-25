@@ -1,5 +1,3 @@
-using System.Text;
-
 namespace Beryllium.API
 {
     /// <summary>Renames an entry, and moves it when <see cref="NewSuperior"/> is set.</summary>
@@ -19,16 +17,5 @@ namespace Beryllium.API
 
         /// <inheritdoc/>
         public override string ChangeType => "modrdn";
-
-        /// <inheritdoc/>
-        private protected override void WriteBody(StringBuilder text)
-        {
-            Ldif.Line(text, "newrdn", Encoding.UTF8.GetBytes(this.NewRdn));
-            text.Append("deleteoldrdn: ").Append(this.DeleteOldRdn ? '1' : '0').Append('\n');
-            if (this.NewSuperior is not null)
-            {
-                Ldif.Line(text, "newsuperior", Encoding.UTF8.GetBytes(this.NewSuperior));
-            }
-        }
     }
 }

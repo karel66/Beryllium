@@ -9,7 +9,7 @@ namespace Beryllium.API
         /// <summary>The kind of change.</summary>
         public ModificationKind Kind { get; } = Enum.IsDefined(Kind) ? Kind : throw new ArgumentException("Unknown modification kind.", nameof(Kind));
 
-        /// <summary>The attribute name, or OID. It must start with a letter or digit (a line starting with <c>-</c> or <c>#</c> means something else in LDIF), and not contain CR, LF, NUL or <c>:</c> or end with whitespace, which would make <see cref="ChangeRecord.ToString"/> invalid LDIF. Inner spaces are allowed.</summary>
+        /// <summary>The attribute name, or OID. It must start with a letter or digit, and not contain CR, LF, NUL or <c>:</c> or end with whitespace: no attribute has such a name. Inner spaces are allowed.</summary>
         public string Attribute { get; } = Require.AttributeName(Attribute, nameof(Attribute));
 
         /// <summary>The values, copied. <see cref="ModificationKind.Add"/> needs at least one.</summary>

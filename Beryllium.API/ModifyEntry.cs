@@ -1,5 +1,3 @@
-using System.Text;
-
 namespace Beryllium.API
 {
     /// <summary>Changes the attributes of an entry, in order, all or none.</summary>
@@ -10,16 +8,5 @@ namespace Beryllium.API
 
         /// <inheritdoc/>
         public override string ChangeType => "modify";
-
-        /// <inheritdoc/>
-        private protected override void WriteBody(StringBuilder text)
-        {
-            foreach (AttributeModification modification in this.Modifications)
-            {
-                text.Append(modification.Kind.ToString().ToLowerInvariant()).Append(": ").Append(modification.Attribute).Append('\n');
-                WriteValues(text, modification.Attribute, modification.Values);
-                text.Append("-\n");
-            }
-        }
     }
 }

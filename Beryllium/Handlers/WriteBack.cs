@@ -141,7 +141,7 @@ namespace Beryllium.Handlers
                         foreach (EntryAttribute attribute in add.Attributes)
                         {
                             // An add carries each attribute once, and LdapAttributeSet.Add ignores a name it already has,
-                            // so a name given twice (in any case) adds its values to the first, as repeated lines do in LDIF.
+                            // so a name given twice (in any case) adds its values to the first.
                             if (attributes.TryGetValue(attribute.Name, out LdapAttribute? first))
                             {
                                 foreach (byte[] value in attribute.Values)
@@ -325,7 +325,7 @@ namespace Beryllium.Handlers
             return attribute;
         }
 
-        /// <summary>Names a record for the log by its number, DN and change type. Never <c>{record}</c>: its text is LDIF with the values.</summary>
+        /// <summary>Names a record for the log by its number, DN and change type. Never its values.</summary>
         internal static string Describe(int number, ChangeRecord record) => $"record {number} ({record.Dn}, {record.ChangeType})";
     }
 }

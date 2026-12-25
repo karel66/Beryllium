@@ -286,7 +286,10 @@ namespace Beryllium.Tests
             string json = JsonSerializer.Serialize(records.Select(SavedRecord.From).ToList(), SpoolStore.Json);
             List<SavedRecord> read = JsonSerializer.Deserialize<List<SavedRecord>>(json, SpoolStore.Json)!;
 
-            Assert.Equal(records.Select(static r => r.ToString()), read.Select(static r => r.ToRecord().ToString()));
+            Assert.Equal(records.Select(Contents), read.Select(static r => Contents(r.ToRecord())));
+
+            // Records compare their lists by reference; as <object> all properties of the record's own type are written, values included.
+            static string Contents(ChangeRecord record) => record.GetType().Name + JsonSerializer.Serialize<object>(record);
         }
     }
 }

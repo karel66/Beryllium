@@ -18,27 +18,7 @@ namespace Beryllium.Tests
             () => new HandlerResponse(new DeleteEntry("cn=x"), null!),
         ];
 
-        private static readonly (ChangeRecord Record, string Text)[] Printed =
-        [
-            (
-                new AddEntry("cn=x,o=org", [new EntryAttribute("objectClass", "top", "person"), new EntryAttribute("sn", "X")]),
-                "dn: cn=x,o=org\nchangetype: add\nobjectClass: top\nobjectClass: person\nsn: X"
-            ),
-            (new DeleteEntry("cn=x,o=org"), "dn: cn=x,o=org\nchangetype: delete"),
-            (
-                new ModifyEntry("cn=x,o=org", [AttributeModification.Replace("title", "Engineer"), AttributeModification.Add("mail", "x@o"), AttributeModification.Delete("fax")]),
-                "dn: cn=x,o=org\nchangetype: modify\nreplace: title\ntitle: Engineer\n-\nadd: mail\nmail: x@o\n-\ndelete: fax\n-"
-            ),
-            (
-                new RenameEntry("cn=x,o=org", "cn=y", true, "ou=a,o=org"),
-                "dn: cn=x,o=org\nchangetype: modrdn\nnewrdn: cn=y\ndeleteoldrdn: 1\nnewsuperior: ou=a,o=org"
-            ),
-            (new RenameEntry("cn=x,o=org", "cn=y", false), "dn: cn=x,o=org\nchangetype: modrdn\nnewrdn: cn=y\ndeleteoldrdn: 0"),
-        ];
-
         public static TheoryData<int> RefusedIndexes => [.. Enumerable.Range(0, Refused.Length)];
-
-        public static TheoryData<int> PrintedIndexes => [.. Enumerable.Range(0, Printed.Length)];
 
         [Fact]
         public void String_values_are_utf8()
@@ -64,7 +44,7 @@ namespace Beryllium.Tests
         [InlineData("-")]
         [InlineData("#x")]
         [InlineData("-cn")]
-        public void Attribute_names_that_break_ldif_are_refused(string name)
+        public void Attribute_names_that_cannot_exist_are_refused(string name)
         {
             Assert.Throws<ArgumentException>(() => new EntryAttribute(name, "x"));
             Assert.Throws<ArgumentException>(() => AttributeModification.Replace(name, "x"));
@@ -139,44 +119,20 @@ namespace Beryllium.Tests
             Assert.Single(modify.Modifications);
         }
 
-        [Theory]
-        [MemberData(nameof(PrintedIndexes))]
-        public void A_record_prints_as_ldif(int index) =>
-            Assert.Equal(Printed[index].Text, Printed[index].Record.ToString());
-
-        [Theory]
-        [InlineData("jürgen ✓")]
-        [InlineData(" lead")]
-        [InlineData("trail ")]
-        [InlineData(":x")]
-        [InlineData("<x")]
-        [InlineData("a\nb")]
-        [InlineData("a\rb")]
-        [InlineData("a\0b")]
-        public void Unsafe_values_are_base64(string value)
-        {
-            string text = new AddEntry("cn=x", [new EntryAttribute("description", value)]).ToString();
-
-            Assert.EndsWith("\ndescription:: " + Convert.ToBase64String(Encoding.UTF8.GetBytes(value)), text);
-        }
-
         [Fact]
-        public void Plain_values_and_dns_print_as_text()
+        public void The_text_of_a_record_shows_no_attribute_values()
         {
-            Assert.EndsWith("\ndescription: plain", new AddEntry("cn=x", [new EntryAttribute("description", "plain")]).ToString());
-            Assert.StartsWith("dn:: " + Convert.ToBase64String(Encoding.UTF8.GetBytes("cn=jürgen,o=org")) + "\n", new DeleteEntry("cn=jürgen,o=org").ToString());
-        }
+            ChangeRecord[] records =
+            [
+                new AddEntry("cn=x,o=org", [new EntryAttribute("userPassword", "S3cret")]),
+                new ModifyEntry("cn=x,o=org", [AttributeModification.Replace("userPassword", "S3cret")]),
+            ];
 
-        [Fact]
-        public void Empty_values_print_as_text() =>
-            Assert.EndsWith("\ndescription: ", new AddEntry("cn=x", [new EntryAttribute("description", "")]).ToString());
-
-        [Fact]
-        public void Bytes_that_are_not_utf8_print_as_their_base64()
-        {
-            byte[] value = [0xFF, 0x00];
-
-            Assert.EndsWith("\ndescription:: /wA=", new AddEntry("cn=x", [new EntryAttribute("description", [value])]).ToString());
+            Assert.All(records, static r =>
+            {
+                Assert.Contains("cn=x,o=org", r.ToString(), StringComparison.Ordinal);
+                Assert.DoesNotContain("S3cret", r.ToString(), StringComparison.Ordinal);
+            });
         }
 
         [Fact]
