@@ -15,9 +15,15 @@ namespace Beryllium.Tests
     /// <summary>How the service picks and calls a handler class's constructor, and what startup refuses.</summary>
     public sealed class HandlerConstructorTests
     {
-        private readonly IConfigurationSection _section = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?> { ["Beryllium:Filters:0:Target"] = "x" }).Build()
-            .GetSection("Beryllium:Filters:0");
+        private readonly IConfiguration _settings;
+        private readonly IConfigurationSection _section;
+
+        public HandlerConstructorTests()
+        {
+            this._settings = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["Beryllium:Filters:0:Target"] = "x" }).Build();
+            this._section = this._settings.GetSection("Beryllium:Filters:0");
+        }
 
         private static ServiceProvider Services()
         {
@@ -32,7 +38,7 @@ namespace Beryllium.Tests
         {
             using ServiceProvider services = Services();
 
-            WithSection handler = Assert.IsType<WithSection>(HandlerConstructor.Create(typeof(WithSection), services, this._section));
+            WithSection handler = Assert.IsType<WithSection>(HandlerConstructor.Create(typeof(WithSection), services, this._settings, this._section));
 
             Assert.Equal("x", handler.Section["Target"]);
         }
@@ -42,7 +48,7 @@ namespace Beryllium.Tests
         {
             using ServiceProvider services = Services();
 
-            TestConstructor handler = Assert.IsType<TestConstructor>(HandlerConstructor.Create(typeof(TestConstructor), services, this._section));
+            TestConstructor handler = Assert.IsType<TestConstructor>(HandlerConstructor.Create(typeof(TestConstructor), services, this._settings, this._section));
 
             Assert.True(handler.Production);
         }
@@ -52,7 +58,7 @@ namespace Beryllium.Tests
         {
             using ServiceProvider services = Services();
 
-            TwoUsable handler = Assert.IsType<TwoUsable>(HandlerConstructor.Create(typeof(TwoUsable), services, this._section));
+            TwoUsable handler = Assert.IsType<TwoUsable>(HandlerConstructor.Create(typeof(TwoUsable), services, this._settings, this._section));
 
             Assert.NotNull(handler.Time);
         }

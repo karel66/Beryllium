@@ -115,7 +115,7 @@ namespace Beryllium.Tests
             using ServiceProvider provider = fake.BuildServiceProvider();
             IConfigurationSection section = new ConfigurationBuilder().Build().GetSection("Beryllium:Filters:0");
 
-            WithReader handler = Assert.IsType<WithReader>(HandlerConstructor.Create(typeof(WithReader), provider, section));
+            WithReader handler = Assert.IsType<WithReader>(HandlerConstructor.Create(typeof(WithReader), provider, new ConfigurationBuilder().Build(), section));
 
             Assert.Same(this._reader, handler.Reader);
         }

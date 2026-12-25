@@ -65,6 +65,7 @@ namespace Beryllium.Diagnostics
         private volatile IPoolGauge? _pool;
 
         private volatile bool _connected;
+        private volatile bool _handlersPaused;
         private volatile IReadOnlyList<IQueueGauge>? _filters;
         private volatile SpoolSource? _spool;
         private long _lastActivity; // TimeProvider timestamp of the last event read, or of the stream opening
@@ -101,6 +102,8 @@ namespace Beryllium.Diagnostics
             _ = this._meter.CreateObservableUpDownCounter("beryllium.spool.poison", () => ObserveSpool(poison: true), "{event}",
                 "Events set aside in the poison_events table of pending.db, per filter.");
 
+            _ = this._meter.CreateObservableGauge("beryllium.handlers.paused", () => this._handlersPaused ? 1 : 0, "{pause}",
+                "1 while the handlers are paused (--pause) and changes are only queued, else 0.");
             this._handlerDuration = this._meter.CreateHistogram("beryllium.handler.duration", "s",
                 "Duration of one call of the filter's handler, per filter and outcome.", tags: null,
                 advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = DurationBuckets });
@@ -145,6 +148,8 @@ namespace Beryllium.Diagnostics
         }
 
         internal void StreamClosed() => this._connected = false;
+
+        internal void HandlersPaused(bool paused) => this._handlersPaused = paused;
 
         internal void SessionFailed() => this._failures.Add(1);
 

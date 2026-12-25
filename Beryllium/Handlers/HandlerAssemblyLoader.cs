@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 using Beryllium.API;
 using Beryllium.Options;
@@ -10,12 +11,19 @@ namespace Beryllium.Handlers
     /// (<see cref="FilterOptions.HandlerAssembly"/>). Each assembly file is loaded once, into a load context of its own
     /// (<see cref="HandlerLoadContext"/>), so handlers can bring their own dependencies without clashing with each other or
     /// with the service. The settings validation and the filters use the same instance, so the class checked at startup is
-    /// the class the filters create.
+    /// the class the filters create. A pause of the handlers unloads them all (<see cref="Unload"/>); what is asked for after
+    /// that is loaded anew.
     /// </summary>
     public sealed class HandlerAssemblyLoader
     {
-        private readonly Dictionary<string, (Assembly? Assembly, string? Problem)> _loaded = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, Loaded> _loaded = new(StringComparer.OrdinalIgnoreCase);
         private readonly Lock _lock = new();
+
+        /// <summary>
+        /// A file asked for: its assembly, or why it does not load. The context is null when it could not even be made; one
+        /// whose file did not load is kept too, so that it is unloaded with the others.
+        /// </summary>
+        private readonly record struct Loaded(HandlerLoadContext? Context, Assembly? Assembly, string? Problem);
 
         /// <summary>The class, or the setting that is wrong and why.</summary>
         private readonly record struct Result(Type? Type, string Setting = "", string Problem = "");
@@ -42,6 +50,29 @@ namespace Beryllium.Handlers
             return result.Type is null ? (result.Setting, result.Problem) : null;
         }
 
+        /// <summary>
+        /// Forgets every assembly and starts to unload it. Each stays loaded for as long as anything refers to its types, a
+        /// handler above all (see <see cref="UnloadingAssembly"/>).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.NoInlining)] // a caller's stack frame must not keep a context alive
+        internal IReadOnlyList<UnloadingAssembly> Unload()
+        {
+            List<UnloadingAssembly> unloading = [];
+            lock (this._lock)
+            {
+                foreach ((string path, Loaded loaded) in this._loaded)
+                {
+                    if (loaded.Context is { } context)
+                    {
+                        unloading.Add(new UnloadingAssembly(path, new WeakReference(context, trackResurrection: true)));
+                        context.Unload();
+                    }
+                }
+                this._loaded.Clear();
+            }
+            return unloading;
+        }
+
         private Result Find(string? assembly, string? handlerClass)
         {
             string expanded = Environment.ExpandEnvironmentVariables(assembly?.Trim() ?? "");
@@ -65,7 +96,7 @@ namespace Beryllium.Handlers
                 return new Result(null, nameof(FilterOptions.HandlerAssembly), $"there is no file {path}.");
             }
 
-            (Assembly? Assembly, string? Problem) loaded;
+            Loaded loaded;
             lock (this._lock)
             {
                 if (!this._loaded.TryGetValue(path, out loaded))
@@ -79,17 +110,19 @@ namespace Beryllium.Handlers
                 : FindClass(loaded.Assembly, path, handlerClass?.Trim() ?? "");
         }
 
-        private static (Assembly? Assembly, string? Problem) Load(string path)
+        private static Loaded Load(string path)
         {
+            HandlerLoadContext? context = null;
             try
             {
-                return (new HandlerLoadContext(path).LoadFromAssemblyPath(path), null);
+                context = new HandlerLoadContext(path);
+                return new Loaded(context, context.LoadFromAssemblyPath(path), null);
             }
             // IOException covers FileLoadException and FileNotFoundException, and a file another process has locked;
             // InvalidOperationException is a .deps.json that cannot be read.
             catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException or InvalidOperationException)
             {
-                return (null, $"{path} does not load: {ex.Message}");
+                return new Loaded(context, null, $"{path} does not load: {ex.Message}");
             }
         }
 

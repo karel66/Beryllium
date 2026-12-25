@@ -22,7 +22,8 @@ namespace Beryllium.Monitoring
     /// With <see cref="BerylliumOptions.PersistPendingEvents"/>, every event a filter takes is saved to disk
     /// (<see cref="EventSpool"/>) until its handler has run, so events that were queued when the service stopped are
     /// handled after the next start, before new ones. A session is only the stream: the delivery workers and handlers run
-    /// from startup to shutdown, so a reconnect neither interrupts a handler nor waits for one. eDirectory cannot replay
+    /// from startup to shutdown, so a reconnect neither interrupts a handler nor waits for one. A pause of the handlers
+    /// (<see cref="HandlerControl"/>) does not concern the monitor: the workers wait in the handler they were given. eDirectory cannot replay
     /// events, though: changes made while no stream is open (service stopped, connection lost) are not reported. Each
     /// reconnect logs the gap.
     /// The host runs it as a hosted service for as long as the service runs.

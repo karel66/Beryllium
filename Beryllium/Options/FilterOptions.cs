@@ -68,6 +68,15 @@ namespace Beryllium.Options
         /// </summary>
         public int Workers { get; set; } = 1;
 
+        /// <summary>This filter with another handler, for a resume, which changes nothing else of a filter.</summary>
+        internal FilterOptions WithHandler(string? assembly, string? handlerClass)
+        {
+            FilterOptions copy = (FilterOptions)MemberwiseClone();
+            copy.HandlerAssembly = assembly;
+            copy.HandlerClass = handlerClass;
+            return copy;
+        }
+
         /// <summary>
         /// Configuration errors in the handler's assembly and class (checked with <paramref name="loader"/>, and the
         /// class's constructor against <paramref name="services"/> when given), the base DN, object classes and workers of

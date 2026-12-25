@@ -180,6 +180,36 @@ namespace Beryllium.Tests
                 ], this._directory.Applied);
         }
 
+        [Fact]
+        public async Task A_pause_during_the_write_back_finishes_it_without_calling_the_new_handler()
+        {
+            bool hang = true;
+            this._directory.Hangs = op => hang && op.StartsWith("add ", StringComparison.Ordinal);
+            using SpoolStore store = new(this._dir, NullLogger.Instance);
+            EventSpool spool = store.For(Filter.Name);
+            using CancellationTokenSource stop = new();
+            PausableHandler handler = new(Filter.Name, this.Handler(Response), NullLogger.Instance);
+            using FilterWorker worker = new(Filter, handler, NullLogger.Instance, stop, spool);
+            worker.Start();
+            worker.Post(Event());
+            await this._directory.Hung.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+            Assert.True(await handler.PauseAsync(TimeSpan.FromSeconds(10)));
+            hang = false;
+            await handler.ResumeAsync(this.Handler(Response));
+            worker.Complete();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+            Assert.Equal(1, this._calls);
+            Assert.Equal(
+                [
+                    "modify cn=jane,ou=users,o=org replace:title[1]", // once: the new handler's write-back goes on from the add
+                    "add cn=staff,ou=groups,o=org objectClass[1],member[1]",
+                    "rename cn=jane,ou=users,o=org to cn=jane.doe,ou=users,o=org",
+                ], this._directory.Applied);
+            Assert.Equal(0, spool.Count);
+        }
+
         [Theory]
         [InlineData("userPassword;binary")]
         [InlineData("userPassword ;binary")] // a space before the options: still userPassword

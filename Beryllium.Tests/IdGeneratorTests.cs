@@ -301,7 +301,7 @@ namespace Beryllium.Tests
             using ServiceProvider provider = fake.BuildServiceProvider();
             IConfigurationSection section = new ConfigurationBuilder().Build().GetSection("Beryllium:Filters:0");
 
-            WithGenerator handler = Assert.IsType<WithGenerator>(HandlerConstructor.Create(typeof(WithGenerator), provider, section));
+            WithGenerator handler = Assert.IsType<WithGenerator>(HandlerConstructor.Create(typeof(WithGenerator), provider, new ConfigurationBuilder().Build(), section));
 
             Assert.Same(this._ids, handler.Ids);
         }

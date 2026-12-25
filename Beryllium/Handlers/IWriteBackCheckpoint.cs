@@ -3,13 +3,13 @@ using Beryllium.API;
 namespace Beryllium.Handlers
 {
     /// <summary>
-    /// Where an event's write-back is kept while it runs, so that after a restart its records are written back without
+    /// Where an event's write-back is kept while it runs, so that after a restart, or a pause of the handlers, its records are written back without
     /// calling the handler again: the handler may have done work of its own for the event (called another system, updated
     /// a database) that should not be done twice. The workers give one for each event kept in pending.db.
     /// </summary>
     public interface IWriteBackCheckpoint
     {
-        /// <summary>Records saved before a restart: write these back without calling the handler. Null: call the handler.</summary>
+        /// <summary>Records saved before a restart or a pause: write these back without calling the handler. Null: call the handler.</summary>
         IReadOnlyList<ChangeRecord>? Records { get; }
 
         /// <summary>How many of <see cref="Records"/> were done (applied, or failed for good) when the write-back stopped.</summary>

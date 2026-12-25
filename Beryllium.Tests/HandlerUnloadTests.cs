@@ -1,0 +1,159 @@
+using System.Runtime.CompilerServices;
+
+using Beryllium.API;
+using Beryllium.Handlers;
+using Beryllium.Options;
+using Beryllium.Tests.Doubles;
+
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace Beryllium.Tests
+{
+    /// <summary>
+    /// Handler assemblies can be unloaded, so that their files can be replaced. Whatever touches the loaded types is in
+    /// methods that are not inlined: a local left in the test itself would keep the assembly loaded.
+    /// </summary>
+    public sealed class HandlerUnloadTests : IDisposable
+    {
+        private readonly PluginCopy _plugin = new();
+        private readonly HandlerAssemblyLoader _loader = new();
+        private readonly ServiceProvider _services;
+
+        public HandlerUnloadTests()
+        {
+            ServiceCollection services = new();
+            _ = services.AddLogging();
+            _ = services.AddSingleton(new BerylliumOptions());
+            this._services = services.BuildServiceProvider();
+        }
+
+        public void Dispose()
+        {
+            this._services.Dispose();
+            this._plugin.Dispose();
+        }
+
+        private FilterHandlerFactory Factory() => new(this._services, this._loader, new ConfigurationBuilder().Build());
+
+        private FilterOptions Filter(string? handlerClass = null) => new() { Name = "users", BaseDn = "o=x", HandlerAssembly = this._plugin.Assembly, HandlerClass = handlerClass ?? TestPlugin.Class };
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void CreateAndCall(string? handlerClass = null)
+        {
+            IFilterHandler handler = Factory().Create(Filter(handlerClass));
+            handler.HandleAsync(new DirectoryChangeEvent("users", DirectoryChangeType.Add, "cn=a,o=x", null, DateTimeOffset.UtcNow, []) { DeliveryId = Guid.NewGuid() },
+                CancellationToken.None).GetAwaiter().GetResult();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private (int Type, int Assembly) Identity()
+        {
+            Type type = this._loader.Resolve(this._plugin.Assembly, TestPlugin.Class);
+            return (RuntimeHelpers.GetHashCode(type), RuntimeHelpers.GetHashCode(type.Assembly));
+        }
+
+        [Fact]
+        public async Task An_unloaded_handler_that_logged_and_was_called_leaves_its_file_replaceable()
+        {
+            CreateAndCall();
+            _ = Assert.ThrowsAny<UnauthorizedAccessException>(this._plugin.Replace); // loaded: the file is locked
+
+            UnloadingAssembly unloading = Assert.Single(this._loader.Unload());
+            await UnloadingAssembly.WaitAsync([unloading], TimeSpan.FromSeconds(5));
+
+            Assert.False(unloading.IsLoaded);
+            Assert.Equal(this._plugin.Assembly, unloading.Path);
+            this._plugin.Replace();
+        }
+
+        [Fact]
+        public async Task A_handler_that_wrote_its_own_class_as_JSON_unloads()
+        {
+            CreateAndCall("Beryllium.Tests.Plugin.JsonHandler");
+
+            await UnloadingAssembly.WaitAsync(this._loader.Unload(), TimeSpan.FromSeconds(5));
+
+            this._plugin.Replace();
+        }
+
+        [Fact]
+        public void After_an_unload_the_same_path_is_loaded_anew()
+        {
+            (int Type, int Assembly) before = Identity();
+            Assert.Equal(before, Identity());
+
+            _ = this._loader.Unload();
+
+            Assert.NotEqual(before, Identity());
+            Assert.Single(this._loader.Unload()); // the first one is forgotten
+        }
+
+        [Fact]
+        public async Task An_assembly_still_referenced_is_reported_as_loaded()
+        {
+            IFilterHandler handler = Factory().Create(Filter());
+
+            IReadOnlyList<UnloadingAssembly> unloading = this._loader.Unload();
+            await UnloadingAssembly.WaitAsync(unloading, TimeSpan.FromMilliseconds(200));
+
+            Assert.True(Assert.Single(unloading).IsLoaded);
+            GC.KeepAlive(handler);
+        }
+
+        [Fact]
+        public async Task A_file_that_did_not_load_is_not_kept_locked()
+        {
+            await File.WriteAllTextAsync(this._plugin.Assembly, "not an assembly", TestContext.Current.CancellationToken);
+            Assert.NotNull(this._loader.Problem(this._plugin.Assembly, TestPlugin.Class));
+
+            IReadOnlyList<UnloadingAssembly> unloading = this._loader.Unload();
+            await UnloadingAssembly.WaitAsync(unloading, TimeSpan.FromSeconds(5));
+
+            this._plugin.Replace();
+            Assert.Null(this._loader.Problem(this._plugin.Assembly, TestPlugin.Class)); // read again, not remembered as broken
+        }
+
+        [Fact]
+        public void A_handlers_logger_has_the_class_as_its_category()
+        {
+            CategoryLog log = new();
+            using ServiceProvider services = new ServiceCollection().AddLogging(b => b.AddProvider(log)).BuildServiceProvider();
+
+            _ = HandlerConstructor.Create(typeof(HandlerConstructorTests.TwoUsable), services, new ConfigurationBuilder().Build(), new ConfigurationBuilder().Build().GetSection("x"));
+
+            Assert.Contains("Beryllium.Tests.HandlerConstructorTests.TwoUsable", log.Categories);
+        }
+
+        [Fact]
+        public void The_settings_a_handler_gets_are_the_ones_given()
+        {
+            IConfiguration given = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Beryllium:Filters:0:Name"] = "groups",
+                ["Beryllium:Filters:0:Reply"] = "wrong",
+                ["Beryllium:Filters:1:Name"] = "users",
+                ["Beryllium:Filters:1:Reply"] = "right",
+            }).Build();
+            FilterOptions filter = new() { Name = "users", BaseDn = "o=x", HandlerAssembly = typeof(TakesSettings).Assembly.Location, HandlerClass = typeof(TakesSettings).FullName };
+            using ServiceProvider services = new ServiceCollection().AddLogging().AddSingleton(new BerylliumOptions())
+                .AddSingleton<IConfiguration>(new ConfigurationBuilder().Build()).BuildServiceProvider();
+
+            PluginFilterHandler handler = Assert.IsType<PluginFilterHandler>(new FilterHandlerFactory(services, this._loader, services.GetRequiredService<IConfiguration>()).Create(filter, given));
+
+            // The class is this one, loaded a second time in its own context, so its properties are read by name.
+            Assert.Same(given, handler.Handler.GetType().GetProperty(nameof(TakesSettings.All))!.GetValue(handler.Handler));
+            Assert.Equal("right", ((IConfigurationSection)handler.Handler.GetType().GetProperty(nameof(TakesSettings.Own))!.GetValue(handler.Handler)!)["Reply"]);
+        }
+
+        public sealed class TakesSettings(IConfiguration all, IConfigurationSection own) : IDirectoryChangeHandler
+        {
+            public IConfiguration All => all;
+
+            public IConfigurationSection Own => own;
+
+            public Task<HandlerResponse?> HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken) => Task.FromResult<HandlerResponse?>(null);
+        }
+    }
+}

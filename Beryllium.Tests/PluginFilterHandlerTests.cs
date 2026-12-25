@@ -401,6 +401,25 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public async Task An_exception_after_the_cancellation_counts_as_interrupted()
+        {
+            using BerylliumMetrics metrics = new();
+            using MetricCapture capture = new(metrics);
+            using CancellationTokenSource stop = new();
+            ScriptedHandler plugin = new(async (_, _) =>
+            {
+                await stop.CancelAsync();
+                throw new InvalidOperationException("the connection was closed");
+            });
+            (PluginFilterHandler handler, _) = Create(plugin, metrics: metrics);
+
+            OperationCanceledException ex = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handler.HandleAsync(Change, stop.Token));
+
+            Assert.Null(ex.InnerException); // it would hold on to the handler's types
+            Assert.Empty(capture.Recorded("beryllium.handler.dropped"));
+        }
+
+        [Fact]
         public async Task The_service_builds_the_handler_of_the_filters_assembly()
         {
             ServiceCollection services = new();
@@ -421,7 +440,7 @@ namespace Beryllium.Tests
             using MetricCapture capture = new(provider.GetRequiredService<BerylliumMetrics>());
             BerylliumOptions options = provider.GetRequiredService<BerylliumOptions>();
 
-            IFilterHandler handler = provider.GetRequiredService<IFilterHandlerFactory>().Create(options.Filters[0]);
+            IFilterHandler handler = provider.GetRequiredService<FilterHandlerFactory>().Create(options.Filters[0]);
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
             PluginFilterHandler plugin = Assert.IsType<PluginFilterHandler>(handler);

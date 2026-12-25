@@ -21,7 +21,7 @@ namespace Beryllium.Handlers
     /// <item>It throws anything else: logged as an error, and the event is dropped, so one event the handler cannot take
     /// does not stop the filter.</item>
     /// </list>
-    /// When the service stops during a call or a wait, the event stays pending and is handed over again later, so a
+    /// When the service stops, or the handlers are paused, during a call or a wait, the event stays pending and is handed over again later, so a
     /// handler may get an event twice; <see cref="DirectoryChangeEvent.DeliveryId"/> lets it recognise repeats. Once the
     /// handler has returned records, they are saved with the event before they are written back
     /// (<see cref="IWriteBackCheckpoint"/>), so a stop during the write-back finishes it after the restart without calling
@@ -82,7 +82,7 @@ namespace Beryllium.Handlers
             using IDisposable? scope = this._logger.BeginScope(new Dictionary<string, object> { [FileLogging.FilterProperty] = this._filter.Name });
             if (checkpoint?.Records is { } saved)
             {
-                this._logger.LogInformation("[{Filter}] Writing back the {Count} record(s) saved for {ChangeType} {Dn} ({DeliveryId}) before the restart, " +
+                this._logger.LogInformation("[{Filter}] Writing back the {Count} record(s) saved for {ChangeType} {Dn} ({DeliveryId}) before the interruption, " +
                     "from record {Next}; the handler is not called again", this._filter.Name, saved.Count, change.ChangeType, change.Dn,
                     change.DeliveryId, checkpoint.CompletedCount + 1);
                 await ApplyAsync(change, saved, checkpoint.CompletedCount, checkpoint, cancellationToken);
@@ -128,7 +128,7 @@ namespace Beryllium.Handlers
                         this._filter.Name, change.ChangeType, change.Dn, attempt, ex.Message, wait);
                     continue;
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
                     // The handler works, it just cannot take this event: like a success, it closes the gate.
                     this._metrics?.HandlerEnded(this._filter.Name, "failed", this._time.GetElapsedTime(startedAt));
@@ -138,11 +138,19 @@ namespace Beryllium.Handlers
                         this._filter.Name, change.ChangeType, change.Dn, change.EventId);
                     return;
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // Stopped before the call could be judged: a probe hands over to another worker.
+                    // Stopped (the service, or a pause of the handlers) before the call could be judged: a probe hands over
+                    // to another worker. An exception of the handler's own then means the stop too, such as a connection it
+                    // closed: the event is not dropped but handed over again. The exception does not go along, since a
+                    // handler's exception would keep its assembly from unloading.
                     this._gate.Abandoned(pass);
-                    throw;
+                    if (ex is not OperationCanceledException)
+                    {
+                        this._logger.LogInformation("[{Filter}] The handler was stopped during {ChangeType} {Dn} and failed ({Failure}). It gets the event again.",
+                            this._filter.Name, change.ChangeType, change.Dn, ex.Message);
+                    }
+                    throw new OperationCanceledException(cancellationToken);
                 }
 
                 this._metrics?.HandlerEnded(this._filter.Name, "success", this._time.GetElapsedTime(startedAt));

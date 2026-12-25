@@ -56,8 +56,8 @@ namespace Beryllium.API
         public string? Syntax { get; init; }
 
         /// <summary>
-        /// The event was queued before a restart (or a crash) and read back from the service's pending events (pending.db). If the
-        /// service stopped while the handler was running for it, the handler has seen it before.
+        /// The event was queued before a restart (or a crash) and read back from the service's pending events (pending.db), or a
+        /// pause of the handlers interrupted its handling. If the handler was running for it then, it has seen the event before.
         /// </summary>
         public bool Replayed { get; init; }
     }

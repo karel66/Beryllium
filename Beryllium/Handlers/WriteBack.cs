@@ -44,7 +44,7 @@ namespace Beryllium.Handlers
         /// Applies <paramref name="records"/> for <paramref name="filter"/>, as the writer account. Returns when every record is
         /// applied or failed for good; throws only when stopped.
         /// </summary>
-        /// <param name="start">The first record to apply: those before it were done before a restart.</param>
+        /// <param name="start">The first record to apply: those before it were done before a restart or a pause of the handlers.</param>
         /// <param name="progress">
         /// Called each time a record is done (applied, or failed for good) and others are left, with the number done. Not
         /// after the last one: the event is then finished.
@@ -99,7 +99,7 @@ namespace Beryllium.Handlers
                         "[{Filter}] Wrote back {Applied} of {Count} record(s) for {ChangeType} {Dn} as {Account}{Failed}{Attempt}{Resumed}",
                         filter.Name, records.Count - start - failedCount, records.Count - start, change.ChangeType, change.Dn, pool.AccountDn,
                         failedCount == 0 ? "" : $"; {failedCount} failed", attempt > 1 ? $" on attempt {attempt}" : "",
-                        start > 0 ? $" (the {start} before them were done before a restart)" : "");
+                        start > 0 ? $" (the {start} before them were done before a restart or pause)" : "");
                     return;
                 }
                 catch (Exception ex) when (LdapErrors.IsTransient(ex) && !cancellationToken.IsCancellationRequested)

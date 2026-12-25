@@ -1,4 +1,5 @@
 using Beryllium.Commands;
+using Beryllium.Options;
 
 using Microsoft.Extensions.Configuration.Json;
 using Microsoft.Extensions.Options;
@@ -73,13 +74,14 @@ namespace Beryllium
             {
                 [ProtectCommand.Name, .. string[] rest] => ProtectCommand.Run(rest, Console.In, Console.Out, Console.Error, interactive: !Console.IsInputRedirected),
                 [PendingCommand.Name, .. string[] rest] => PendingCommand.Run(rest, Console.Out, Console.Error),
+                [ControlCommand.PauseName or ControlCommand.ResumeName, .. string[] rest] => ControlCommand.Run(args[0], rest, Console.Out, Console.Error),
                 _ => null,
             };
         }
 
         /// <summary>
         /// The settings as the service would read them, without starting it, for the commands (<see cref="ProtectCommand"/>,
-        /// <see cref="PendingCommand"/>).
+        /// <see cref="PendingCommand"/>, <see cref="ControlCommand"/>).
         /// </summary>
         /// <exception cref="InvalidOperationException">A settings file cannot be read; the message names it and says why.</exception>
         internal static IConfiguration LoadServiceConfiguration()
@@ -141,17 +143,31 @@ namespace Beryllium
         /// <param name="args">Command-line arguments; they override every settings file.</param>
         /// <param name="baseDirectory">Folder a relative log directory is resolved against; defaults to the exe's folder.</param>
         /// <param name="startupCreated">Receives the Startup before it runs, so its logger is reachable if Build fails.</param>
-        public static IHostBuilder CreateHostBuilder(string[] args, string? baseDirectory = null, Action<Startup>? startupCreated = null) =>
-            Host.CreateDefaultBuilder(args)
+        public static IHostBuilder CreateHostBuilder(string[] args, string? baseDirectory = null, Action<Startup>? startupCreated = null)
+        {
+            IList<IConfigurationSource> sources = [];
+            return Host.CreateDefaultBuilder(args)
                 .UseWindowsService(options => options.ServiceName = ServiceName)
                 .ConfigureAppConfiguration((context, config) =>
-                    AddServerSettings(config, ServerSettingsPath(context.HostingEnvironment.ContentRootPath)))
+                {
+                    AddServerSettings(config, ServerSettingsPath(context.HostingEnvironment.ContentRootPath));
+                    // The host would watch appsettings.json and check the settings again at every change, which loads the
+                    // handler assemblies: that would lock files an administrator is replacing. Settings are read at the
+                    // start, and by --resume.
+                    foreach (FileConfigurationSource file in config.Sources.OfType<FileConfigurationSource>())
+                    {
+                        file.ReloadOnChange = false;
+                    }
+                    sources = config.Sources;
+                })
                 .ConfigureServices((context, services) =>
                 {
+                    _ = services.AddSingleton(new SettingsSource(sources));
                     Startup startup = new(context.Configuration, context.HostingEnvironment, baseDirectory ?? AppContext.BaseDirectory);
                     startupCreated?.Invoke(startup);
                     startup.ConfigureServices(services);
                 });
+        }
 
         /// <summary>
         /// Adds the optional server settings file right after the shipped appsettings(.Environment).json, so it overrides

@@ -245,9 +245,10 @@ namespace Beryllium.Monitoring
                 }
             }
 
-            public IReadOnlyList<ChangeRecord>? Records { get; }
+            /// <summary>Those read back from disk, or saved by this run: a pause of the handlers may interrupt their write-back.</summary>
+            public IReadOnlyList<ChangeRecord>? Records { get; private set; }
 
-            public int CompletedCount { get; }
+            public int CompletedCount { get; private set; }
 
             public async Task SaveAsync(IReadOnlyList<ChangeRecord> records)
             {
@@ -256,6 +257,8 @@ namespace Beryllium.Monitoring
                 {
                     await this._spool.UpdateAsync(saved);
                     this._event = saved;
+                    this.Records = [.. records];
+                    this.CompletedCount = 0;
                 }
                 catch (Exception ex)
                 {
@@ -272,6 +275,7 @@ namespace Beryllium.Monitoring
                 }
 
                 this._event = this._event with { RecordsDone = completedCount };
+                this.CompletedCount = completedCount;
                 this._spool.SaveProgress(this._event, completedCount);
             }
         }

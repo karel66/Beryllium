@@ -1,0 +1,239 @@
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
+
+using Beryllium.Commands;
+using Beryllium.Handlers;
+using Beryllium.Tests.Doubles;
+
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+
+namespace Beryllium.Tests
+{
+    /// <summary><c>--pause</c> and <c>--resume</c> over the named pipe, against a server that only notes what it is asked.</summary>
+    public sealed class ControlCommandTests : IAsyncDisposable
+    {
+        private readonly string _folder = Path.Combine(Path.GetTempPath(), "beryllium-control-" + Guid.NewGuid().ToString("N"));
+        private readonly RecordingLogger<ControlPipeServer> _log = new();
+        private readonly List<ControlPipeServer> _servers = [];
+        private readonly StringWriter _output = new();
+        private readonly StringWriter _error = new();
+        private int _pauses;
+
+        private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+        public async ValueTask DisposeAsync()
+        {
+            foreach (ControlPipeServer server in this._servers)
+            {
+                await server.StopAsync(CancellationToken.None);
+                server.Dispose();
+            }
+            this._output.Dispose();
+            this._error.Dispose();
+        }
+
+        private async Task<ControlPipeServer> ServeAsync(ControlResult answer, Func<Task>? before = null)
+        {
+            ControlPipeServer server = new(this._folder, new Dictionary<string, Func<Task<ControlResult>>>
+            {
+                [ControlCommand.PauseName] = async () =>
+                {
+                    await (before?.Invoke() ?? Task.CompletedTask);
+                    _ = Interlocked.Increment(ref this._pauses);
+                    return answer;
+                },
+            }, this._log) { ClientTimeout = TimeSpan.FromMilliseconds(300) };
+            this._servers.Add(server);
+            await server.StartAsync(Ct);
+            return server;
+        }
+
+        /// <summary>The command, on another thread, since it blocks.</summary>
+        private Task<int> RunAsync(string name = ControlCommand.PauseName, params string[] args)
+        {
+            IConfiguration settings = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["Beryllium:PendingEventsDirectory"] = this._folder }).Build();
+            return Task.Run(() => ControlCommand.Run(name, args, this._output, this._error, settings), Ct);
+        }
+
+        private NamedPipeClientStream Client() => new(".", ControlPipe.NameFor(this._folder), PipeDirection.InOut, PipeOptions.Asynchronous);
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public async Task The_command_prints_the_services_answer_and_returns_its_exit_code(int exitCode)
+        {
+            _ = await ServeAsync(new ControlResult(exitCode, ["first line\nof two", "täiesti laetud"]));
+
+            Assert.Equal(exitCode, await RunAsync());
+
+            string expected = $"first line\nof two{Environment.NewLine}täiesti laetud{Environment.NewLine}";
+            Assert.Equal((exitCode == 2 ? "" : expected, exitCode == 2 ? expected : ""), (this._output.ToString(), this._error.ToString()));
+        }
+
+        [Fact]
+        public async Task One_command_after_another_is_answered()
+        {
+            _ = await ServeAsync(new ControlResult(0, ["done"]));
+
+            Assert.Equal(0, await RunAsync());
+            Assert.Equal(0, await RunAsync());
+            int[] together = await Task.WhenAll(RunAsync(), RunAsync()); // the second one waits for its turn
+            Assert.Equal([0, 0], together);
+
+            Assert.Equal(4, this._pauses);
+        }
+
+        [Fact]
+        public async Task Without_a_running_service_the_command_says_so()
+        {
+            Assert.Equal(2, await RunAsync());
+
+            Assert.Contains(this._folder, this._error.ToString());
+        }
+
+        [Theory]
+        [InlineData(ControlCommand.PauseName)]
+        [InlineData(ControlCommand.ResumeName)]
+        public async Task An_argument_is_refused_with_the_usage(string name)
+        {
+            _ = await ServeAsync(new ControlResult(0, []));
+
+            Assert.Equal(2, await RunAsync(name, "users"));
+
+            Assert.Contains($"Usage: Beryllium.exe {name}", this._error.ToString());
+            Assert.Equal(0, this._pauses);
+        }
+
+        [Fact]
+        public void The_same_folder_written_differently_has_the_same_pipe()
+        {
+            string name = ControlPipe.NameFor(Path.Combine(Environment.GetEnvironmentVariable("TEMP")!, "Pending"));
+
+            Assert.Matches("^Beryllium-[0-9A-F]{16}$", name);
+            Assert.Equal(name, ControlPipe.NameFor("%TEMP%\\pending\\"));
+            Assert.NotEqual(name, ControlPipe.NameFor("%TEMP%\\pending2"));
+        }
+
+        [Fact]
+        public async Task Only_administrators_the_system_and_the_services_account_may_open_the_pipe()
+        {
+            _ = await ServeAsync(new ControlResult(0, []));
+            await using NamedPipeClientStream client = Client();
+            await client.ConnectAsync(5000, Ct);
+
+            AuthorizationRuleCollection rules = client.GetAccessControl().GetAccessRules(true, true, typeof(SecurityIdentifier));
+
+            Assert.All(rules.Cast<PipeAccessRule>(), static r => Assert.Equal(AccessControlType.Allow, r.AccessControlType));
+            using WindowsIdentity me = WindowsIdentity.GetCurrent();
+            Assert.Equal(new[] { "S-1-5-18", "S-1-5-32-544", me.User!.Value }.Distinct().Order(),
+                rules.Cast<PipeAccessRule>().Select(static r => r.IdentityReference.Value).Distinct().Order());
+        }
+
+        [Theory]
+        [InlineData("format c:\n")]
+        [InlineData("--pause")] // no end of line: waits for the rest until the time is up
+        [InlineData("a request that is far longer than any command the service knows about, and then some more of it\n")]
+        [InlineData("")]
+        public async Task A_client_that_sends_no_command_does_not_block_the_next_one(string request)
+        {
+            _ = await ServeAsync(new ControlResult(0, ["done"]));
+            await using NamedPipeClientStream client = Client();
+            await client.ConnectAsync(5000, Ct);
+            try
+            {
+                await client.WriteAsync(System.Text.Encoding.UTF8.GetBytes(request), Ct);
+            }
+            catch (IOException)
+            {
+                // Too long: the service hangs up before it is all written.
+            }
+
+            Assert.Equal(0, await RunAsync());
+
+            Assert.Equal(1, this._pauses);
+        }
+
+        [Fact]
+        public async Task A_client_that_leaves_early_does_not_stop_the_pause()
+        {
+            TaskCompletionSource left = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource asked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _ = await ServeAsync(new ControlResult(0, ["done"]), () =>
+            {
+                _ = asked.TrySetResult();
+                return left.Task;
+            });
+            await using (NamedPipeClientStream client = Client())
+            {
+                await client.ConnectAsync(5000, Ct);
+                await client.WriteAsync("--pause\n"u8.ToArray(), Ct);
+                await asked.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+            }
+            left.SetResult();
+
+            Assert.Equal(0, await RunAsync());
+
+            Assert.Equal(2, this._pauses);
+        }
+
+        [Fact]
+        public async Task A_command_that_fails_is_answered_and_the_next_one_works()
+        {
+            bool fail = true;
+            _ = await ServeAsync(new ControlResult(0, ["done"]), () => fail ? throw new InvalidOperationException("no luck") : Task.CompletedTask);
+
+            Assert.Equal(2, await RunAsync());
+            Assert.Contains("no luck", this._error.ToString());
+            fail = false;
+            Assert.Equal(0, await RunAsync());
+        }
+
+        [Fact]
+        public async Task A_pipe_name_already_taken_is_logged_and_the_service_runs_on()
+        {
+            await using NamedPipeServerStream taken = new(ControlPipe.NameFor(this._folder), PipeDirection.InOut, 5);
+
+            ControlPipeServer server = await ServeAsync(new ControlResult(0, []));
+            await TaskWait.UntilAsync(() => this._log.Lines.Count > 0);
+
+            Assert.Equal(LogLevel.Warning, Assert.Single(this._log.Lines).Level);
+            Assert.False(server.ExecuteTask!.IsCompleted);
+        }
+
+        [Fact]
+        public async Task Whoever_answers_cannot_act_as_the_administrator_who_asked()
+        {
+            await using NamedPipeServerStream stranger = new(ControlPipe.NameFor(this._folder), PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+            Task<int> command = RunAsync();
+            await stranger.WaitForConnectionAsync(Ct);
+            _ = await stranger.ReadAsync(new byte[64], Ct); // a client can be impersonated only after it was read from
+
+            TokenImpersonationLevel level = TokenImpersonationLevel.None;
+            stranger.RunAsClient(() =>
+            {
+                using WindowsIdentity client = WindowsIdentity.GetCurrent();
+                level = client.ImpersonationLevel;
+            });
+            stranger.Disconnect();
+
+            Assert.Equal(TokenImpersonationLevel.Identification, level);
+            Assert.Equal(2, await command);
+        }
+
+        [Fact]
+        public async Task The_service_stops_at_once_during_a_command()
+        {
+            ControlPipeServer server = await ServeAsync(new ControlResult(0, []), static () => Task.Delay(Timeout.Infinite));
+            Task<int> command = RunAsync();
+            await Task.Delay(200, Ct);
+
+            await server.StopAsync(Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct);
+
+            Assert.Equal(2, await command.WaitAsync(TimeSpan.FromSeconds(5), Ct));
+        }
+    }
+}

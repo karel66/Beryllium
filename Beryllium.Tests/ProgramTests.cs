@@ -12,6 +12,11 @@ namespace Beryllium.Tests
             Assert.Equal(2, Program.RunCommand([ProtectCommand.Name, "--help"]));
         }
 
+        [Theory]
+        [InlineData("--pause")]
+        [InlineData("--resume")]
+        public void The_control_commands_do_not_start_the_service(string command) => Assert.Equal(2, Program.RunCommand([command, "users"]));
+
         [Fact]
         public void Arguments_that_name_no_command_are_the_services()
         {

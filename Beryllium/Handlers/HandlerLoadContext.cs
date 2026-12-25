@@ -11,8 +11,9 @@ namespace Beryllium.Handlers
     /// (<c>ILogger&lt;T&gt;</c>, <c>IConfiguration</c>) are the service's. Everything else comes from the handler's folder,
     /// as its .deps.json (or, without one, the folder) says, even when the service has its own copy, so a handler keeps the
     /// versions it was built and tested with. What the handler does not bring (the framework) is the service's.
+    /// It can be unloaded, so that the files can be replaced while the service runs.
     /// </summary>
-    internal sealed class HandlerLoadContext(string path) : AssemblyLoadContext(System.IO.Path.GetFileNameWithoutExtension(path))
+    internal sealed class HandlerLoadContext(string path) : AssemblyLoadContext(System.IO.Path.GetFileNameWithoutExtension(path), isCollectible: true)
     {
         private readonly AssemblyDependencyResolver _resolver = new(path);
 

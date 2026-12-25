@@ -1,0 +1,68 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+using Microsoft.Extensions.Hosting;
+
+namespace Beryllium.Tests
+{
+    /// <summary>A folder with a server settings file a test can change, and the service's host built from it.</summary>
+    internal sealed class ServiceFolder : IDisposable
+    {
+        private readonly List<Startup> _started = [];
+        private readonly string _root = Path.Combine(Path.GetTempPath(), "beryllium-service-" + Guid.NewGuid().ToString("N"));
+
+        public ServiceFolder(params JsonObject[] filters)
+        {
+            _ = Directory.CreateDirectory(Path.Combine(this._root, "Beryllium"));
+            _ = Directory.CreateDirectory(Path.Combine(this._root, "config"));
+            this.Settings = new JsonObject
+            {
+                ["Beryllium"] = new JsonObject
+                {
+                    ["Host"] = "ldap.test",
+                    ["PendingEventsDirectory"] = this.PendingEvents,
+                    ["Filters"] = new JsonArray([.. filters]),
+                },
+            };
+            Save();
+        }
+
+        /// <summary>The server settings file's content; <see cref="Save"/> writes it.</summary>
+        public JsonObject Settings { get; }
+
+        public JsonObject Beryllium => this.Settings["Beryllium"]!.AsObject();
+
+        public JsonArray Filters => this.Beryllium["Filters"]!.AsArray();
+
+        public string PendingEvents => Path.Combine(this._root, "pending");
+
+        public string File(string name) => Path.Combine(this._root, name);
+
+        public static JsonObject Filter(string name, string assembly, string handlerClass, params (string Key, string Value)[] settings)
+        {
+            JsonObject filter = new() { ["Name"] = name, ["BaseDn"] = $"ou={name},o=x", ["HandlerAssembly"] = assembly, ["HandlerClass"] = handlerClass };
+            foreach ((string key, string value) in settings)
+            {
+                filter[key] = value;
+            }
+            return filter;
+        }
+
+        public void Save() => System.IO.File.WriteAllText(Path.Combine(this._root, "config", "appsettings.json"),
+            this.Settings.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+
+        /// <summary>The host as the service builds it, not started. Dispose it before this folder.</summary>
+        public IHost Build()
+        {
+            string folder = Path.Combine(this._root, "Beryllium");
+            return Program.CreateHostBuilder(
+                ["--contentRoot=" + folder, "--environment=Production", "--FileLogging:Directory=" + File("logs")], folder, this._started.Add).Build();
+        }
+
+        public void Dispose()
+        {
+            this._started.ForEach(static s => s.Logger?.Dispose()); // closes the log file
+            Directory.Delete(this._root, recursive: true);
+        }
+    }
+}

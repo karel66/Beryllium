@@ -48,13 +48,16 @@ namespace Beryllium.Handlers
 
         private static bool Takes(ConstructorInfo constructor, Type service) => constructor.GetParameters().Any(p => p.ParameterType == service);
 
-        /// <summary>A new <paramref name="type"/>, its constructor given <paramref name="section"/> and services.</summary>
+        /// <summary>
+        /// A new <paramref name="type"/>, its constructor given <paramref name="configuration"/> (as IConfiguration),
+        /// <paramref name="section"/> and services.
+        /// </summary>
         /// <exception cref="InvalidOperationException">No constructor can be called (see <see cref="Problem"/>).</exception>
-        public static IDirectoryChangeHandler Create(Type type, IServiceProvider services, IConfigurationSection section)
+        public static IDirectoryChangeHandler Create(Type type, IServiceProvider services, IConfiguration configuration, IConfigurationSection section)
         {
             ConstructorInfo constructor = Choose(type, services.GetRequiredService<IServiceProviderIsService>(), out string? problem)
                 ?? throw new InvalidOperationException(problem);
-            object?[] arguments = [.. constructor.GetParameters().Select(p => Argument(p, services, section))];
+            object?[] arguments = [.. constructor.GetParameters().Select(p => Argument(p, services, configuration, section))];
             // Unwrapped, so a constructor's own exception is what the caller sees, not a TargetInvocationException.
             return (IDirectoryChangeHandler)constructor.Invoke(BindingFlags.DoNotWrapExceptions, null, arguments, null);
         }
@@ -146,15 +149,30 @@ namespace Beryllium.Handlers
         /// </summary>
         private static bool IsForHandlers(Type type) =>
             type == typeof(IConfiguration) || type == typeof(TimeProvider) || type == typeof(IDirectoryReader) || type == typeof(IIdGenerator)
-            || type == typeof(ILoggerFactory)
-            || (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(ILogger<>));
+            || type == typeof(ILoggerFactory) || IsLogger(type);
+
+        private static bool IsLogger(Type type) => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(ILogger<>);
 
         private static bool IsLoadError(Exception ex) => ex is IOException or TypeLoadException or BadImageFormatException;
 
-        private static object? Argument(ParameterInfo parameter, IServiceProvider services, IConfigurationSection section) =>
-            parameter.ParameterType == typeof(IConfigurationSection)
-                ? section
-                : (IsForHandlers(parameter.ParameterType) ? services.GetService(parameter.ParameterType) : null)
-                    ?? (parameter.HasDefaultValue ? parameter.DefaultValue : null);
+        private static object? Argument(ParameterInfo parameter, IServiceProvider services, IConfiguration configuration, IConfigurationSection section)
+        {
+            Type type = parameter.ParameterType;
+            if (type == typeof(IConfigurationSection))
+            {
+                return section;
+            }
+            if (type == typeof(IConfiguration))
+            {
+                return configuration;
+            }
+            if (IsLogger(type) && services.GetService<ILoggerFactory>() is { } loggers)
+            {
+                // Not the container's: it keeps every logger it makes, and with an ILogger<T> of a handler's class the
+                // handler's assembly, which then could not be unloaded.
+                return Activator.CreateInstance(typeof(Logger<>).MakeGenericType(type.GetGenericArguments()), loggers);
+            }
+            return (IsForHandlers(type) ? services.GetService(type) : null) ?? (parameter.HasDefaultValue ? parameter.DefaultValue : null);
+        }
     }
 }

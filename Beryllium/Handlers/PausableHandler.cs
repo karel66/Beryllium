@@ -1,0 +1,254 @@
+using Beryllium.API;
+
+namespace Beryllium.Handlers
+{
+    /// <summary>
+    /// What a filter's workers call for as long as the service runs, around the filter's handler, which a pause takes away
+    /// and a resume replaces. A worker with an event waits in here during a pause, so its queue, the event stream and
+    /// pending.db go on as usual, and the event it holds stays the first one handed to the new handler.
+    ///
+    /// A handler taken away can be unloaded only when nothing refers to it any more. So nothing here keeps the handler, its
+    /// type or an exception of it: waiting is done in methods that never see it.
+    /// </summary>
+    internal sealed class PausableHandler : IFilterHandler, IAsyncDisposable
+    {
+        private readonly string _filterName;
+        private readonly ILogger _logger;
+        private readonly TimeProvider _time;
+        private readonly Lock _lock = new();
+        private HandlerInUse? _current; // null while paused, and once disposed
+        private TaskCompletionSource _resumed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private Task _ended = Task.CompletedTask; // the handlers taken away so far have ended their calls and are disposed
+        private bool _disposed;
+
+        public PausableHandler(string filterName, IFilterHandler handler, ILogger logger, TimeProvider? time = null)
+        {
+            this._filterName = filterName;
+            this._logger = logger;
+            this._time = time ?? TimeProvider.System;
+            this._current = new HandlerInUse(handler);
+            this.Name = handler.Name;
+        }
+
+        /// <summary>The handler in use, or during a pause the last one.</summary>
+        public string Name { get; private set; }
+
+        public Task HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken) => HandleAsync(change, null, cancellationToken);
+
+        /// <summary>
+        /// Hands the change to the handler in use, waiting for one during a pause. When a pause interrupts the call, the next
+        /// handler gets the change again, marked as <see cref="DirectoryChangeEvent.Replayed"/>; if the first one had
+        /// already returned its records and they were saved, the checkpoint makes the next one only finish writing them back.
+        /// </summary>
+        public async Task HandleAsync(DirectoryChangeEvent change, IWriteBackCheckpoint? checkpoint, CancellationToken cancellationToken)
+        {
+            while (true)
+            {
+                Task resumed;
+                lock (this._lock)
+                {
+                    resumed = this._current is null ? this._resumed.Task : Task.CompletedTask;
+                }
+                await resumed.WaitAsync(cancellationToken);
+
+                switch (await TryCallAsync(change, checkpoint, cancellationToken))
+                {
+                    case CallResult.Done:
+                        return;
+                    case CallResult.Interrupted:
+                        change = change with { Replayed = true };
+                        break;
+                    case CallResult.NoHandler: // paused again since
+                    default:
+                        break;
+                }
+            }
+        }
+
+        private enum CallResult
+        {
+            NoHandler,
+            Done,
+            Interrupted,
+        }
+
+        /// <summary>One call of the handler in use. A method of its own, so that a worker waiting for a resume holds no handler.</summary>
+        private async Task<CallResult> TryCallAsync(DirectoryChangeEvent change, IWriteBackCheckpoint? checkpoint, CancellationToken cancellationToken)
+        {
+            HandlerInUse inUse;
+            lock (this._lock)
+            {
+                if (this._current is not { } current)
+                {
+                    return CallResult.NoHandler;
+                }
+                inUse = current;
+                inUse.Calls++;
+            }
+
+            try
+            {
+                using CancellationTokenSource either = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, inUse.Paused.Token);
+                await inUse.Handler.HandleAsync(change, checkpoint, either.Token);
+                return CallResult.Done;
+            }
+            // Whatever the handler throws once it is cancelled: it did not finish. A stop of the service goes through.
+            catch (Exception) when (inUse.Paused.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                return CallResult.Interrupted;
+            }
+            finally
+            {
+                bool last;
+                lock (this._lock)
+                {
+                    last = --inUse.Calls == 0 && inUse.TakenAway;
+                }
+                if (last)
+                {
+                    await DisposeAsync(inUse);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Takes the handler away: no new calls, and those under way are cancelled. True once they have ended and the handler
+        /// is disposed; false when one goes on after <paramref name="timeout"/> (the handler is then disposed when it ends).
+        /// During a pause it only waits for that again.
+        /// </summary>
+        public async Task<bool> PauseAsync(TimeSpan timeout)
+        {
+            TakeAway();
+            Task ended;
+            lock (this._lock)
+            {
+                ended = this._ended;
+            }
+            try
+            {
+                await ended.WaitAsync(timeout, this._time);
+                return true;
+            }
+            catch (TimeoutException)
+            {
+                return false;
+            }
+        }
+
+        private void TakeAway()
+        {
+            HandlerInUse? inUse;
+            bool idle;
+            lock (this._lock)
+            {
+                inUse = this._current;
+                if (inUse is null)
+                {
+                    return;
+                }
+                this._current = null;
+                if (!this._disposed)
+                {
+                    this._resumed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                }
+                this._ended = Task.WhenAll(this._ended, inUse.Ended.Task); // an earlier one may still be in a call
+                inUse.TakenAway = true;
+                idle = inUse.Calls == 0;
+            }
+
+            // On another thread: what the handler registered for the cancellation, or its disposal, may take its time.
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await inUse.Paused.CancelAsync();
+                }
+                catch (AggregateException ex)
+                {
+                    this._logger.LogError("[{Filter}] {Handler} failed while its calls were cancelled: {Failure}", this._filterName, this.Name, ex.Message);
+                }
+                if (idle)
+                {
+                    await DisposeAsync(inUse);
+                }
+            });
+        }
+
+        /// <summary>The filter's changes go to <paramref name="handler"/> from now on, first those that waited for it.</summary>
+        public async ValueTask ResumeAsync(IFilterHandler handler)
+        {
+            bool taken;
+            lock (this._lock)
+            {
+                taken = !this._disposed && this._current is null;
+                if (taken)
+                {
+                    this._current = new HandlerInUse(handler);
+                    this.Name = handler.Name;
+                    this._resumed.SetResult();
+                }
+            }
+            if (!taken) // the service is stopping
+            {
+                await DisposeAsync(new HandlerInUse(handler));
+            }
+        }
+
+        /// <summary>
+        /// Disposes the handler, after its calls. An error of it is logged, not thrown: it must not keep the other filters
+        /// from pausing, or the service from stopping.
+        /// </summary>
+        private async Task DisposeAsync(HandlerInUse inUse)
+        {
+            try
+            {
+                if (inUse.Handler is IAsyncDisposable asyncDisposable)
+                {
+                    await asyncDisposable.DisposeAsync();
+                }
+                else
+                {
+                    (inUse.Handler as IDisposable)?.Dispose();
+                }
+            }
+            catch (Exception ex)
+            {
+                this._logger.LogError(ex, "[{Filter}] {Handler} failed while it was disposed", this._filterName, inUse.Handler.Name);
+            }
+            finally
+            {
+                _ = inUse.Ended.TrySetResult();
+            }
+        }
+
+        /// <summary>The filter ends: its workers have stopped, so no call is under way.</summary>
+        public async ValueTask DisposeAsync()
+        {
+            lock (this._lock)
+            {
+                this._disposed = true;
+            }
+            TakeAway();
+            Task ended;
+            lock (this._lock)
+            {
+                ended = this._ended;
+            }
+            await ended;
+        }
+
+        /// <summary>A handler and its calls. The counts are read and written under the lock.</summary>
+        private sealed class HandlerInUse(IFilterHandler handler)
+        {
+            public IFilterHandler Handler { get; } = handler;
+
+            public CancellationTokenSource Paused { get; } = new();
+
+            public TaskCompletionSource Ended { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public int Calls { get; set; }
+
+            public bool TakenAway { get; set; }
+        }
+    }
+}

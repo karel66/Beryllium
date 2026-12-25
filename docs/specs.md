@@ -30,6 +30,9 @@
 - Given events left undelivered by an earlier run, when the service starts, then they are delivered in arrival order ahead of any new events, even while the directory cannot be reached.
 - Given a downstream handler call or retry wait already in progress, when the directory event stream drops and reconnects, then ongoing handler deliveries continue uninterrupted without duplicating already-queued work.
 - Given a service stop request, when shutdown begins, then active handler calls are cancelled immediately (waiting up to a short grace period for unresponsive handlers) while unfinished events remain durably queued for the next start.
+- Given a running service, when an administrator pauses the handlers, then calls under way are cancelled, the handler assemblies are unloaded so that their files can be replaced, any that stays loaded is named, and directory changes go on being received and durably queued.
+- Given paused handlers, when an administrator resumes them, then the handlers named by the current settings are loaded and the interrupted and queued changes are delivered in order, or, if anything in the settings is wrong, every problem is reported and the handlers stay paused.
+- Given settings other than a handler's own that changed since the start, when the handlers are resumed, then they are named, without their values, as waiting for a restart.
 ## 8. Directory Reading, Write-Back & Loopback Prevention
 - Given a handler that needs additional context during event processing, when it queries a directory entry, then the service reads the entry's current non-password attributes under the dedicated writer account, treating directory outages as transient retryable errors and directory refusals as explicit read errors.
 - Given handlers that request identifiers from a named policy, when several request at once, a request is retried or its answer is lost, then no identifier is issued twice, although some may be skipped.
@@ -42,3 +45,4 @@
 ## 9. Observability & Administration
 - Given the service is running, when events are processed or errors occur, then structured operational messages and delivered changes are written to size- and time-rolled log files, with optional per-subscription trace logs receiving all entries for that subscription.
 - Given external monitoring or operator inspection, when metrics are collected or the queue-inspection command is run, then the service reports stream connectivity, idle time, queue depths, pending and quarantined counts per subscription, delivery lag, handler outcomes, and write-back outcomes without interrupting live processing.
+- Given the pause and resume commands, when they are run by an account other than an administrator, the system or the service's own, then the service refuses them.

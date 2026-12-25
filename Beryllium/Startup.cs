@@ -1,4 +1,5 @@
 using Beryllium.API;
+using Beryllium.Commands;
 using Beryllium.Diagnostics;
 using Beryllium.Handlers;
 using Beryllium.Ldap;
@@ -104,7 +105,18 @@ namespace Beryllium
             _ = services.AddSingleton(sp => sp.GetRequiredService<IOptions<BerylliumOptions>>().Value);
             _ = services.AddSingleton<EventMonitor>();
             _ = services.AddHostedService(static sp => sp.GetRequiredService<EventMonitor>()); // runs until the service stops
-            _ = services.AddSingleton<IFilterHandlerFactory, FilterHandlerFactory>(); // every filter -> its assembly's handler
+            _ = services.AddSingleton<FilterHandlerFactory>(); // every filter -> its assembly's handler
+            _ = services.AddSingleton<HandlerControl>(); // which --pause and --resume take away and replace
+            _ = services.AddSingleton<IFilterHandlerFactory>(static sp => sp.GetRequiredService<HandlerControl>());
+
+            _ = services.AddHostedService(static sp => new ControlPipeServer(
+                sp.GetRequiredService<BerylliumOptions>().EffectivePendingEventsDirectory,
+                new Dictionary<string, Func<Task<ControlResult>>>
+                {
+                    [ControlCommand.PauseName] = sp.GetRequiredService<HandlerControl>().PauseAsync,
+                    [ControlCommand.ResumeName] = sp.GetRequiredService<HandlerControl>().ResumeAsync,
+                },
+                sp.GetRequiredService<ILogger<ControlPipeServer>>()));
 
             // A stop waits up to 5 s for the event stream to close and 10 s for cancelled workers; keep a margin over that.
             _ = services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(25));
