@@ -308,12 +308,18 @@ namespace Beryllium.Tests
                 await release.Task;
             }), log);
             Task call = handler.HandleAsync(Change(), Ct);
-            await registered.Task.WaitAsync(Soon, Ct);
+            try
+            {
+                await registered.Task.WaitAsync(Soon, Ct);
 
-            Assert.False(await handler.PauseAsync(TimeSpan.FromMilliseconds(100)));
-            await cancelling.Task.WaitAsync(Soon, Ct);
-            await handler.ResumeAsync(new CapturingHandler());
-            release.SetResult();
+                Assert.False(await handler.PauseAsync(TimeSpan.FromMilliseconds(100)));
+                await cancelling.Task.WaitAsync(Soon, Ct);
+                await handler.ResumeAsync(new CapturingHandler());
+            }
+            finally
+            {
+                release.SetResult(); // else the callback holds its thread for 30 s
+            }
             await call.WaitAsync(Soon, Ct);
             await TaskWait.UntilAsync(() => log.Lines.Count > 0);
 
@@ -333,7 +339,7 @@ namespace Beryllium.Tests
         }
 
         /// <summary>Its call ends when it is cancelled, its disposal only with <paramref name="release"/>.</summary>
-        private sealed class HangingDisposeHandler(Task release) : IFilterHandler, IDisposable
+        private sealed class HangingDisposeHandler(Task release) : IFilterHandler
         {
             public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -343,11 +349,15 @@ namespace Beryllium.Tests
                 return Task.Delay(Timeout.Infinite, ct);
             }
 
-            public void Dispose() => release.Wait(TimeSpan.FromSeconds(30));
+            public ValueTask DisposeAsync()
+            {
+                _ = release.Wait(TimeSpan.FromSeconds(30)); // holds its thread, as a Dispose can
+                return ValueTask.CompletedTask;
+            }
         }
 
         /// <summary>Does not look at its token.</summary>
-        private sealed class StubbornHandler : IFilterHandler, IDisposable
+        private sealed class StubbornHandler : IFilterHandler
         {
             public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -361,7 +371,11 @@ namespace Beryllium.Tests
                 return this.Finish.Task;
             }
 
-            public void Dispose() => this.Disposed = true;
+            public ValueTask DisposeAsync()
+            {
+                this.Disposed = true;
+                return ValueTask.CompletedTask;
+            }
         }
     }
 }

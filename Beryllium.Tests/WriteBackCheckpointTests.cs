@@ -181,6 +181,41 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public async Task A_write_back_that_fails_because_of_a_stop_keeps_the_event()
+        {
+            this._directory.Script = static op => op.StartsWith("add ", StringComparison.Ordinal) ? (FakeLdap.Error(LdapException.ServerDown), false) : (null, false);
+            using CancellationTokenSource stop = new();
+            PluginFilterHandler handler = this.Handler(Response);
+            handler.Delay = async (_, _) =>
+            {
+                await stop.CancelAsync();
+                this._pool.Dispose(); // so the next try fails with an error of its own, not as cancelled
+            };
+            Task? handling = null;
+            DelegateFilterHandler watched = new((change, checkpoint, ct) => handling = handler.HandleAsync(change, checkpoint, ct));
+            using (SpoolStore store = new(this._dir, NullLogger.Instance))
+            {
+                EventSpool spool = store.For(Filter.Name);
+                using FilterWorker worker = new(Filter, watched, NullLogger.Instance, stop, spool);
+                worker.Start();
+                worker.Post(Event());
+                await worker.Completion.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+                spool.Flush();
+            }
+
+            _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handling!); // not an error to be judged further up
+            PendingEvent left = Assert.Single(this.Saved());
+            Assert.Equal((3, 1), (left.Records?.Count, left.RecordsDone)); // the modify was done before the add failed
+        }
+
+        private sealed class DelegateFilterHandler(Func<DirectoryChangeEvent, IWriteBackCheckpoint?, CancellationToken, Task> handle) : IFilterHandler
+        {
+            public Task HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken) => handle(change, null, cancellationToken);
+
+            public Task HandleAsync(DirectoryChangeEvent change, IWriteBackCheckpoint? checkpoint, CancellationToken cancellationToken) => handle(change, checkpoint, cancellationToken);
+        }
+
+        [Fact]
         public async Task A_pause_during_the_write_back_finishes_it_without_calling_the_new_handler()
         {
             bool hang = true;

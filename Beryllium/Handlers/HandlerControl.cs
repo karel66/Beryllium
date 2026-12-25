@@ -38,7 +38,7 @@ namespace Beryllium.Handlers
         /// <summary>How long to wait for .NET to unload the assemblies (tests).</summary>
         internal TimeSpan UnloadTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
-        public IFilterHandler Create(FilterOptions filter)
+        public PausableHandler Create(FilterOptions filter)
         {
             PausableHandler handler = new(filter.Name, factory.Create(filter), logger, this._time);
             lock (this._filters)
@@ -212,14 +212,14 @@ namespace Beryllium.Handlers
                     {
                         problems.Add($"Filter \"{filter.Name}\": the constructor of {replacement.HandlerClass} did not finish within the " +
                             $"{this.CreateTimeout.TotalSeconds:0.#} s all handlers have together.");
-                        _ = DisposeWhenCreatedAsync(creating);
+                        _ = DisposeWhenCreatedAsync(creating, filter.Name);
                         break; // no time is left for the others
                     }
                 }
             }
             if (problems.Count > 0)
             {
-                Task[] disposing = [.. created.Select(c => Task.Run(() => DisposeAsync(c.Handler)))];
+                Task[] disposing = [.. created.Select(c => Task.Run(() => PausableHandler.DisposeAsync(c.Handler, c.Filter.Name, logger)))];
                 try
                 {
                     await Task.WhenAll(disposing).WaitAsync(this.DisposeTimeout, this._time);
@@ -282,30 +282,15 @@ namespace Beryllium.Handlers
         }
 
         /// <summary>A handler whose constructor took too long is not used any more, whenever it is done.</summary>
-        private async Task DisposeWhenCreatedAsync(Task<IFilterHandler> creating)
+        private async Task DisposeWhenCreatedAsync(Task<IFilterHandler> creating, string filterName)
         {
             try
             {
-                await DisposeAsync(await creating);
+                await PausableHandler.DisposeAsync(await creating, filterName, logger);
             }
             catch (InvalidOperationException ex)
             {
-                logger.LogWarning("A handler that was given up on failed later: {Failure}", ex.Message);
-            }
-        }
-
-        private async Task DisposeAsync(IFilterHandler handler)
-        {
-            try
-            {
-                if (handler is IAsyncDisposable disposable)
-                {
-                    await disposable.DisposeAsync();
-                }
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "{Handler} failed while it was disposed", handler.Name);
+                logger.LogWarning("[{Filter}] A handler that was given up on failed later: {Failure}", filterName, ex.Message);
             }
         }
     }

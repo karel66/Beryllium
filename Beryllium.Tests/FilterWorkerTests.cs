@@ -67,6 +67,36 @@ namespace Beryllium.Tests
             Assert.True(worker.Completion.Within(TimeSpan.FromSeconds(5)));
         }
 
+        [Fact]
+        public async Task An_event_whose_handler_fails_because_of_a_stop_stays_on_disk()
+        {
+            string folder = Path.Combine(Path.GetTempPath(), "beryllium-worker-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                using SpoolStore store = new(folder, NullLogger.Instance);
+                EventSpool spool = store.For(AllUsers.Name);
+                using CancellationTokenSource stop = new();
+                DelegateHandler handler = new(async (_, _) =>
+                {
+                    await stop.CancelAsync();
+                    throw new IOException("the connection was closed");
+                });
+                using FilterWorker worker = new(AllUsers, handler, NullLogger.Instance, stop, spool);
+                worker.Start();
+                worker.Post(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: "cn=a,ou=users,o=x"), Change(DirectoryChangeType.Add));
+
+                await worker.Completion.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+                spool.Flush();
+
+                Assert.Equal(1, spool.Count);
+                Assert.Null(worker.Fault);
+            }
+            finally
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+        }
+
         /// <summary>Fails on cn=bad in a way the worker itself trips over: its error log line cannot name the handler.</summary>
         private sealed class BrokenHandler : Beryllium.Handlers.IFilterHandler
         {

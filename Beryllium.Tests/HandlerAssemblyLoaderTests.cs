@@ -15,41 +15,51 @@ namespace Beryllium.Tests
     public sealed class HandlerAssemblyLoaderTests : IDisposable
     {
         private readonly string _folder = Path.Combine(Path.GetTempPath(), "beryllium-handlers-" + Guid.NewGuid().ToString("N"));
+        private readonly HandlerAssemblyLoader _loader = new();
+        private readonly List<HandlerLoadContext> _contexts = [];
 
         public HandlerAssemblyLoaderTests() => Directory.CreateDirectory(this._folder);
 
-        public void Dispose() => PluginCopy.Delete(this._folder);
+        public void Dispose()
+        {
+            this._contexts.ForEach(static c => c.Unload());
+            _ = this._loader.Unload();
+            PluginCopy.Delete(this._folder);
+        }
+
+        /// <summary>A load context that is unloaded after the test, so that its files can be deleted.</summary>
+        private HandlerLoadContext Context(string path)
+        {
+            HandlerLoadContext context = HandlerLoadContext.For(path);
+            this._contexts.Add(context);
+            return context;
+        }
 
         [Fact]
         public void The_handler_class_of_the_assembly_is_found_with_the_services_contract()
         {
-            HandlerAssemblyLoader loader = new();
-
-            Type type = loader.Resolve(TestPlugin.Assembly, TestPlugin.Class);
+            Type type = this._loader.Resolve(TestPlugin.Assembly, TestPlugin.Class);
 
             Assert.Equal(TestPlugin.Class, type.FullName);
             // The plugin folder has its own Beryllium.API.dll, but the service's is used, so the class is a handler here.
             Assert.True(typeof(IDirectoryChangeHandler).IsAssignableFrom(type));
             Assert.Same(typeof(IDirectoryChangeHandler).Assembly, type.GetInterfaces().Single(static i => i.Name == nameof(IDirectoryChangeHandler)).Assembly);
-            Assert.Null(loader.Problem(TestPlugin.Assembly, TestPlugin.Class));
+            Assert.Null(this._loader.Problem(TestPlugin.Assembly, TestPlugin.Class));
         }
 
         [Fact]
         public void An_assembly_is_loaded_once_for_every_filter_naming_it()
         {
-            HandlerAssemblyLoader loader = new();
             string sameFile = Path.Combine(TestPlugin.Folder.ToUpperInvariant(), "..", Path.GetFileName(TestPlugin.Folder), "Beryllium.Tests.Plugin.dll");
 
-            Assert.Same(loader.Resolve(TestPlugin.Assembly, TestPlugin.Class), loader.Resolve($" {sameFile} ", $" {TestPlugin.Class} "));
+            Assert.Same(this._loader.Resolve(TestPlugin.Assembly, TestPlugin.Class), this._loader.Resolve($" {sameFile} ", $" {TestPlugin.Class} "));
         }
 
         [Fact]
         public void Each_filter_gets_the_class_it_names_from_an_assembly_with_several()
         {
-            HandlerAssemblyLoader loader = new();
-
-            Type first = loader.Resolve(typeof(First).Assembly.Location, typeof(First).FullName);
-            Type second = loader.Resolve(typeof(Second).Assembly.Location, typeof(Second).FullName);
+            Type first = this._loader.Resolve(typeof(First).Assembly.Location, typeof(First).FullName);
+            Type second = this._loader.Resolve(typeof(Second).Assembly.Location, typeof(Second).FullName);
 
             Assert.Equal(typeof(First).FullName, first.FullName);
             Assert.Equal(typeof(Second).FullName, second.FullName);
@@ -63,7 +73,7 @@ namespace Beryllium.Tests
             Environment.SetEnvironmentVariable(variable, TestPlugin.Folder);
             try
             {
-                Assert.Null(new HandlerAssemblyLoader().Problem($@"%{variable}%\Beryllium.Tests.Plugin.dll", TestPlugin.Class));
+                Assert.Null(this._loader.Problem($@"%{variable}%\Beryllium.Tests.Plugin.dll", TestPlugin.Class));
             }
             finally
             {
@@ -74,7 +84,7 @@ namespace Beryllium.Tests
         [Fact]
         public void A_library_the_handler_brings_is_its_own_even_when_the_service_has_it_too()
         {
-            HandlerLoadContext context = HandlerLoadContext.For(this.Bring("Novell.Directory.Ldap.NETStandard"));
+            HandlerLoadContext context = this.Context(this.Bring("Novell.Directory.Ldap.NETStandard"));
 
             Assembly loaded = context.LoadFromAssemblyName(new AssemblyName("Novell.Directory.Ldap.NETStandard"));
 
@@ -85,7 +95,7 @@ namespace Beryllium.Tests
         [Fact]
         public void A_shared_library_is_the_services_even_when_the_handler_brings_its_own()
         {
-            HandlerLoadContext context = HandlerLoadContext.For(this.Bring("Microsoft.Extensions.Logging.Abstractions", "Beryllium.API"));
+            HandlerLoadContext context = this.Context(this.Bring("Microsoft.Extensions.Logging.Abstractions", "Beryllium.API"));
 
             Assert.Same(typeof(ILogger).Assembly, context.LoadFromAssemblyName(new AssemblyName("Microsoft.Extensions.Logging.Abstractions")));
             Assert.Same(typeof(IDirectoryChangeHandler).Assembly, context.LoadFromAssemblyName(new AssemblyName("Beryllium.API")));
@@ -96,7 +106,7 @@ namespace Beryllium.Tests
         [InlineData("Beryllium.API")]
         public void A_handler_built_against_a_newer_shared_library_is_refused_rather_than_given_its_own_copy(string library)
         {
-            HandlerLoadContext context = HandlerLoadContext.For(this.Bring(library));
+            HandlerLoadContext context = this.Context(this.Bring(library));
 
             FileLoadException ex = Assert.Throws<FileLoadException>(() => context.LoadFromAssemblyName(new AssemblyName($"{library}, Version=99.0.0.0")));
 
@@ -112,7 +122,7 @@ namespace Beryllium.Tests
             PersistedAssemblyBuilder library = new(new AssemblyName(Library), typeof(object).Assembly);
             _ = library.DefineDynamicModule("m").DefineType("Something", TypeAttributes.Public).CreateType();
             library.Save(Path.Combine(this._folder, Library + ".dll"));
-            HandlerLoadContext context = HandlerLoadContext.For(plugin);
+            HandlerLoadContext context = this.Context(plugin);
 
             Assembly loaded = context.LoadFromAssemblyName(new AssemblyName(Library));
 
@@ -148,7 +158,7 @@ namespace Beryllium.Tests
 
             Assert.Equal("HandlerAssembly", setting);
             Assert.StartsWith($"\"{assembly}\" is not a full path", text);
-            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => new HandlerAssemblyLoader().Resolve(assembly, TestPlugin.Class));
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => this._loader.Resolve(assembly, TestPlugin.Class));
             Assert.Equal($"HandlerAssembly: {text}", ex.Message);
         }
 
@@ -247,9 +257,9 @@ namespace Beryllium.Tests
             Assert.StartsWith($"{path} does not load: ", Problem(path, TestPlugin.Class).Text);
         }
 
-        private static (string Setting, string Text) Problem(string? assembly, string? handlerClass)
+        private (string Setting, string Text) Problem(string? assembly, string? handlerClass)
         {
-            (string Setting, string Text)? problem = new HandlerAssemblyLoader().Problem(assembly, handlerClass);
+            (string Setting, string Text)? problem = this._loader.Problem(assembly, handlerClass);
             Assert.NotNull(problem);
             return problem.Value;
         }

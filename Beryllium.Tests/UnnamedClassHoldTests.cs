@@ -1,4 +1,5 @@
 using Beryllium.API;
+using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
@@ -23,7 +24,7 @@ namespace Beryllium.Tests
         private FilterPipeline Pipeline(string name, DelegateHandler? handler = null)
         {
             FilterOptions filter = new() { Name = name, BaseDn = "o=x", ObjectClass = ["inetOrgPerson"] };
-            return new FilterPipeline(filter, handler ?? new DelegateHandler(), NullLogger.Instance, this._stop);
+            return new FilterPipeline(filter, new PausableHandler(name, handler ?? new DelegateHandler(), NullLogger.Instance), NullLogger.Instance, this._stop);
         }
 
         private static EdirEvent Event(EdirEventType type, string dn, string objectClass = "", string? newDn = null) =>

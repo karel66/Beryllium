@@ -241,10 +241,9 @@ namespace Beryllium.Tests
                 return Task.CompletedTask;
             });
             Task<int> command = RunAsync();
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
-
             try
             {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
                 await server.StopAsync(Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct);
             }
             finally

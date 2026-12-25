@@ -10,7 +10,7 @@ namespace Beryllium.Handlers
     /// A handler taken away can be unloaded only when nothing refers to it any more. So nothing here keeps the handler, its
     /// type or an exception of it: waiting is done in methods that never see it.
     /// </summary>
-    internal sealed class PausableHandler : IFilterHandler, IAsyncDisposable
+    public sealed class PausableHandler : IFilterHandler
     {
         private readonly string _filterName;
         private readonly ILogger _logger;
@@ -201,30 +201,26 @@ namespace Beryllium.Handlers
             }
         }
 
-        /// <summary>
-        /// Disposes the handler, after its calls. An error of it is logged, not thrown: it must not keep the other filters
-        /// from pausing, or the service from stopping.
-        /// </summary>
+        /// <summary>Disposes the handler, after its calls.</summary>
         private async Task DisposeAsync(HandlerInUse inUse)
+        {
+            await DisposeAsync(inUse.Handler, this._filterName, this._logger);
+            _ = inUse.Ended.TrySetResult();
+        }
+
+        /// <summary>
+        /// Disposes a filter's handler. An error of it is logged, not thrown: it must not keep the other filters from
+        /// pausing, or the service from stopping.
+        /// </summary>
+        internal static async Task DisposeAsync(IFilterHandler handler, string filterName, ILogger logger)
         {
             try
             {
-                if (inUse.Handler is IAsyncDisposable asyncDisposable)
-                {
-                    await asyncDisposable.DisposeAsync();
-                }
-                else
-                {
-                    (inUse.Handler as IDisposable)?.Dispose();
-                }
+                await handler.DisposeAsync();
             }
             catch (Exception ex)
             {
-                this._logger.LogError(ex, "[{Filter}] {Handler} failed while it was disposed", this._filterName, inUse.Handler.Name);
-            }
-            finally
-            {
-                _ = inUse.Ended.TrySetResult();
+                logger.LogError(ex, "[{Filter}] {Handler} failed while it was disposed", filterName, handler.Name);
             }
         }
 

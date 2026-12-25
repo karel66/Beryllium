@@ -1,5 +1,6 @@
 using Beryllium.API;
 using Beryllium.Diagnostics;
+using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
@@ -167,7 +168,7 @@ namespace Beryllium.Tests
         public void Queue_depths_and_stream_state_follow_the_session()
         {
             using CancellationTokenSource session = new();
-            DelegateHandler handler = new();
+            PausableHandler handler = new(Users.Name, new DelegateHandler(), NullLogger.Instance);
             FilterPipeline pipeline = new(Users, handler, NullLogger.Instance, session);
             // Its worker is not started, so the event stays queued.
             pipeline.Deliver(Mail("cn=c,ou=users,o=x", "3"));

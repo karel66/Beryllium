@@ -70,7 +70,7 @@ namespace Beryllium.Tests
             };
             RecordingLogger<EventMonitor> logger = new();
             EventMonitor monitor = new(options, new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
-                new DelegateHandlerFactory(f => f.Name == "first" ? new ThrowingDisposeHandler() : second), logger);
+                new DelegateHandlerFactory(f => f.Name == "first" ? new ThrowingDisposeHandler() : second) { Logger = logger }, logger);
 
             await monitor.RunAsync(new CancellationToken(canceled: true));
 

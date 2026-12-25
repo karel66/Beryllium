@@ -230,6 +230,26 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public async Task A_new_handler_that_fails_to_dispose_is_logged_with_its_filter()
+        {
+            (HandlerControl control, _) = Start(
+                ServiceFolder.Filter("users", this._plugin.Assembly, Echo), ServiceFolder.Filter("groups", this._other.Assembly, Echo));
+            _ = await control.PauseAsync();
+            JsonNode users = this._folder!.Filters[0]!, groups = this._folder.Filters[1]!;
+            users["HandlerClass"] = Marking;
+            users["Disposed"] = Path.Combine(this._other.Folder, "missing", "file"); // which its Dispose cannot write
+            groups["HandlerClass"] = Marking;
+            groups["Fail"] = "no licence";
+            this._folder.Save();
+
+            Assert.Equal(2, (await control.ResumeAsync()).ExitCode);
+
+            string log = Assert.Single(Directory.GetFiles(this._folder.File("logs")));
+            using StreamReader reader = new(new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+            Assert.Contains($"[users] {Marking} failed while it was disposed", await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
+        }
+
+        [Fact]
         public async Task A_new_handler_still_being_disposed_is_named_by_its_own_filter()
         {
             await File.WriteAllTextAsync(this._until, "", TestContext.Current.CancellationToken);

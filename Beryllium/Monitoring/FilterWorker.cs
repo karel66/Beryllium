@@ -163,7 +163,7 @@ namespace Beryllium.Monitoring
                         this._spool?.Remove(e);
                         pause = Backoff.First;
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                    catch (Exception ex) when (!ct.IsCancellationRequested)
                     {
                         // A fault of the worker itself (a handler's errors are caught in ProcessAsync). Nothing would
                         // replace a stopped worker, so the lane goes on with its next event, after a pause that grows while
@@ -177,8 +177,13 @@ namespace Beryllium.Monitoring
                     }
                 }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            catch (Exception ex) when (ct.IsCancellationRequested)
             {
+                // Whatever the error is: the event was not finished, so it stays on disk for the next run.
+                if (ex is not OperationCanceledException)
+                {
+                    this._logger.LogInformation("[{Filter}] {Worker} was stopped during an event, which failed ({Failure})", this._filter.Name, this.Name, ex.Message);
+                }
             }
         }
 
@@ -206,9 +211,10 @@ namespace Beryllium.Monitoring
                 SpoolCheckpoint? checkpoint = this._spool is { } spool && e.Sequence > 0 ? new SpoolCheckpoint(this, spool, e) : null;
                 await this._handler.HandleAsync(change, checkpoint, ct);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                // Includes a handler's own timeouts (TaskCanceledException): only the service stopping stops the worker.
+                // Includes a handler's own timeouts (TaskCanceledException): only the service stopping stops the worker. An error
+                // during a stop may come from the stop, so it goes on to RunAsync, which keeps the event.
                 this._logger.LogError(ex, "[{Filter}] {Handler} failed for {ChangeType} {Dn}",
                     this._filter.Name, this._handler.Name, change.ChangeType, change.Dn);
             }

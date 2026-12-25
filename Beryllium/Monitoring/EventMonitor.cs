@@ -152,7 +152,7 @@ namespace Beryllium.Monitoring
         {
             foreach (FilterOptions filter in this._options.Filters)
             {
-                IFilterHandler handler = this._handlerFactory.Create(filter);
+                PausableHandler handler = this._handlerFactory.Create(filter);
                 pipelines.Add(new FilterPipeline(filter, handler, this._logger, workerStop, store?.For(filter.Name), this._time));
                 this._logger.LogInformation("[{Filter}] Handled by {Handler}", filter.Name, handler.Name);
             }

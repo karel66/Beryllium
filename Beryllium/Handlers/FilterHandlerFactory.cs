@@ -10,7 +10,7 @@ namespace Beryllium.Handlers
     /// (<c>Beryllium:Filters:N</c>, the one with its name) as <c>IConfigurationSection</c>; <see cref="HandlerConstructor"/> picks the constructor.
     /// One instance per filter lives until the service stops or the handlers are paused (<see cref="HandlerControl"/>).
     /// </summary>
-    public sealed class FilterHandlerFactory(IServiceProvider services, HandlerAssemblyLoader loader, IConfiguration configuration) : IFilterHandlerFactory
+    public sealed class FilterHandlerFactory(IServiceProvider services, HandlerAssemblyLoader loader, IConfiguration configuration)
     {
         public IFilterHandler Create(FilterOptions filter)
         {

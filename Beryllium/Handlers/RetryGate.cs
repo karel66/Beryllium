@@ -64,7 +64,7 @@ namespace Beryllium.Handlers
                             }
                             long generation = this._generation;
                             Task changed = this._changed.Task;
-                            wait = WaitOpenAsync(delay(remaining, cancellationToken), changed, () => waitedFor = generation);
+                            wait = WaitOpenAsync(token => delay(remaining, token), changed, () => waitedFor = generation, cancellationToken);
                             break;
                         default: // Probing: wait for its answer
                             wait = this._changed.Task.WaitAsync(cancellationToken);
@@ -75,13 +75,17 @@ namespace Beryllium.Handlers
             }
         }
 
-        private static async Task WaitOpenAsync(Task delay, Task changed, Action waitedOut)
+        private static async Task WaitOpenAsync(Func<CancellationToken, Task> delay, Task changed, Action waitedOut, CancellationToken cancellationToken)
         {
-            if (await Task.WhenAny(delay, changed) == delay)
+            using CancellationTokenSource stopWaiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            Task waiting = delay(stopWaiting.Token);
+            if (await Task.WhenAny(waiting, changed) == waiting)
             {
-                await delay; // throws when cancelled
+                await waiting; // throws when cancelled
                 waitedOut();
+                return;
             }
+            await stopWaiting.CancelAsync(); // else its timer would run on, for up to the longest retry delay
         }
 
         /// <summary>

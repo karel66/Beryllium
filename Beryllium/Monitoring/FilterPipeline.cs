@@ -18,8 +18,7 @@ namespace Beryllium.Monitoring
     internal sealed class FilterPipeline : IQueueGauge, IAsyncDisposable
     {
         private readonly FilterOptions _filter;
-        private readonly IFilterHandler _handler;
-        private readonly ILogger _logger;
+        private readonly PausableHandler _handler;
         private readonly EventSpool? _spool;
         private readonly HashSet<string>? _monitored; // null: every attribute
         private readonly HashSet<string>? _classes; // null: every object class
@@ -28,13 +27,12 @@ namespace Beryllium.Monitoring
         /// <param name="stop">Cancelled to stop the workers (the service stops).</param>
         /// <param name="spool">Keeps the filter's events on disk until handled (null: in memory only).</param>
         /// <param name="time">For the workers' pauses.</param>
-        public FilterPipeline(FilterOptions filter, IFilterHandler handler, ILogger logger, CancellationTokenSource stop,
+        public FilterPipeline(FilterOptions filter, PausableHandler handler, ILogger logger, CancellationTokenSource stop,
             EventSpool? spool = null, TimeProvider? time = null)
         {
             this.Name = filter.Name;
             this._filter = filter;
             this._handler = handler;
-            this._logger = logger;
             this._spool = spool;
             this._monitored = filter.Attributes.Count == 0 || filter.Attributes.Contains("*")
                 ? null
@@ -129,10 +127,8 @@ namespace Beryllium.Monitoring
         public Task Completion => Task.WhenAll(this._workers.Select(static w => w.Completion));
 
         /// <summary>
-        /// Disposes the workers that have stopped and the handler, unless a worker is still inside it: disposing it then
-        /// would pull resources from under it. A <see cref="PausableHandler"/> sees to that itself: the worker may be stuck in a
-        /// handler that was replaced, and the one in use now is disposed all the same. An error of the handler is logged, not thrown: it must not keep the other
-        /// filters, or pending.db, from closing.
+        /// Disposes the workers that have stopped, and the handler. That a worker may still be inside it, and that it may fail,
+        /// is seen to by <see cref="PausableHandler"/>.
         /// </summary>
         public async ValueTask DisposeAsync()
         {
@@ -141,30 +137,7 @@ namespace Beryllium.Monitoring
                 worker.Dispose();
             }
 
-            if (this._workers.Any(static w => w.IsAlive))
-            {
-                this._logger.LogWarning("[{Filter}] Handler still running at shutdown; not disposed", this.Name);
-                if (this._handler is not PausableHandler)
-                {
-                    return;
-                }
-            }
-
-            try
-            {
-                if (this._handler is IAsyncDisposable asyncDisposable)
-                {
-                    await asyncDisposable.DisposeAsync();
-                }
-                else
-                {
-                    (this._handler as IDisposable)?.Dispose();
-                }
-            }
-            catch (Exception ex)
-            {
-                this._logger.LogError(ex, "[{Filter}] {Handler} failed while it was disposed", this.Name, this._handler.Name);
-            }
+            await this._handler.DisposeAsync();
         }
 
         /// <summary>

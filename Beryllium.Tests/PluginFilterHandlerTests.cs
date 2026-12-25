@@ -225,6 +225,26 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public async Task A_worker_that_need_not_wait_any_longer_leaves_no_timer_behind()
+        {
+            RetryGate gate = new(TimeSpan.FromSeconds(300)) { Time = new FakeTimeProvider(), Random = () => 0.5 };
+            CancellationToken ct = TestContext.Current.CancellationToken;
+            CancellationToken ofTheWait = default;
+            Task Forever(TimeSpan wait, CancellationToken token)
+            {
+                ofTheWait = token;
+                return Task.Delay(Timeout.Infinite, token);
+            }
+            _ = gate.Failed(await gate.EnterAsync(Forever, ct), null);
+            Task<RetryGate.Pass> waiting = gate.EnterAsync(Forever, ct);
+
+            Assert.True(gate.Succeeded());
+
+            Assert.False((await waiting.WaitAsync(TimeSpan.FromSeconds(5), ct)).IsProbe);
+            Assert.True(ofTheWait.IsCancellationRequested);
+        }
+
+        [Fact]
         public async Task A_longer_retry_after_from_the_same_wave_makes_the_wait_longer()
         {
             FakeTimeProvider clock = new();

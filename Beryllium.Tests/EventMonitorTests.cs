@@ -27,6 +27,16 @@ namespace Beryllium.Tests
             }
         }
 
+        /// <summary>Stops the monitor when the test failed before it did, so that pending.db is closed and its folder can be deleted.</summary>
+        private sealed class Stopping(CancellationTokenSource stop, Task run) : IAsyncDisposable
+        {
+            public async ValueTask DisposeAsync()
+            {
+                await stop.CancelAsync();
+                _ = await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(5))); // throws nothing, which would hide the test's own error
+            }
+        }
+
         [Fact]
         public async Task Stopping_the_service_cancels_a_retrying_handler_at_once_and_keeps_events_on_disk()
         {
@@ -57,6 +67,7 @@ namespace Beryllium.Tests
             };
 
             Task run = monitor.RunAsync(stop.Token);
+            await using Stopping stopping = new(stop, run);
             await enteredFirst.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
             Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
@@ -174,6 +185,7 @@ namespace Beryllium.Tests
             };
 
             Task run = monitor.RunAsync(stop.Token);
+            await using Stopping stopping = new(stop, run);
             await enteredFirst.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
             first!.TryComplete(); // the stream drops while the handler is busy
             await bothDone.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
@@ -208,7 +220,7 @@ namespace Beryllium.Tests
             await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         }
 
-        private sealed class MeetingHandler : IFilterHandler, IAsyncDisposable
+        private sealed class MeetingHandler : IFilterHandler
         {
             private readonly TaskCompletionSource _both = new(TaskCreationOptions.RunContinuationsAsynchronously);
             private int _disposing;
@@ -398,11 +410,11 @@ namespace Beryllium.Tests
                 Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", Workers = workers }],
             };
             TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            using ManualResetEventSlim release = new();
+            TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
             DelegateHandler handler = new((_, _) =>
             {
                 entered.TrySetResult();
-                release.Wait(TimeSpan.FromSeconds(30), CancellationToken.None); // ignores its cancellation token
+                _ = release.Task.Wait(TimeSpan.FromSeconds(30), CancellationToken.None); // ignores its cancellation token
                 return Task.CompletedTask;
             });
 
@@ -433,7 +445,7 @@ namespace Beryllium.Tests
             }
             finally
             {
-                release.Set();
+                release.SetResult();
             }
         }
 
@@ -469,6 +481,7 @@ namespace Beryllium.Tests
             };
 
             Task run = monitor.RunAsync(stop.Token);
+            await using Stopping stopping = new(stop, run);
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
             // The handler may be entered before the reader has read the other events and the second one is saved and queued.
@@ -1025,6 +1038,7 @@ namespace Beryllium.Tests
             };
 
             Task run = monitor.RunAsync(stop.Token);
+            await using Stopping stopping = new(stop, run);
             DirectoryChangeEvent change = await handled.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
             await stop.CancelAsync();
             await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);

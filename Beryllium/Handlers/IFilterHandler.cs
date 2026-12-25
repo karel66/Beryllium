@@ -7,7 +7,7 @@ namespace Beryllium.Handlers
     /// (see <see cref="FilterHandlerFactory"/>), around the filter's own <see cref="IDirectoryChangeHandler"/>; the tests
     /// plug in their own. Called from the filter's workers, one change per entry at a time, in that entry's order.
     /// </summary>
-    public interface IFilterHandler
+    public interface IFilterHandler : IAsyncDisposable
     {
         Task HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken);
 
@@ -20,5 +20,8 @@ namespace Beryllium.Handlers
 
         /// <summary>What the log calls the handler: the class that does the work, not a wrapper around it.</summary>
         string Name => GetType().Name;
+
+        /// <summary>Handlers with nothing to dispose need not implement it.</summary>
+        ValueTask IAsyncDisposable.DisposeAsync() => ValueTask.CompletedTask;
     }
 }

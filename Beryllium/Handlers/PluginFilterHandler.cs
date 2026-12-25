@@ -27,7 +27,7 @@ namespace Beryllium.Handlers
     /// (<see cref="IWriteBackCheckpoint"/>), so a stop during the write-back finishes it after the restart without calling
     /// the handler again; records that set a password attribute are not saved, since password values never go to disk.
     /// </summary>
-    public sealed class PluginFilterHandler : IFilterHandler, IAsyncDisposable
+    public sealed class PluginFilterHandler : IFilterHandler
     {
         private readonly FilterOptions _filter;
         private readonly IDirectoryChangeHandler _handler;
@@ -248,6 +248,14 @@ namespace Beryllium.Handlers
                 // is not handed over again; the records not applied by now are lost, and the log says so.
                 this._logger.LogError(ex, "[{Filter}] Write-back for {ChangeType} {Dn} ({DeliveryId}) failed unexpectedly; records not applied by now are not tried again.",
                     this._filter.Name, change.ChangeType, change.Dn, change.DeliveryId);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Stopped (the service, or a pause of the handlers), and the connection failed because of it: the write-back is
+                // not finished, whatever the error, so the event must not count as handled.
+                this._logger.LogInformation("[{Filter}] Write-back for {ChangeType} {Dn} ({DeliveryId}) was stopped and failed ({Failure}). It goes on later.",
+                    this._filter.Name, change.ChangeType, change.Dn, change.DeliveryId, LdapErrors.Describe(ex));
+                throw new OperationCanceledException(cancellationToken);
             }
         }
 

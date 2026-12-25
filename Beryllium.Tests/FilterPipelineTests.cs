@@ -6,6 +6,7 @@ using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
 
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Beryllium.Tests
@@ -50,7 +51,11 @@ namespace Beryllium.Tests
         }
 
         private static FilterPipeline Pipeline(IFilterHandler handler, CancellationTokenSource session, EventSpool? spool = null) =>
-            new(Users, handler, NullLogger.Instance, session, spool);
+            new(Users, Pausable(handler), NullLogger.Instance, session, spool);
+
+        /// <summary>The handler as the service gives it to a pipeline.</summary>
+        private static PausableHandler Pausable(IFilterHandler handler, ILogger? logger = null) =>
+            handler as PausableHandler ?? new(Users.Name, handler, logger ?? NullLogger.Instance) { EarlierTimeout = TimeSpan.FromMilliseconds(100) };
 
         /// <summary>Entries that land on different lanes, so the test does not depend on what the hash happens to pick.</summary>
         private static (string A, string B) DnsOnDifferentLanes()
@@ -78,7 +83,7 @@ namespace Beryllium.Tests
             using CancellationTokenSource stop = new();
             RecordingLogger<EventMonitor> logger = new();
             StuckHandler handler = new();
-            FilterPipeline pipeline = new(Users, handler, logger, stop);
+            FilterPipeline pipeline = new(Users, Pausable(handler, logger), logger, stop);
             pipeline.Start();
             pipeline.Post(ValueEvent("cn=a,ou=users,o=x", "1"), Mail("cn=a,ou=users,o=x", "1"));
             await handler.Inside.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
@@ -87,7 +92,7 @@ namespace Beryllium.Tests
 
             await pipeline.DisposeAsync();
             Assert.False(handler.Disposed);
-            Assert.Contains(logger.Lines, static l => l.Message.Contains("still running at shutdown; not disposed", StringComparison.Ordinal));
+            Assert.Contains(logger.Lines, static l => l.Message.Contains("still in a call", StringComparison.Ordinal));
 
             handler.Release.SetResult();
             await pipeline.Completion.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
@@ -112,13 +117,13 @@ namespace Beryllium.Tests
             using CancellationTokenSource stop = new();
             RecordingLogger<EventMonitor> logger = new();
 
-            await new FilterPipeline(Users, new AsyncDisposableHandler { Error = new InvalidOperationException("dispose failed") }, logger, stop).DisposeAsync();
+            await new FilterPipeline(Users, Pausable(new AsyncDisposableHandler { Error = new InvalidOperationException("dispose failed") }, logger), logger, stop).DisposeAsync();
 
             LogLine line = Assert.Single(logger.Lines);
             Assert.Equal(("dispose failed", Users.Name), (line.Exception?.Message, line.Filter));
         }
 
-        private sealed class AsyncDisposableHandler : IFilterHandler, IAsyncDisposable
+        private sealed class AsyncDisposableHandler : IFilterHandler
         {
             public Exception? Error { get; init; }
 
@@ -161,7 +166,7 @@ namespace Beryllium.Tests
             await pipeline.Completion.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         }
 
-        private sealed class StuckHandler : IFilterHandler, IDisposable
+        private sealed class StuckHandler : IFilterHandler
         {
             public TaskCompletionSource Inside { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -175,7 +180,11 @@ namespace Beryllium.Tests
                 return this.Release.Task;
             }
 
-            public void Dispose() => this.Disposed = true;
+            public ValueTask DisposeAsync()
+            {
+                this.Disposed = true;
+                return ValueTask.CompletedTask;
+            }
         }
 
         [Fact]
@@ -280,7 +289,7 @@ namespace Beryllium.Tests
             FilterOptions filter = new() { Name = "users", BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson", "Person"] };
             using CancellationTokenSource session = new();
 
-            Assert.Equal(taken, new FilterPipeline(filter, new DelegateHandler(), NullLogger.Instance, session).Accepts(Mail(dn, "1"), objectClass));
+            Assert.Equal(taken, new FilterPipeline(filter, Pausable(new DelegateHandler()), NullLogger.Instance, session).Accepts(Mail(dn, "1"), objectClass));
             Assert.True(Pipeline(new DelegateHandler(), session).Accepts(Mail(dn, "1"), objectClass)); // no classes: every entry
         }
 
