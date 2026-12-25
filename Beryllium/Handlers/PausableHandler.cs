@@ -30,6 +30,9 @@ namespace Beryllium.Handlers
             this.Name = handler.Name;
         }
 
+        /// <summary>How long a stop waits for handlers that were taken away before it (tests).</summary>
+        internal TimeSpan EarlierTimeout { get; init; } = TimeSpan.FromSeconds(5);
+
         /// <summary>The handler in use, or during a pause the last one.</summary>
         public string Name { get; private set; }
 
@@ -221,20 +224,31 @@ namespace Beryllium.Handlers
             }
         }
 
-        /// <summary>The filter ends: its workers have stopped, so no call is under way.</summary>
+        /// <summary>
+        /// The filter ends: its workers have stopped, so no call is under way. Waits for the handler in use to be disposed,
+        /// but only <see cref="EarlierTimeout"/> for those taken away before: one that hangs must not keep the other filters
+        /// and pending.db from closing.
+        /// </summary>
         public async ValueTask DisposeAsync()
         {
+            Task earlier, current;
             lock (this._lock)
             {
                 this._disposed = true;
+                earlier = this._ended;
+                current = this._current?.Ended.Task ?? Task.CompletedTask;
             }
             TakeAway();
-            Task ended;
-            lock (this._lock)
+            await current;
+            try
             {
-                ended = this._ended;
+                await earlier.WaitAsync(this.EarlierTimeout, this._time);
             }
-            await ended;
+            catch (TimeoutException)
+            {
+                this._logger.LogWarning("[{Filter}] A handler that was replaced, or taken away by a pause, is still not disposed; the service stops without waiting for it",
+                    this._filterName);
+            }
         }
 
         /// <summary>A handler and its calls. The counts are read and written under the lock.</summary>

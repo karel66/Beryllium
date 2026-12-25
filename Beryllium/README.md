@@ -288,9 +288,14 @@ C:\Services\Beryllium\Beryllium.exe --resume
 - **A restart ends the pause**: it is not remembered, so the service then loads the handlers its settings name.
 - **New filters**: a filter added to the settings does not run until a restart, but a resume checks its handler too, which
   locks that file until the next pause.
+- **Never unloaded**: a handler with a mixed (C++/CLI) library in its folder. .NET refuses to load such a library in a way that
+  can be unloaded, so the pause names the library, and a new version always needs another folder.
+- **Handlers that hang**: the constructors of the new handlers have 30 seconds together. If one takes longer the resume is
+  refused and names its filter.
 - **Who may**: administrators, SYSTEM and the account the service runs as. The commands reach the service over a named pipe
   whose name comes from `PendingEventsDirectory`, which they read from the settings files like `--pending`: they do not see one
-  given on the service's own command line, nor find a service started with another folder.
+  given on the service's own command line, nor find a service started with another folder. If another process has taken the
+  pipe's name, the command refuses its answer and names the account; the service takes the name once it is free.
 - **Exit codes**: 0 done; 1 paused, but an assembly is still loaded or a call goes on; 2 refused, no service found, or no access.
 
 ### Issuing IDs

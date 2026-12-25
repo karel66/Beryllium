@@ -22,9 +22,11 @@ namespace Beryllium.Commands
 
         /// <summary>
         /// Sends the command <paramref name="name"/> and prints the answer. It takes no arguments: any is refused, never
-        /// ignored. Returns the exit code: 0 done, 1 paused but something is still loaded, 2 not done.
+        /// ignored. The answer is taken only from a pipe of one of the <paramref name="serviceAccounts"/> (tests; else
+        /// <see cref="ControlPipe.ServiceAccounts"/>). Returns the exit code: 0 done, 1 paused but something is still loaded, 2 not done.
         /// </summary>
-        public static int Run(string name, string[] args, TextWriter output, TextWriter error, IConfiguration? configuration = null)
+        public static int Run(string name, string[] args, TextWriter output, TextWriter error, IConfiguration? configuration = null,
+            IReadOnlySet<SecurityIdentifier>? serviceAccounts = null)
         {
             if (args.Length > 0)
             {
@@ -48,7 +50,7 @@ namespace Beryllium.Commands
 
             try
             {
-                if (AskAsync(ControlPipe.NameFor(directory), name).GetAwaiter().GetResult() is not { } result)
+                if (AskAsync(ControlPipe.NameFor(directory), name, serviceAccounts ?? ControlPipe.ServiceAccounts()).GetAwaiter().GetResult() is not { } result)
                 {
                     error.WriteLine("The service ended the connection without an answer; see its log.");
                     return ControlResult.Refused;
@@ -80,12 +82,19 @@ namespace Beryllium.Commands
             return ControlResult.Refused;
         }
 
-        private static async Task<ControlResult?> AskAsync(string pipeName, string request)
+        private static async Task<ControlResult?> AskAsync(string pipeName, string request, IReadOnlySet<SecurityIdentifier> serviceAccounts)
         {
             // Identification: another process may have taken the name while the service was stopped. It may see who asks, but
             // not act as the administrator, which Windows lets the other end of a pipe do unless told otherwise.
             await using NamedPipeClientStream pipe = new(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
             await pipe.ConnectAsync(ConnectTimeout, CancellationToken.None);
+            // The accounts were looked up before: that may take a while in a domain, and the service waits only so long for the request.
+            SecurityIdentifier? owner = (SecurityIdentifier?)pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier));
+            if (owner is null || !serviceAccounts.Contains(owner))
+            {
+                return new ControlResult(ControlResult.Refused, [$"Nothing was done: the service's pipe is held by another process, of the account {owner}. " +
+                    "Once that process has ended, the service takes the pipe within a minute."]);
+            }
             using CancellationTokenSource limit = new(AnswerTimeout);
             await pipe.WriteAsync(Encoding.UTF8.GetBytes(request + "\n"), limit.Token);
             using StreamReader reader = new(pipe, Encoding.UTF8, leaveOpen: true);

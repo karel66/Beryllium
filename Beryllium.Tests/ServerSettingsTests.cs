@@ -20,6 +20,32 @@ namespace Beryllium.Tests
             """);
         }
 
+        [Fact]
+        public void The_commands_say_where_the_file_is_wrong_but_not_what_is_in_it()
+        {
+            string file = Path.Combine(this._root, "config", "appsettings.json");
+            _ = Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, "{ \"Beryllium\": {\n \"Password\": tSecret1 } }");
+
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => Program.LoadServiceConfiguration(this.AppFolder));
+
+            Assert.Contains(file, ex.Message);
+            Assert.Contains("line 2", ex.Message);
+            Assert.DoesNotContain("Secret1", ex.Message);
+        }
+
+        [Fact]
+        public void The_commands_do_not_crash_on_a_file_that_cannot_be_opened()
+        {
+            string file = Path.Combine(this._root, "config", "appsettings.json");
+            _ = Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            using FileStream locked = new(file, FileMode.Create, FileAccess.ReadWrite, FileShare.None);
+
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => Program.LoadServiceConfiguration(this.AppFolder));
+
+            Assert.Contains(file, ex.Message);
+        }
+
         public void Dispose()
         {
             if (Directory.Exists(this._root))

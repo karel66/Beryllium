@@ -1,8 +1,11 @@
 using System.IO.Pipes;
+using System.Security;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+
+using Microsoft.Win32;
 
 namespace Beryllium.Commands
 {
@@ -18,6 +21,73 @@ namespace Beryllium.Commands
             string folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Environment.ExpandEnvironmentVariables(pendingEventsDirectory)));
             byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(folder.ToUpperInvariant()));
             return $"Beryllium-{Convert.ToHexString(hash)[..16]}";
+        }
+
+        /// <summary>
+        /// The accounts a pipe of the service can belong to. While the service is stopped any account can create a pipe of
+        /// its name, but not one that belongs to SYSTEM, the administrators or another account. The service's account is the
+        /// one a Windows service running this program has; for a console run it is the caller's.
+        /// </summary>
+        public static IReadOnlySet<SecurityIdentifier> ServiceAccounts()
+        {
+            using WindowsIdentity caller = WindowsIdentity.GetCurrent();
+            return new HashSet<SecurityIdentifier>(AccountsOf(WindowsServices(), Environment.ProcessPath ?? ""))
+            {
+                new(WellKnownSidType.LocalSystemSid, null),
+                new(WellKnownSidType.BuiltinAdministratorsSid, null),
+                caller.User!,
+            };
+        }
+
+        /// <summary>The accounts of those <paramref name="services"/> whose command runs <paramref name="program"/>.</summary>
+        internal static IEnumerable<SecurityIdentifier> AccountsOf(IEnumerable<(string? Command, string? Account)> services, string program)
+        {
+            foreach ((string? command, string? account) in services)
+            {
+                string start = command?.TrimStart('"', ' ') ?? "";
+                if (string.IsNullOrEmpty(account) || !start.StartsWith(program, StringComparison.OrdinalIgnoreCase)
+                    || (start.Length > program.Length && start[program.Length] is not ('"' or ' ')))
+                {
+                    continue;
+                }
+
+                SecurityIdentifier? sid = null;
+                try
+                {
+                    string name = account.StartsWith(@".\", StringComparison.Ordinal) ? Environment.MachineName + account[1..] : account;
+                    sid = (SecurityIdentifier)new NTAccount(name).Translate(typeof(SecurityIdentifier));
+                }
+                catch (IdentityNotMappedException)
+                {
+                    // Such as LocalSystem, which is trusted anyway, or an account that was deleted.
+                }
+                if (sid is not null)
+                {
+                    yield return sid;
+                }
+            }
+        }
+
+        /// <summary>The command and account of every Windows service, from the registry, which only administrators can change there.</summary>
+        private static IEnumerable<(string? Command, string? Account)> WindowsServices()
+        {
+            using RegistryKey? services = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services");
+            foreach (string name in services?.GetSubKeyNames() ?? [])
+            {
+                RegistryKey? service = null;
+                try
+                {
+                    service = services!.OpenSubKey(name);
+                }
+                catch (SecurityException)
+                {
+                    // Not readable by this account.
+                }
+                using (service)
+                {
+                    yield return (service?.GetValue("ImagePath") as string, service?.GetValue("ObjectName") as string);
+                }
+            }
         }
 
         /// <summary>

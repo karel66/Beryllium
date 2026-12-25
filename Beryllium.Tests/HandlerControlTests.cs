@@ -16,6 +16,7 @@ namespace Beryllium.Tests
         private const string Echo = "Beryllium.Tests.Plugin.EchoHandler";
         private const string Marking = "Beryllium.Tests.Plugin.MarkingHandler";
         private const string Reading = "Beryllium.Tests.Plugin.ReadingHandler";
+        private const string Hanging = "Beryllium.Tests.Plugin.HangingHandler";
         private const string Lingering = "Beryllium.Tests.Plugin.LingeringHandler";
 
         private readonly PluginCopy _plugin = new();
@@ -221,6 +222,45 @@ namespace Beryllium.Tests
             Assert.Equal(0, (await control.ResumeAsync()).ExitCode);
             _ = await control.PauseAsync(); // so that the last handlers write the file now, not after the test
             File.Delete(first);
+        }
+
+        [Theory]
+        [InlineData("constructor", "did not finish")]
+        [InlineData("dispose", "being disposed")]
+        public async Task A_new_handler_that_hangs_does_not_block_the_commands(string where, string said)
+        {
+            string until = Path.Combine(this._other.Folder, "until");
+            await File.WriteAllTextAsync(until, "", TestContext.Current.CancellationToken);
+            (HandlerControl control, _) = Start(
+                ServiceFolder.Filter("users", this._plugin.Assembly, Echo), ServiceFolder.Filter("groups", this._other.Assembly, Echo));
+            _ = await control.PauseAsync();
+            control.CreateTimeout = control.DisposeTimeout = control.UnloadTimeout = TimeSpan.FromMilliseconds(500);
+            JsonNode users = this._folder!.Filters[0]!, groups = this._folder.Filters[1]!;
+            users["HandlerClass"] = Hanging;
+            users["HangIn"] = where;
+            users["Until"] = until;
+            groups["HandlerClass"] = Marking;
+            groups["Fail"] = "no licence"; // so that the first one is disposed again
+            this._folder.Save();
+
+            ControlResult refused;
+            try
+            {
+                refused = await Task.Run(control.ResumeAsync).WaitAsync(TimeSpan.FromSeconds(8), TestContext.Current.CancellationToken);
+            }
+            finally
+            {
+                File.Delete(until);
+            }
+
+            Assert.Equal(2, refused.ExitCode);
+            Assert.Contains(refused.Lines, l => l.Contains("\"users\"", StringComparison.Ordinal) && l.Contains(said, StringComparison.Ordinal));
+            control.UnloadTimeout = control.CreateTimeout = TimeSpan.FromSeconds(10);
+            Assert.Equal(0, (await control.PauseAsync()).ExitCode); // the late one was disposed when it was done, and nothing keeps it
+            users["HandlerClass"] = Echo;
+            groups["HandlerClass"] = Echo;
+            this._folder.Save();
+            Assert.Equal(0, (await control.ResumeAsync()).ExitCode);
         }
 
         [Fact]

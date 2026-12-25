@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
 
 using Beryllium.API;
 using Beryllium.Handlers;
@@ -76,6 +77,50 @@ namespace Beryllium.Tests
             await UnloadingAssembly.WaitAsync(this._loader.Unload(), TimeSpan.FromSeconds(5));
 
             this._plugin.Replace();
+        }
+
+        /// <summary>Copies the files that are not there yet as they are now, while no other run of the tests does so.</summary>
+        private static void CopyOnce(IEnumerable<string> files, string folder)
+        {
+            using Mutex oneRun = new(false, "Beryllium.Tests.mixed-plugin");
+            _ = oneRun.WaitOne(TimeSpan.FromSeconds(30));
+            try
+            {
+                _ = Directory.CreateDirectory(folder);
+                foreach (string file in files)
+                {
+                    string copy = Path.Combine(folder, Path.GetFileName(file));
+                    if (File.GetLastWriteTimeUtc(copy) != File.GetLastWriteTimeUtc(file)) // a copy keeps the time
+                    {
+                        File.Copy(file, copy, overwrite: true);
+                    }
+                }
+            }
+            finally
+            {
+                oneRun.ReleaseMutex();
+            }
+        }
+
+        [Fact]
+        public async Task A_handler_with_a_mixed_library_loads_it_and_is_reported_as_never_unloading()
+        {
+            // A C++/CLI assembly every Windows has; .NET refuses it in a context that can be unloaded.
+            string mixed = Environment.ExpandEnvironmentVariables(@"%windir%\Microsoft.NET\Framework64\v4.0.30319\System.Data.dll");
+            Assert.SkipUnless(File.Exists(mixed), "The .NET Framework is not installed.");
+            // Always the same folder: its files stay locked until the test process ends, so a new one each time would be left behind.
+            string folder = Path.Combine(AppContext.BaseDirectory, "mixed-plugin");
+            CopyOnce([.. Directory.GetFiles(TestPlugin.Folder), mixed], folder);
+            string assembly = Path.Combine(folder, Path.GetFileName(TestPlugin.Assembly));
+
+            Type type = this._loader.Resolve(assembly, TestPlugin.Class);
+            Assert.NotNull(AssemblyLoadContext.GetLoadContext(type.Assembly)!.LoadFromAssemblyPath(Path.Combine(folder, "System.Data.dll")));
+
+            UnloadingAssembly unloading = Assert.Single(this._loader.Unload());
+            await UnloadingAssembly.WaitAsync([unloading], TimeSpan.FromMinutes(5)).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken); // not waited for
+            Assert.True(unloading.IsLoaded);
+            Assert.Equal("System.Data.dll", unloading.MixedLibrary);
+            Assert.Same(type, this._loader.Resolve(assembly, TestPlugin.Class)); // not a second copy at every pause
         }
 
         [Fact]

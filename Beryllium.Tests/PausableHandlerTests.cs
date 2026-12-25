@@ -225,6 +225,29 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public async Task A_replaced_handler_that_is_still_being_disposed_does_not_hold_up_a_stop()
+        {
+            using ManualResetEventSlim release = new();
+            RecordingLogger<PausableHandler> log = new();
+            DisposableFilterHandler now = new();
+            PausableHandler handler = new("users", new HangingDisposeHandler(release), log) { EarlierTimeout = TimeSpan.FromMilliseconds(100) };
+            Assert.False(await handler.PauseAsync(TimeSpan.FromMilliseconds(100)));
+            await handler.ResumeAsync(now);
+
+            try
+            {
+                await handler.DisposeAsync().AsTask().WaitAsync(Soon, Ct);
+            }
+            finally
+            {
+                release.Set();
+            }
+
+            Assert.True(now.Disposed);
+            Assert.Contains(log.Lines, static l => l.Level == LogLevel.Warning);
+        }
+
+        [Fact]
         public async Task The_log_names_the_handler_in_use_or_the_last_one()
         {
             PausableHandler handler = Pausable(new DelegateHandler());
@@ -234,6 +257,13 @@ namespace Beryllium.Tests
             await handler.ResumeAsync(new CapturingHandler());
 
             Assert.Equal(nameof(CapturingHandler), handler.Name);
+        }
+
+        private sealed class HangingDisposeHandler(ManualResetEventSlim release) : IFilterHandler, IDisposable
+        {
+            public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct) => Task.CompletedTask;
+
+            public void Dispose() => release.Wait(TimeSpan.FromSeconds(30));
         }
 
         /// <summary>Does not look at its token.</summary>

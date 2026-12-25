@@ -83,22 +83,23 @@ namespace Beryllium
         /// The settings as the service would read them, without starting it, for the commands (<see cref="ProtectCommand"/>,
         /// <see cref="PendingCommand"/>, <see cref="ControlCommand"/>).
         /// </summary>
+        /// <param name="contentRoot">Where to look for them (tests; else <see cref="CommandContentRoot"/>).</param>
         /// <exception cref="InvalidOperationException">A settings file cannot be read; the message names it and says why.</exception>
-        internal static IConfiguration LoadServiceConfiguration()
+        internal static IConfiguration LoadServiceConfiguration(string? contentRoot = null)
         {
             try
             {
                 using IHost host = Host.CreateDefaultBuilder()
-                    .UseContentRoot(CommandContentRoot(System.Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT")))
+                    .UseContentRoot(contentRoot ?? CommandContentRoot(System.Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT")))
                     .ConfigureAppConfiguration((context, config) =>
                         AddServerSettings(config, ServerSettingsPath(context.HostingEnvironment.ContentRootPath)))
                     .Build();
                 IConfiguration configuration = host.Services.GetRequiredService<IConfiguration>();
                 return new ConfigurationBuilder().AddInMemoryCollection(configuration.AsEnumerable()).Build(); // outlives the host
             }
-            catch (InvalidDataException ex)
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
             {
-                throw new InvalidOperationException($"{ex.Message} {ex.GetBaseException().Message}", ex);
+                throw SettingsSource.Unreadable(ex);
             }
         }
 

@@ -84,7 +84,7 @@ namespace Beryllium.Tests
         [Fact]
         public void A_library_the_handler_brings_is_its_own_even_when_the_service_has_it_too()
         {
-            HandlerLoadContext context = new(this.Bring("Novell.Directory.Ldap.NETStandard"));
+            HandlerLoadContext context = HandlerLoadContext.For(this.Bring("Novell.Directory.Ldap.NETStandard"));
 
             Assembly loaded = context.LoadFromAssemblyName(new AssemblyName("Novell.Directory.Ldap.NETStandard"));
 
@@ -95,7 +95,7 @@ namespace Beryllium.Tests
         [Fact]
         public void A_shared_library_is_the_services_even_when_the_handler_brings_its_own()
         {
-            HandlerLoadContext context = new(this.Bring("Microsoft.Extensions.Logging.Abstractions", "Beryllium.API"));
+            HandlerLoadContext context = HandlerLoadContext.For(this.Bring("Microsoft.Extensions.Logging.Abstractions", "Beryllium.API"));
 
             Assert.Same(typeof(ILogger).Assembly, context.LoadFromAssemblyName(new AssemblyName("Microsoft.Extensions.Logging.Abstractions")));
             Assert.Same(typeof(IDirectoryChangeHandler).Assembly, context.LoadFromAssemblyName(new AssemblyName("Beryllium.API")));
@@ -106,7 +106,7 @@ namespace Beryllium.Tests
         [InlineData("Beryllium.API")]
         public void A_handler_built_against_a_newer_shared_library_is_refused_rather_than_given_its_own_copy(string library)
         {
-            HandlerLoadContext context = new(this.Bring(library));
+            HandlerLoadContext context = HandlerLoadContext.For(this.Bring(library));
 
             FileLoadException ex = Assert.Throws<FileLoadException>(() => context.LoadFromAssemblyName(new AssemblyName($"{library}, Version=99.0.0.0")));
 
@@ -122,7 +122,7 @@ namespace Beryllium.Tests
             PersistedAssemblyBuilder library = new(new AssemblyName(Library), typeof(object).Assembly);
             _ = library.DefineDynamicModule("m").DefineType("Something", TypeAttributes.Public).CreateType();
             library.Save(Path.Combine(this._folder, Library + ".dll"));
-            HandlerLoadContext context = new(plugin);
+            HandlerLoadContext context = HandlerLoadContext.For(plugin);
 
             Assembly loaded = context.LoadFromAssemblyName(new AssemblyName(Library));
 

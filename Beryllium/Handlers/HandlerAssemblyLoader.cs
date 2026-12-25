@@ -52,7 +52,8 @@ namespace Beryllium.Handlers
 
         /// <summary>
         /// Forgets every assembly and starts to unload it. Each stays loaded for as long as anything refers to its types, a
-        /// handler above all (see <see cref="UnloadingAssembly"/>).
+        /// handler above all (see <see cref="UnloadingAssembly"/>). One with a mixed library cannot be unloaded: it is named
+        /// and kept.
         /// </summary>
         [MethodImpl(MethodImplOptions.NoInlining)] // a caller's stack frame must not keep a context alive
         internal IReadOnlyList<UnloadingAssembly> Unload()
@@ -60,15 +61,20 @@ namespace Beryllium.Handlers
             List<UnloadingAssembly> unloading = [];
             lock (this._lock)
             {
-                foreach ((string path, Loaded loaded) in this._loaded)
+                foreach ((string path, Loaded loaded) in this._loaded.ToArray())
                 {
-                    if (loaded.Context is { } context)
+                    if (loaded is { Context: { IsCollectible: false } kept, Assembly: not null })
+                    {
+                        unloading.Add(new UnloadingAssembly(path, new WeakReference(kept), kept.MixedLibrary));
+                        continue; // kept: its locked files cannot have changed, and loading them again would only add a copy
+                    }
+                    if (loaded.Context is { IsCollectible: true } context)
                     {
                         unloading.Add(new UnloadingAssembly(path, new WeakReference(context, trackResurrection: true)));
                         context.Unload();
                     }
+                    _ = this._loaded.Remove(path);
                 }
-                this._loaded.Clear();
             }
             return unloading;
         }
@@ -115,7 +121,7 @@ namespace Beryllium.Handlers
             HandlerLoadContext? context = null;
             try
             {
-                context = new HandlerLoadContext(path);
+                context = HandlerLoadContext.For(path);
                 return new Loaded(context, context.LoadFromAssemblyPath(path), null);
             }
             // IOException covers FileLoadException and FileNotFoundException, and a file another process has locked;

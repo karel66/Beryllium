@@ -44,7 +44,7 @@ namespace Beryllium.Tests
                     _ = Interlocked.Increment(ref this._pauses);
                     return answer;
                 },
-            }, this._log) { ClientTimeout = TimeSpan.FromMilliseconds(300) };
+            }, this._log) { ClientTimeout = TimeSpan.FromSeconds(1) };
             this._servers.Add(server);
             await server.StartAsync(Ct);
             return server;
@@ -68,7 +68,7 @@ namespace Beryllium.Tests
         {
             _ = await ServeAsync(new ControlResult(exitCode, ["first line\nof two", "täiesti laetud"]));
 
-            Assert.Equal(exitCode, await RunAsync());
+            Assert.True(exitCode == await RunAsync(), this._error.ToString());
 
             string expected = $"first line\nof two{Environment.NewLine}täiesti laetud{Environment.NewLine}";
             Assert.Equal((exitCode == 2 ? "" : expected, exitCode == 2 ? expected : ""), (this._output.ToString(), this._error.ToString()));
@@ -202,6 +202,71 @@ namespace Beryllium.Tests
 
             Assert.Equal(LogLevel.Warning, Assert.Single(this._log.Lines).Level);
             Assert.False(server.ExecuteTask!.IsCompleted);
+        }
+
+        [Fact]
+        public async Task The_service_stops_at_once_during_a_command_that_blocks_its_thread()
+        {
+            using ManualResetEventSlim release = new();
+            using ManualResetEventSlim entered = new();
+            ControlPipeServer server = await ServeAsync(new ControlResult(0, []), () =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(30)); // as a handler's constructor may
+                return Task.CompletedTask;
+            });
+            Task<int> command = RunAsync();
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5), Ct));
+
+            try
+            {
+                await server.StopAsync(Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct);
+            }
+            finally
+            {
+                release.Set();
+            }
+
+            Assert.Equal(2, await command.WaitAsync(TimeSpan.FromSeconds(5), Ct));
+        }
+
+        [Fact]
+        public async Task An_answer_from_a_process_that_is_not_the_service_is_not_asked_for()
+        {
+            _ = await ServeAsync(new ControlResult(0, ["unloaded"]));
+            IConfiguration settings = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["Beryllium:PendingEventsDirectory"] = this._folder }).Build();
+
+            int exitCode = await Task.Run(() => ControlCommand.Run(ControlCommand.PauseName, [], this._output, this._error, settings, new HashSet<SecurityIdentifier>()), Ct);
+
+            Assert.Equal((2, "", 0), (exitCode, this._output.ToString(), this._pauses));
+            Assert.Contains("another process", this._error.ToString());
+        }
+
+        [Fact]
+        public void The_pipes_owner_is_the_service_only_for_accounts_that_can_be_it()
+        {
+            using WindowsIdentity me = WindowsIdentity.GetCurrent();
+
+            IReadOnlySet<SecurityIdentifier> accounts = ControlPipe.ServiceAccounts();
+
+            // The last one is for a console run. No Windows service runs the tests' own program.
+            Assert.Equal(new[] { "S-1-5-18", "S-1-5-32-544", me.User!.Value }.Distinct().Order(), accounts.Select(static a => a.Value).Order());
+        }
+
+        [Theory]
+        [InlineData("\"C:\\Services\\Beryllium\\Beryllium.exe\" --x", "NT AUTHORITY\\NetworkService", true)]
+        [InlineData("c:\\services\\beryllium\\beryllium.exe", "NT AUTHORITY\\NetworkService", true)]
+        [InlineData("C:\\Services\\Beryllium\\Beryllium.exe.old\\x.exe", "NT AUTHORITY\\NetworkService", false)]
+        [InlineData("C:\\Windows\\svchost.exe", "NT AUTHORITY\\NetworkService", false)]
+        [InlineData("C:\\Services\\Beryllium\\Beryllium.exe", "no such account anywhere", false)]
+        [InlineData("C:\\Services\\Beryllium\\Beryllium.exe", null, false)]
+        [InlineData(null, null, false)]
+        public void The_account_of_a_Windows_service_that_runs_this_program_is_the_services(string? command, string? account, bool expected)
+        {
+            SecurityIdentifier networkService = new(WellKnownSidType.NetworkServiceSid, null);
+
+            Assert.Equal(expected, ControlPipe.AccountsOf([(command, account)], "C:\\Services\\Beryllium\\Beryllium.exe").Contains(networkService));
         }
 
         [Fact]

@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Reflection.PortableExecutable;
 using System.Runtime.Loader;
 
 using Beryllium.API;
@@ -11,11 +12,52 @@ namespace Beryllium.Handlers
     /// (<c>ILogger&lt;T&gt;</c>, <c>IConfiguration</c>) are the service's. Everything else comes from the handler's folder,
     /// as its .deps.json (or, without one, the folder) says, even when the service has its own copy, so a handler keeps the
     /// versions it was built and tested with. What the handler does not bring (the framework) is the service's.
-    /// It can be unloaded, so that the files can be replaced while the service runs.
+    /// It can be unloaded, so that the files can be replaced while the service runs, unless the handler brings a mixed
+    /// (C++/CLI) library: .NET refuses to load one into a context that can be unloaded.
     /// </summary>
-    internal sealed class HandlerLoadContext(string path) : AssemblyLoadContext(System.IO.Path.GetFileNameWithoutExtension(path), isCollectible: true)
+    internal sealed class HandlerLoadContext : AssemblyLoadContext
     {
-        private readonly AssemblyDependencyResolver _resolver = new(path);
+        private readonly AssemblyDependencyResolver _resolver;
+
+        private HandlerLoadContext(string path, string? mixedLibrary) : base(Path.GetFileNameWithoutExtension(path), isCollectible: mixedLibrary is null)
+        {
+            this._resolver = new AssemblyDependencyResolver(path);
+            this.MixedLibrary = mixedLibrary;
+        }
+
+        /// <summary>The name of the mixed library because of which this context cannot be unloaded, or null.</summary>
+        public string? MixedLibrary { get; }
+
+        /// <summary>A context for the handler assembly <paramref name="path"/>, not loaded yet.</summary>
+        public static HandlerLoadContext For(string path)
+        {
+            string folder = Path.GetDirectoryName(path)!;
+            string runtimes = Path.Combine(folder, "runtimes"); // where a package's libraries for one platform go
+            IEnumerable<string> files = Directory.EnumerateFiles(folder, "*.dll");
+            if (Directory.Exists(runtimes))
+            {
+                files = files.Concat(Directory.EnumerateFiles(runtimes, "*.dll", SearchOption.AllDirectories));
+            }
+            return new HandlerLoadContext(path, Path.GetFileName(files.FirstOrDefault(IsMixed)));
+        }
+
+        /// <summary>
+        /// Whether the file holds both .NET and native code of its own. One compiled ahead of time (ReadyToRun) is not marked
+        /// as IL only either, but has a header for its native code, and can be unloaded.
+        /// </summary>
+        private static bool IsMixed(string file)
+        {
+            try
+            {
+                using FileStream stream = new(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using PEReader reader = new(stream);
+                return reader.PEHeaders.CorHeader is { } header && (header.Flags & CorFlags.ILOnly) == 0 && header.ManagedNativeHeaderDirectory.Size == 0;
+            }
+            catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException)
+            {
+                return false; // not a library, or one that does not load anyway
+            }
+        }
 
         protected override Assembly? Load(AssemblyName assemblyName)
         {

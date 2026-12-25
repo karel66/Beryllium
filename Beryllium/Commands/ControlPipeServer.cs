@@ -70,7 +70,7 @@ namespace Beryllium.Commands
                 }
 
                 ControlResult result = requests.TryGetValue(request, out Func<Task<ControlResult>>? run)
-                    ? await RunAsync(run).WaitAsync(stoppingToken)
+                    ? await Task.Run(() => RunAsync(run), CancellationToken.None).WaitAsync(stoppingToken) // on another thread: a handler's constructor may block it
                     : new ControlResult(ControlResult.Refused, ["The service does not know this command; it may be another version."]);
 
                 using CancellationTokenSource limit = Limit(stoppingToken);

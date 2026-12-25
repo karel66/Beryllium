@@ -26,14 +26,20 @@ namespace Beryllium.Options
             }
             catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
             {
-                throw new InvalidOperationException(ex.GetBaseException() switch
-                {
-                    // Its message quotes the file, which may be a password with a quotation mark missing.
-                    JsonException json => $"{ex.Message} It is not valid JSON at line {json.LineNumber + 1}, position {json.BytePositionInLine + 1}.",
-                    { } cause when ReferenceEquals(cause, ex) => ex.Message,
-                    { } cause => $"{ex.Message} {cause.Message}",
-                }, ex);
+                throw Unreadable(ex);
             }
+        }
+
+        /// <summary>The error for a settings file that cannot be read: which one and why, without what is in it.</summary>
+        internal static InvalidOperationException Unreadable(Exception ex)
+        {
+            return new InvalidOperationException(ex.GetBaseException() switch
+            {
+                // Its message quotes the file, which may be a password with a quotation mark missing.
+                JsonException json => $"{ex.Message} It is not valid JSON at line {json.LineNumber + 1}, position {json.BytePositionInLine + 1}.",
+                { } cause when ReferenceEquals(cause, ex) => ex.Message,
+                { } cause => $"{ex.Message} {cause.Message}",
+            }, ex);
         }
 
         /// <summary>

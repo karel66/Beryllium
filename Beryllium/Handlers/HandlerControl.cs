@@ -20,6 +20,7 @@ namespace Beryllium.Handlers
         SettingsSource source, IServiceProviderIsService services, ILogger<HandlerControl> logger, BerylliumMetrics? metrics = null,
         TimeProvider? time = null) : IFilterHandlerFactory
     {
+        private readonly TimeProvider _time = time ?? TimeProvider.System;
         private readonly List<(FilterOptions Filter, PausableHandler Handler)> _filters = [];
         private readonly SemaphoreSlim _oneAtATime = new(1, 1);
         private List<UnloadingAssembly> _unloading = []; // of this pause, and any older one that is still loaded
@@ -28,12 +29,18 @@ namespace Beryllium.Handlers
         /// <summary>How long the calls under way have to end, as at a service stop (tests).</summary>
         internal TimeSpan CallTimeout { get; set; } = TimeSpan.FromSeconds(10);
 
+        /// <summary>How long the constructors of the new handlers may take, all together (tests).</summary>
+        internal TimeSpan CreateTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+        /// <summary>How long the new handlers may take to be disposed again after a failed resume (tests).</summary>
+        internal TimeSpan DisposeTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
         /// <summary>How long to wait for .NET to unload the assemblies (tests).</summary>
         internal TimeSpan UnloadTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
         public IFilterHandler Create(FilterOptions filter)
         {
-            PausableHandler handler = new(filter.Name, factory.Create(filter), logger, time);
+            PausableHandler handler = new(filter.Name, factory.Create(filter), logger, this._time);
             lock (this._filters)
             {
                 this._filters.Add((filter, handler));
@@ -141,15 +148,26 @@ namespace Beryllium.Handlers
         /// <summary>A line for every assembly file that was unloaded, or should have been.</summary>
         private List<(string Line, bool IsLoaded)> Files() =>
         [
-            .. this._unloading.GroupBy(static a => a.Path, StringComparer.OrdinalIgnoreCase).Select(static file => file.Any(static a => a.IsLoaded)
-                ? ($"{file.Key}: still loaded, so its files are locked. A call, timer, thread or static event of a handler is left, or .NET keeps a type of it " +
-                    "in a cache (see the README). Run --pause again to look again, or put the new version in another folder and set HandlerAssembly to it.", true)
-                : ($"{file.Key}: unloaded, its files can be replaced.", false)),
+            .. this._unloading.GroupBy(static a => a.Path, StringComparer.OrdinalIgnoreCase).Select(static file => FileLine(file.Key, [.. file])),
         ];
+
+        private static (string Line, bool IsLoaded) FileLine(string path, IReadOnlyList<UnloadingAssembly> copies)
+        {
+            if (copies.FirstOrDefault(static a => a.MixedLibrary is not null) is { } mixed)
+            {
+                return ($"{path}: stays loaded until the service is restarted, since {mixed.MixedLibrary} beside it is a mixed (C++/CLI) library, which .NET cannot unload. " +
+                    "Put the new version in another folder and set HandlerAssembly to it.", true);
+            }
+            return copies.Any(static a => a.IsLoaded)
+                ? ($"{path}: still loaded, so its files are locked. A call, timer, thread or static event of a handler is left, or .NET keeps a type of it " +
+                    "in a cache (see the README). Run --pause again to look again, or put the new version in another folder and set HandlerAssembly to it.", true)
+                : ($"{path}: unloaded, its files can be replaced.", false);
+        }
 
         private async Task UnloadAsync()
         {
-            this._unloading = [.. this._unloading, .. loader.Unload()];
+            // The loader names those that never unload every time.
+            this._unloading = [.. this._unloading.Where(static a => a.MixedLibrary is null), .. loader.Unload()];
             await UnloadingAssembly.WaitAsync(this._unloading, this.UnloadTimeout);
         }
 
@@ -175,23 +193,41 @@ namespace Beryllium.Handlers
             List<IFilterHandler> created = [];
             if (problems.Count == 0)
             {
+                long startedAt = this._time.GetTimestamp();
                 foreach ((FilterOptions filter, _) in filters)
                 {
+                    // On another thread: a constructor that hangs must not hold up every later command with this one.
+                    FilterOptions replacement = Replacement(filter, next);
+                    Task<IFilterHandler> creating = Task.Run(() => factory.Create(replacement, now));
+                    TimeSpan left = this.CreateTimeout - this._time.GetElapsedTime(startedAt);
                     try
                     {
-                        created.Add(factory.Create(Replacement(filter, next), now));
+                        created.Add(await creating.WaitAsync(left > TimeSpan.Zero ? left : TimeSpan.Zero, this._time));
                     }
                     catch (InvalidOperationException ex)
                     {
                         problems.Add(ex.Message);
                     }
+                    catch (TimeoutException) // not the constructor's own, which the factory wraps
+                    {
+                        problems.Add($"Filter \"{filter.Name}\": the constructor of {replacement.HandlerClass} did not finish within the " +
+                            $"{this.CreateTimeout.TotalSeconds:0.#} s all handlers have together.");
+                        _ = DisposeWhenCreatedAsync(creating);
+                        break; // no time is left for the others
+                    }
                 }
             }
             if (problems.Count > 0)
             {
-                foreach (IFilterHandler handler in created)
+                Task[] disposing = [.. created.Select(handler => Task.Run(() => DisposeAsync(handler)))];
+                try
                 {
-                    await DisposeAsync(handler);
+                    await Task.WhenAll(disposing).WaitAsync(this.DisposeTimeout, this._time);
+                }
+                catch (TimeoutException)
+                {
+                    problems.AddRange(filters.Take(created.Count).Where((_, i) => !disposing[i].IsCompleted).Select(static f =>
+                        $"Filter \"{f.Filter.Name}\": the handler created for this attempt is still being disposed."));
                 }
                 return (false, problems);
             }
@@ -243,6 +279,19 @@ namespace Beryllium.Handlers
                     .Select(static p => $"{p} The settings have it, but only a restart of the service applies it."));
             }
             return problems;
+        }
+
+        /// <summary>A handler whose constructor took too long is not used any more, whenever it is done.</summary>
+        private async Task DisposeWhenCreatedAsync(Task<IFilterHandler> creating)
+        {
+            try
+            {
+                await DisposeAsync(await creating);
+            }
+            catch (InvalidOperationException ex)
+            {
+                logger.LogWarning("A handler that was given up on failed later: {Failure}", ex.Message);
+            }
         }
 
         private async Task DisposeAsync(IFilterHandler handler)

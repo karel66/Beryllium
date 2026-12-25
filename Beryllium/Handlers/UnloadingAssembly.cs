@@ -9,7 +9,8 @@ namespace Beryllium.Handlers
     /// </summary>
     /// <param name="Path">The assembly's file.</param>
     /// <param name="Context">Its load context, tracked past finalization: until the context is gone, the file is locked.</param>
-    internal sealed record UnloadingAssembly(string Path, WeakReference Context)
+    /// <param name="MixedLibrary">The mixed (C++/CLI) library beside it, because of which it is never unloaded; or null.</param>
+    internal sealed record UnloadingAssembly(string Path, WeakReference Context, string? MixedLibrary = null)
     {
         private static readonly TimeSpan CheckEvery = TimeSpan.FromMilliseconds(50);
 
@@ -24,7 +25,7 @@ namespace Beryllium.Handlers
         public bool IsLoaded => this.Context.IsAlive;
 
         /// <summary>
-        /// Waits until none of <paramref name="assemblies"/> is loaded, or until <paramref name="timeout"/> is over. Runs the
+        /// Waits until none of <paramref name="assemblies"/> that can be unloaded is loaded, or until <paramref name="timeout"/> is over. Runs the
         /// garbage collector, which would otherwise unload them only when it needs the memory.
         /// </summary>
         public static async Task WaitAsync(IReadOnlyList<UnloadingAssembly> assemblies, TimeSpan timeout)
@@ -35,7 +36,7 @@ namespace Beryllium.Handlers
             {
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
-                if (!assemblies.Any(static a => a.IsLoaded) || TimeProvider.System.GetElapsedTime(startedAt) >= timeout)
+                if (!assemblies.Any(static a => a.IsLoaded && a.MixedLibrary is null) || TimeProvider.System.GetElapsedTime(startedAt) >= timeout)
                 {
                     return;
                 }
