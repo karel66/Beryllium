@@ -30,7 +30,7 @@ namespace Beryllium.Handlers
             this.Name = handler.Name;
         }
 
-        /// <summary>How long a stop waits for handlers that were taken away before it (tests).</summary>
+        /// <summary>How long a stop waits for handlers that are still in a call, or were taken away before it (tests).</summary>
         internal TimeSpan EarlierTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
         /// <summary>The handler in use, or during a pause the last one.</summary>
@@ -109,7 +109,8 @@ namespace Beryllium.Handlers
                 }
                 if (last)
                 {
-                    await DisposeAsync(inUse);
+                    // Not waited for: a disposal that hangs must not keep the worker from the next handler.
+                    _ = Task.Run(() => DisposeAsync(inUse));
                 }
             }
         }
@@ -121,7 +122,7 @@ namespace Beryllium.Handlers
         /// </summary>
         public async Task<bool> PauseAsync(TimeSpan timeout)
         {
-            TakeAway();
+            _ = TakeAway();
             Task ended;
             lock (this._lock)
             {
@@ -138,7 +139,8 @@ namespace Beryllium.Handlers
             }
         }
 
-        private void TakeAway()
+        /// <summary>Returns the disposal of the handler when it is idle; one still in a call is not waited for.</summary>
+        private Task TakeAway()
         {
             HandlerInUse? inUse;
             bool idle;
@@ -147,14 +149,15 @@ namespace Beryllium.Handlers
                 inUse = this._current;
                 if (inUse is null)
                 {
-                    return;
+                    return Task.CompletedTask;
                 }
                 this._current = null;
                 if (!this._disposed)
                 {
                     this._resumed = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 }
-                this._ended = Task.WhenAll(this._ended, inUse.Ended.Task); // an earlier one may still be in a call
+                // An earlier one may still be in a call. Those that have ended are not kept: every pause would add one.
+                this._ended = this._ended.IsCompleted ? inUse.Ended.Task : Task.WhenAll(this._ended, inUse.Ended.Task);
                 inUse.TakenAway = true;
                 idle = inUse.Calls == 0;
             }
@@ -168,13 +171,14 @@ namespace Beryllium.Handlers
                 }
                 catch (AggregateException ex)
                 {
-                    this._logger.LogError("[{Filter}] {Handler} failed while its calls were cancelled: {Failure}", this._filterName, this.Name, ex.Message);
+                    this._logger.LogError("[{Filter}] {Handler} failed while its calls were cancelled: {Failure}", this._filterName, inUse.Handler.Name, ex.Message);
                 }
                 if (idle)
                 {
                     await DisposeAsync(inUse);
                 }
             });
+            return idle ? inUse.Ended.Task : Task.CompletedTask;
         }
 
         /// <summary>The filter's changes go to <paramref name="handler"/> from now on, first those that waited for it.</summary>
@@ -225,28 +229,29 @@ namespace Beryllium.Handlers
         }
 
         /// <summary>
-        /// The filter ends: its workers have stopped, so no call is under way. Waits for the handler in use to be disposed,
-        /// but only <see cref="EarlierTimeout"/> for those taken away before: one that hangs must not keep the other filters
-        /// and pending.db from closing.
+        /// The filter ends: its workers have stopped, or are stuck in a call. Waits for the handler in use to be disposed, but
+        /// only <see cref="EarlierTimeout"/> when a worker is stuck in it, and for those taken away before: one that hangs
+        /// must not keep pending.db from closing. A handler is never disposed under a call.
         /// </summary>
         public async ValueTask DisposeAsync()
         {
-            Task earlier, current;
             lock (this._lock)
             {
                 this._disposed = true;
-                earlier = this._ended;
-                current = this._current?.Ended.Task ?? Task.CompletedTask;
             }
-            TakeAway();
-            await current;
+            await TakeAway();
+            Task ended;
+            lock (this._lock)
+            {
+                ended = this._ended;
+            }
             try
             {
-                await earlier.WaitAsync(this.EarlierTimeout, this._time);
+                await ended.WaitAsync(this.EarlierTimeout, this._time);
             }
             catch (TimeoutException)
             {
-                this._logger.LogWarning("[{Filter}] A handler that was replaced, or taken away by a pause, is still not disposed; the service stops without waiting for it",
+                this._logger.LogWarning("[{Filter}] A handler is still in a call or being disposed, perhaps one that was replaced; the service stops without waiting for it",
                     this._filterName);
             }
         }

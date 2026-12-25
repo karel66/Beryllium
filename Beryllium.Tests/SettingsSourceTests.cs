@@ -109,6 +109,7 @@ namespace Beryllium.Tests
         [InlineData("Beryllium:Filters:0:Target")]
         [InlineData("Beryllium:Filters:0:Mapping:mail")]
         [InlineData("Acme:Url")]
+        [InlineData("Beryllium:Encryption:Certificates:0")] // only --protect reads it
         public void Handler_settings_need_no_restart(string key) => Assert.Empty(Compare(key, "new"));
 
         [Theory]
@@ -137,6 +138,19 @@ namespace Beryllium.Tests
                 static s => s.Key.Replace("Filters:0", "Filters:x").Replace("Filters:1", "Filters:0").Replace("Filters:x", "Filters:1"), static s => s.Value);
 
             Assert.Empty(SettingsDifference.NeedingRestart(From(Started()), From(reordered)));
+        }
+
+        [Fact]
+        public void A_setting_a_moved_filter_lost_is_named_where_the_filter_is_now()
+        {
+            Dictionary<string, string?> settings = Started().ToDictionary(
+                static s => s.Key.Replace("Filters:1", "Filters:2").Replace("Filters:0", "Filters:1"), static s => s.Value);
+            _ = settings.Remove("Beryllium:Filters:1:ObjectClass:0");
+            settings["Beryllium:Filters:0:Name"] = "audit";
+            settings["Beryllium:Filters:0:BaseDn"] = "ou=audit,o=x";
+
+            Assert.Equal(["Beryllium:Filters:0 (new filter \"audit\")", "Beryllium:Filters:1:ObjectClass:0"],
+                SettingsDifference.NeedingRestart(From(Started()), From(settings)));
         }
 
         [Fact]

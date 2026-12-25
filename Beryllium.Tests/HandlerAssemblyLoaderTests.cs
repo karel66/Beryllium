@@ -18,17 +18,7 @@ namespace Beryllium.Tests
 
         public HandlerAssemblyLoaderTests() => Directory.CreateDirectory(this._folder);
 
-        public void Dispose()
-        {
-            try
-            {
-                Directory.Delete(this._folder, recursive: true);
-            }
-            catch (UnauthorizedAccessException)
-            {
-                // A loaded assembly stays locked until the process ends.
-            }
-        }
+        public void Dispose() => PluginCopy.Delete(this._folder);
 
         [Fact]
         public void The_handler_class_of_the_assembly_is_found_with_the_services_contract()

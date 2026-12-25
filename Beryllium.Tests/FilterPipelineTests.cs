@@ -138,6 +138,29 @@ namespace Beryllium.Tests
         }
 
         /// <summary>Stays inside a call, whatever its token says, until released.</summary>
+        [Fact]
+        public async Task The_handler_in_use_is_disposed_although_a_worker_is_stuck_in_an_earlier_one()
+        {
+            using CancellationTokenSource stop = new();
+            StuckHandler old = new();
+            DisposableFilterHandler now = new();
+            PausableHandler handler = new(Users.Name, old, NullLogger.Instance) { EarlierTimeout = TimeSpan.FromMilliseconds(100) };
+            FilterPipeline pipeline = Pipeline(handler, stop);
+            pipeline.Start();
+            pipeline.Post(ValueEvent("cn=a,ou=users,o=x", "1"), Mail("cn=a,ou=users,o=x", "1"));
+            await old.Inside.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            Assert.False(await handler.PauseAsync(TimeSpan.FromMilliseconds(50)));
+            await handler.ResumeAsync(now);
+            pipeline.Complete();
+            await stop.CancelAsync();
+
+            await pipeline.DisposeAsync();
+
+            Assert.Equal((false, true), (old.Disposed, now.Disposed));
+            old.Release.SetResult();
+            await pipeline.Completion.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        }
+
         private sealed class StuckHandler : IFilterHandler, IDisposable
         {
             public TaskCompletionSource Inside { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

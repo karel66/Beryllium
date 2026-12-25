@@ -31,13 +31,32 @@ namespace Beryllium.Tests
 
         public void Dispose()
         {
-            try
+            Delete(this.Folder);
+        }
+
+        /// <summary>
+        /// Deletes a folder with handler assemblies that nothing uses any more. .NET unloads them, and so unlocks the files,
+        /// only when it collects their load contexts, so this makes it do that. What is still locked after 5 s is left behind.
+        /// </summary>
+        public static void Delete(string folder)
+        {
+            for (DateTime deadline = DateTime.UtcNow.AddSeconds(5); ;)
             {
-                Directory.Delete(this.Folder, recursive: true);
-            }
-            catch (UnauthorizedAccessException)
-            {
-                // Still loaded: locked until the process ends.
+                try
+                {
+                    Directory.Delete(folder, recursive: true);
+                    return;
+                }
+                catch (UnauthorizedAccessException) when (DateTime.UtcNow < deadline)
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    Thread.Sleep(20);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    return;
+                }
             }
         }
     }

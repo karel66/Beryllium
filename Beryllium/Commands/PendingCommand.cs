@@ -33,7 +33,7 @@ namespace Beryllium.Commands
                 directory = new BerylliumOptions { PendingEventsDirectory = section[nameof(BerylliumOptions.PendingEventsDirectory)] ?? "" }.EffectivePendingEventsDirectory;
                 configured = [.. section.GetSection(nameof(BerylliumOptions.Filters)).GetChildren().Select(static f => f[nameof(FilterOptions.Name)]).OfType<string>()];
             }
-            catch (InvalidOperationException ex)
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException) // or a folder that cannot be a path
             {
                 error.WriteLine($"Cannot find the pending-events database from the settings: {ex.Message}");
                 return 2;

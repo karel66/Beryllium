@@ -11,7 +11,7 @@ using Microsoft.Extensions.Hosting;
 namespace Beryllium.Tests
 {
     /// <summary>Pausing and resuming the handlers of all filters, with real handler files and a settings file that changes meanwhile.</summary>
-    public sealed class HandlerControlTests : IDisposable
+    public sealed class HandlerControlTests : IAsyncDisposable
     {
         private const string Echo = "Beryllium.Tests.Plugin.EchoHandler";
         private const string Marking = "Beryllium.Tests.Plugin.MarkingHandler";
@@ -21,12 +21,22 @@ namespace Beryllium.Tests
 
         private readonly PluginCopy _plugin = new();
         private readonly PluginCopy _other = new();
+        private readonly string _until;
         private ServiceFolder? _folder;
         private IHost? _host;
 
-        public void Dispose()
+        public HandlerControlTests() => this._until = Path.Combine(this._other.Folder, "until");
+
+        public async ValueTask DisposeAsync()
         {
-            this._host?.Dispose();
+            File.Delete(this._until); // whatever failed: a handler that waits for it ends, and lets go of its file
+            if (this._host is not null)
+            {
+                _ = await this._host.Services.GetRequiredService<HandlerControl>().PauseAsync(); // disposes the handlers
+                _ = this._host.Services.GetRequiredService<HandlerAssemblyLoader>().Unload(); // when that was refused
+                this._host.Dispose();
+                this._host = null;
+            }
             this._folder?.Dispose();
             this._plugin.Dispose();
             this._other.Dispose();
@@ -65,14 +75,13 @@ namespace Beryllium.Tests
         [Fact]
         public async Task An_assembly_that_stays_loaded_is_reported_until_it_is_gone()
         {
-            string until = Path.Combine(this._other.Folder, "until");
-            await File.WriteAllTextAsync(until, "", TestContext.Current.CancellationToken);
-            (HandlerControl control, _) = Start(ServiceFolder.Filter("users", this._plugin.Assembly, Lingering, ("Until", until)));
+            await File.WriteAllTextAsync(this._until, "", TestContext.Current.CancellationToken);
+            (HandlerControl control, _) = Start(ServiceFolder.Filter("users", this._plugin.Assembly, Lingering, ("Until", this._until)));
             control.UnloadTimeout = TimeSpan.FromMilliseconds(300);
 
             ControlResult first = await control.PauseAsync();
             ControlResult second = await control.PauseAsync();
-            File.Delete(until);
+            File.Delete(this._until);
             control.UnloadTimeout = TimeSpan.FromSeconds(10);
             ControlResult third = await control.PauseAsync();
 
@@ -177,20 +186,19 @@ namespace Beryllium.Tests
         [Fact]
         public async Task A_refused_resume_names_the_files_it_left_locked()
         {
-            string until = Path.Combine(this._other.Folder, "until");
-            await File.WriteAllTextAsync(until, "", TestContext.Current.CancellationToken);
+            await File.WriteAllTextAsync(this._until, "", TestContext.Current.CancellationToken);
             (HandlerControl control, _) = Start(
                 ServiceFolder.Filter("users", this._plugin.Assembly, Echo), ServiceFolder.Filter("groups", this._other.Assembly, Echo));
             _ = await control.PauseAsync();
             control.UnloadTimeout = TimeSpan.FromMilliseconds(300);
             this._folder!.Filters[0]!["HandlerClass"] = Lingering;
-            this._folder.Filters[0]!["Until"] = until;
+            this._folder.Filters[0]!["Until"] = this._until;
             this._folder.Filters[1]!["HandlerClass"] = Marking;
             this._folder.Filters[1]!["Fail"] = "no licence";
             this._folder.Save();
 
             ControlResult refused = await control.ResumeAsync();
-            File.Delete(until);
+            File.Delete(this._until);
             control.UnloadTimeout = TimeSpan.FromSeconds(10);
 
             Assert.Contains("still loaded", Assert.Single(refused.Lines, l => l.StartsWith(this._plugin.Assembly, StringComparison.Ordinal)));
@@ -200,10 +208,10 @@ namespace Beryllium.Tests
         [Fact]
         public async Task A_resume_whose_second_handler_cannot_be_created_disposes_the_first()
         {
-            string first = Path.Combine(Path.GetTempPath(), "beryllium-mark-" + Guid.NewGuid().ToString("N"));
+            string first = Path.Combine(this._other.Folder, "first"), second = Path.Combine(this._other.Folder, "second");
             (HandlerControl control, _) = Start(
                 ServiceFolder.Filter("users", this._plugin.Assembly, Marking, ("Disposed", first)),
-                ServiceFolder.Filter("groups", this._other.Assembly, Marking, ("Disposed", first)));
+                ServiceFolder.Filter("groups", this._other.Assembly, Marking, ("Disposed", second)));
             _ = await control.PauseAsync();
             File.Delete(first);
             this._folder!.Filters[1]!["Fail"] = "no licence";
@@ -214,14 +222,50 @@ namespace Beryllium.Tests
             Assert.Equal(2, refused.ExitCode);
             Assert.Contains(refused.Lines, static l => l.Contains("groups", StringComparison.Ordinal) && l.Contains("no licence", StringComparison.Ordinal));
             Assert.True(File.Exists(first));
-            File.Delete(first);
             this._plugin.Replace();
             this._other.Replace();
             _ = this._folder.Filters[1]!.AsObject().Remove("Fail");
             this._folder.Save();
             Assert.Equal(0, (await control.ResumeAsync()).ExitCode);
-            _ = await control.PauseAsync(); // so that the last handlers write the file now, not after the test
-            File.Delete(first);
+        }
+
+        [Fact]
+        public async Task A_new_handler_still_being_disposed_is_named_by_its_own_filter()
+        {
+            await File.WriteAllTextAsync(this._until, "", TestContext.Current.CancellationToken);
+            (HandlerControl control, _) = Start(
+                ServiceFolder.Filter("users", this._plugin.Assembly, Echo), ServiceFolder.Filter("groups", this._other.Assembly, Echo));
+            _ = await control.PauseAsync();
+            control.DisposeTimeout = control.UnloadTimeout = TimeSpan.FromMilliseconds(300);
+            JsonNode users = this._folder!.Filters[0]!, groups = this._folder.Filters[1]!;
+            users["HandlerClass"] = Marking;
+            users["Fail"] = "no licence"; // the first filter has no handler to dispose
+            groups["HandlerClass"] = Hanging;
+            groups["HangIn"] = "dispose";
+            groups["Until"] = this._until;
+            this._folder.Save();
+
+            ControlResult refused = await control.ResumeAsync();
+
+            Assert.StartsWith("Filter \"groups\"", Assert.Single(refused.Lines, static l => l.Contains("being disposed", StringComparison.Ordinal)));
+        }
+
+        [Fact]
+        public async Task A_call_that_goes_on_after_the_pause_is_reported()
+        {
+            await File.WriteAllTextAsync(this._until, "", TestContext.Current.CancellationToken);
+            (HandlerControl control, _) = Start(
+                ServiceFolder.Filter("users", this._plugin.Assembly, Hanging, ("HangIn", "dispose"), ("Until", this._until)),
+                ServiceFolder.Filter("groups", this._other.Assembly, Echo));
+            control.CallTimeout = control.UnloadTimeout = TimeSpan.FromMilliseconds(300);
+
+            ControlResult first = await control.PauseAsync();
+            File.Delete(this._until);
+            control.CallTimeout = control.UnloadTimeout = TimeSpan.FromSeconds(10);
+            ControlResult second = await control.PauseAsync();
+
+            Assert.StartsWith("Filter \"users\"", Assert.Single(first.Lines, static l => l.Contains("goes on", StringComparison.Ordinal)));
+            Assert.Equal((ControlResult.StillLoaded, ControlResult.Done), (first.ExitCode, second.ExitCode));
         }
 
         [Theory]
@@ -229,8 +273,7 @@ namespace Beryllium.Tests
         [InlineData("dispose", "being disposed")]
         public async Task A_new_handler_that_hangs_does_not_block_the_commands(string where, string said)
         {
-            string until = Path.Combine(this._other.Folder, "until");
-            await File.WriteAllTextAsync(until, "", TestContext.Current.CancellationToken);
+            await File.WriteAllTextAsync(this._until, "", TestContext.Current.CancellationToken);
             (HandlerControl control, _) = Start(
                 ServiceFolder.Filter("users", this._plugin.Assembly, Echo), ServiceFolder.Filter("groups", this._other.Assembly, Echo));
             _ = await control.PauseAsync();
@@ -238,20 +281,13 @@ namespace Beryllium.Tests
             JsonNode users = this._folder!.Filters[0]!, groups = this._folder.Filters[1]!;
             users["HandlerClass"] = Hanging;
             users["HangIn"] = where;
-            users["Until"] = until;
+            users["Until"] = this._until;
             groups["HandlerClass"] = Marking;
             groups["Fail"] = "no licence"; // so that the first one is disposed again
             this._folder.Save();
 
-            ControlResult refused;
-            try
-            {
-                refused = await Task.Run(control.ResumeAsync).WaitAsync(TimeSpan.FromSeconds(8), TestContext.Current.CancellationToken);
-            }
-            finally
-            {
-                File.Delete(until);
-            }
+            ControlResult refused = await Task.Run(control.ResumeAsync).WaitAsync(TimeSpan.FromSeconds(8), TestContext.Current.CancellationToken);
+            File.Delete(this._until);
 
             Assert.Equal(2, refused.ExitCode);
             Assert.Contains(refused.Lines, l => l.Contains("\"users\"", StringComparison.Ordinal) && l.Contains(said, StringComparison.Ordinal));
@@ -347,6 +383,8 @@ namespace Beryllium.Tests
             Assert.Equal(2, (await control.PauseAsync()).ExitCode);
 
             await HandleAsync(first); // not paused
+            _ = control.Create(this._host.Services.GetRequiredService<BerylliumOptions>().Filters[1]);
+            Assert.Equal(0, (await control.PauseAsync()).ExitCode); // once it has started
         }
 
         [Fact]

@@ -16,7 +16,7 @@ namespace Beryllium.Tests
     /// Handler assemblies can be unloaded, so that their files can be replaced. Whatever touches the loaded types is in
     /// methods that are not inlined: a local left in the test itself would keep the assembly loaded.
     /// </summary>
-    public sealed class HandlerUnloadTests : IDisposable
+    public sealed class HandlerUnloadTests : IAsyncDisposable
     {
         private readonly PluginCopy _plugin = new();
         private readonly HandlerAssemblyLoader _loader = new();
@@ -30,9 +30,10 @@ namespace Beryllium.Tests
             this._services = services.BuildServiceProvider();
         }
 
-        public void Dispose()
+        public async ValueTask DisposeAsync()
         {
-            this._services.Dispose();
+            await this._services.DisposeAsync();
+            await UnloadingAssembly.WaitAsync(this._loader.Unload(), TimeSpan.FromSeconds(5));
             this._plugin.Dispose();
         }
 
@@ -70,6 +71,17 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public async Task A_handler_that_leaves_nothing_behind_is_seen_as_unloaded_at_the_first_look()
+        {
+            CreateAndCall();
+
+            IReadOnlyList<UnloadingAssembly> unloading = this._loader.Unload();
+            await UnloadingAssembly.WaitAsync(unloading, TimeSpan.Zero);
+
+            Assert.False(Assert.Single(unloading).IsLoaded);
+        }
+
+        [Fact]
         public async Task A_handler_that_wrote_its_own_class_as_JSON_unloads()
         {
             CreateAndCall("Beryllium.Tests.Plugin.JsonHandler");
@@ -83,7 +95,16 @@ namespace Beryllium.Tests
         private static void CopyOnce(IEnumerable<string> files, string folder)
         {
             using Mutex oneRun = new(false, "Beryllium.Tests.mixed-plugin");
-            _ = oneRun.WaitOne(TimeSpan.FromSeconds(30));
+            bool acquired;
+            try
+            {
+                acquired = oneRun.WaitOne(TimeSpan.FromSeconds(30));
+            }
+            catch (AbandonedMutexException)
+            {
+                acquired = true; // a run that was killed left it; what it did not finish copying has another time
+            }
+            Assert.True(acquired, "Another run of the tests holds the mixed-plugin folder.");
             try
             {
                 _ = Directory.CreateDirectory(folder);

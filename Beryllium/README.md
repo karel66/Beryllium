@@ -278,7 +278,7 @@ C:\Services\Beryllium\Beryllium.exe --resume
 - **What a resume applies**: `HandlerAssembly`, `HandlerClass`, the handler's own settings in the filter's section, and
   settings outside the `Beryllium` and `FileLogging` sections, which a handler may read through `IConfiguration`. Filters are
   found by `Name`, so their order may change; a filter that is running but no longer in the settings refuses the resume. Every
-  other changed setting is named and waits for a restart of the service.
+  other changed setting is named and waits for a restart of the service (not `Encryption`, which only `--protect` reads).
 - **Still loaded**: .NET unloads an assembly only when nothing uses it any more. A handler that leaves a timer, a thread, a call
   or a subscription to a static event behind keeps its files locked, so end those in `Dispose`. Caches of .NET and of
   libraries can keep a handler's types too. `JsonSerializer`'s is emptied by the pause; the one of `TypeDescriptor` is not, and

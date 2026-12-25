@@ -362,10 +362,8 @@ namespace Beryllium.Monitoring
                 }
             }
 
-            foreach (FilterPipeline pipeline in pipelines)
-            {
-                await pipeline.DisposeAsync();
-            }
+            // Together: a handler that does not end is waited for a while, which must not add up to more than a stop may take.
+            await Task.WhenAll(pipelines.Select(static p => p.DisposeAsync().AsTask()));
         }
 
         /// <summary>

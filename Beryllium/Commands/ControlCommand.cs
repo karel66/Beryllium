@@ -42,7 +42,7 @@ namespace Beryllium.Commands
                 string? setting = configuration.GetSection(BerylliumOptions.SectionName)[nameof(BerylliumOptions.PendingEventsDirectory)];
                 directory = new BerylliumOptions { PendingEventsDirectory = setting ?? "" }.EffectivePendingEventsDirectory;
             }
-            catch (InvalidOperationException ex)
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException) // or a folder that cannot be a path
             {
                 error.WriteLine($"Cannot find the service from the settings: {ex.Message}");
                 return ControlResult.Refused;

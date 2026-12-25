@@ -57,9 +57,10 @@ namespace Beryllium.Commands
                     string name = account.StartsWith(@".\", StringComparison.Ordinal) ? Environment.MachineName + account[1..] : account;
                     sid = (SecurityIdentifier)new NTAccount(name).Translate(typeof(SecurityIdentifier));
                 }
-                catch (IdentityNotMappedException)
+                catch (SystemException)
                 {
-                    // Such as LocalSystem, which is trusted anyway, or an account that was deleted.
+                    // Such as LocalSystem, which is trusted anyway, or an account that was deleted (IdentityNotMappedException).
+                    // Any other error too, as when the domain does not answer: it must not hide the other services' accounts.
                 }
                 if (sid is not null)
                 {

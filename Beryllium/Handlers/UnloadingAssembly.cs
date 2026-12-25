@@ -36,6 +36,7 @@ namespace Beryllium.Handlers
             {
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
+                GC.Collect(); // a context is gone only after its finalizer has run
                 if (!assemblies.Any(static a => a.IsLoaded && a.MixedLibrary is null) || TimeProvider.System.GetElapsedTime(startedAt) >= timeout)
                 {
                     return;

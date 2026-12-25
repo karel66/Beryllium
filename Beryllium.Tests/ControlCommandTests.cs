@@ -51,11 +51,13 @@ namespace Beryllium.Tests
         }
 
         /// <summary>The command, on another thread, since it blocks.</summary>
-        private Task<int> RunAsync(string name = ControlCommand.PauseName, params string[] args)
+        private Task<int> RunAsync(string name = ControlCommand.PauseName, params string[] args) => RunAsync(this._output, this._error, name, args);
+
+        private Task<int> RunAsync(TextWriter output, TextWriter error, string name = ControlCommand.PauseName, params string[] args)
         {
             IConfiguration settings = new ConfigurationBuilder()
                 .AddInMemoryCollection(new Dictionary<string, string?> { ["Beryllium:PendingEventsDirectory"] = this._folder }).Build();
-            return Task.Run(() => ControlCommand.Run(name, args, this._output, this._error, settings), Ct);
+            return Task.Run(() => ControlCommand.Run(name, args, output, error, settings), Ct);
         }
 
         private NamedPipeClientStream Client() => new(".", ControlPipe.NameFor(this._folder), PipeDirection.InOut, PipeOptions.Asynchronous);
@@ -81,10 +83,33 @@ namespace Beryllium.Tests
 
             Assert.Equal(0, await RunAsync());
             Assert.Equal(0, await RunAsync());
-            int[] together = await Task.WhenAll(RunAsync(), RunAsync()); // the second one waits for its turn
+            using StringWriter output = new(), error = new(); // of its own: the two write at the same time
+            int[] together = await Task.WhenAll(RunAsync(), RunAsync(output, error)); // the second one waits for its turn
             Assert.Equal([0, 0], together);
 
             Assert.Equal(4, this._pauses);
+        }
+
+        [Fact]
+        public async Task A_command_the_service_does_not_know_is_refused()
+        {
+            _ = await ServeAsync(new ControlResult(0, ["done"]));
+
+            Assert.Equal(2, await RunAsync("--later"));
+
+            Assert.Contains("does not know this command", this._error.ToString());
+            Assert.Equal(0, this._pauses);
+        }
+
+        [Fact]
+        public void A_folder_that_cannot_be_a_path_is_reported()
+        {
+            IConfiguration settings = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["Beryllium:PendingEventsDirectory"] = $@"C:\{new string('a', 40_000)}" }).Build();
+
+            Assert.Equal(2, ControlCommand.Run(ControlCommand.PauseName, [], this._output, this._error, settings));
+
+            Assert.Contains("from the settings", this._error.ToString());
         }
 
         [Fact]
@@ -207,16 +232,16 @@ namespace Beryllium.Tests
         [Fact]
         public async Task The_service_stops_at_once_during_a_command_that_blocks_its_thread()
         {
-            using ManualResetEventSlim release = new();
-            using ManualResetEventSlim entered = new();
+            TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
             ControlPipeServer server = await ServeAsync(new ControlResult(0, []), () =>
             {
-                entered.Set();
-                release.Wait(TimeSpan.FromSeconds(30)); // as a handler's constructor may
+                entered.SetResult();
+                _ = release.Task.Wait(TimeSpan.FromSeconds(30), CancellationToken.None); // as a handler's constructor may
                 return Task.CompletedTask;
             });
             Task<int> command = RunAsync();
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5), Ct));
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
 
             try
             {
@@ -224,7 +249,7 @@ namespace Beryllium.Tests
             }
             finally
             {
-                release.Set();
+                release.SetResult();
             }
 
             Assert.Equal(2, await command.WaitAsync(TimeSpan.FromSeconds(5), Ct));
@@ -270,6 +295,24 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public void An_account_that_cannot_be_looked_up_does_not_hide_the_others()
+        {
+            // Windows' own error for a name this long is not "not mapped"; nor is that of a domain that does not answer.
+            Assert.Equal([new SecurityIdentifier(WellKnownSidType.NetworkServiceSid, null)],
+                ControlPipe.AccountsOf([("x.exe", new string('a', 600)), ("x.exe", "NT AUTHORITY\\NetworkService")], "x.exe"));
+        }
+
+        [Fact]
+        public void An_account_of_this_computer_is_found_under_its_short_name()
+        {
+            using WindowsIdentity me = WindowsIdentity.GetCurrent();
+            string[] name = me.Name.Split('\\');
+            Assert.SkipUnless(name[0].Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase), "The tests run under a domain account.");
+
+            Assert.Equal([me.User!], ControlPipe.AccountsOf([("x.exe", $@".\{name[1]}")], "x.exe"));
+        }
+
+        [Fact]
         public async Task Whoever_answers_cannot_act_as_the_administrator_who_asked()
         {
             await using NamedPipeServerStream stranger = new(ControlPipe.NameFor(this._folder), PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
@@ -292,9 +335,14 @@ namespace Beryllium.Tests
         [Fact]
         public async Task The_service_stops_at_once_during_a_command()
         {
-            ControlPipeServer server = await ServeAsync(new ControlResult(0, []), static () => Task.Delay(Timeout.Infinite));
+            TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            ControlPipeServer server = await ServeAsync(new ControlResult(0, []), () =>
+            {
+                entered.SetResult();
+                return Task.Delay(Timeout.Infinite);
+            });
             Task<int> command = RunAsync();
-            await Task.Delay(200, Ct);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
 
             await server.StopAsync(Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct);
 

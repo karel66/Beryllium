@@ -3,6 +3,7 @@ using System.Threading.Channels;
 
 using Beryllium.API;
 using Beryllium.Diagnostics;
+using Beryllium.Handlers;
 using Beryllium.Ldap;
 using Beryllium.Monitoring;
 using Beryllium.Options;
@@ -181,6 +182,47 @@ namespace Beryllium.Tests
             await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
             Assert.Equal([("cn=first,ou=users,o=x", false, false), ("cn=second,ou=users,o=x", false, false)], handled);
+        }
+
+        [Fact]
+        public async Task The_filters_are_disposed_together_so_that_slow_ones_do_not_add_up()
+        {
+            BerylliumOptions options = new()
+            {
+                Host = "localhost",
+                PersistPendingEvents = false,
+                Filters = [new() { Name = "one", BaseDn = "ou=a,o=x" }, new() { Name = "two", BaseDn = "ou=b,o=x" }],
+            };
+            using CancellationTokenSource stop = new();
+            MeetingHandler handler = new(); // both filters': the first disposal ends only once the second has begun
+            EventMonitor monitor = new(options, new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
+                new DelegateHandlerFactory(handler), NullLogger<EventMonitor>.Instance)
+            {
+                StartStream = static (_, _) => Task.FromResult<IAsyncDisposable>(new NoopStream()),
+            };
+            Task run = monitor.RunAsync(stop.Token);
+            await monitor.Ready.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+            await stop.CancelAsync();
+
+            await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        }
+
+        private sealed class MeetingHandler : IFilterHandler, IAsyncDisposable
+        {
+            private readonly TaskCompletionSource _both = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private int _disposing;
+
+            public Task HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken) => Task.CompletedTask;
+
+            public async ValueTask DisposeAsync()
+            {
+                if (Interlocked.Increment(ref this._disposing) == 2)
+                {
+                    this._both.SetResult();
+                }
+                await this._both.Task;
+            }
         }
 
         [Fact]

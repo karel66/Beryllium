@@ -130,7 +130,8 @@ namespace Beryllium.Monitoring
 
         /// <summary>
         /// Disposes the workers that have stopped and the handler, unless a worker is still inside it: disposing it then
-        /// would pull resources from under it. An error of the handler is logged, not thrown: it must not keep the other
+        /// would pull resources from under it. A <see cref="PausableHandler"/> sees to that itself: the worker may be stuck in a
+        /// handler that was replaced, and the one in use now is disposed all the same. An error of the handler is logged, not thrown: it must not keep the other
         /// filters, or pending.db, from closing.
         /// </summary>
         public async ValueTask DisposeAsync()
@@ -143,7 +144,10 @@ namespace Beryllium.Monitoring
             if (this._workers.Any(static w => w.IsAlive))
             {
                 this._logger.LogWarning("[{Filter}] Handler still running at shutdown; not disposed", this.Name);
-                return;
+                if (this._handler is not PausableHandler)
+                {
+                    return;
+                }
             }
 
             try

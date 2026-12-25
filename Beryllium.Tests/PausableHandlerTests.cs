@@ -164,8 +164,8 @@ namespace Beryllium.Tests
 
             old.Finish.SetResult();
             await call.WaitAsync(Soon, Ct);
-            Assert.True(old.Disposed);
             Assert.True(await handler.PauseAsync(Soon));
+            Assert.True(old.Disposed);
         }
 
         [Fact]
@@ -227,10 +227,10 @@ namespace Beryllium.Tests
         [Fact]
         public async Task A_replaced_handler_that_is_still_being_disposed_does_not_hold_up_a_stop()
         {
-            using ManualResetEventSlim release = new();
+            TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
             RecordingLogger<PausableHandler> log = new();
             DisposableFilterHandler now = new();
-            PausableHandler handler = new("users", new HangingDisposeHandler(release), log) { EarlierTimeout = TimeSpan.FromMilliseconds(100) };
+            PausableHandler handler = new("users", new HangingDisposeHandler(release.Task), log) { EarlierTimeout = TimeSpan.FromMilliseconds(100) };
             Assert.False(await handler.PauseAsync(TimeSpan.FromMilliseconds(100)));
             await handler.ResumeAsync(now);
 
@@ -240,11 +240,84 @@ namespace Beryllium.Tests
             }
             finally
             {
-                release.Set();
+                release.SetResult();
             }
 
             Assert.True(now.Disposed);
             Assert.Contains(log.Lines, static l => l.Level == LogLevel.Warning);
+        }
+
+        [Fact]
+        public async Task A_worker_does_not_wait_for_the_disposal_of_the_handler_that_was_taken_from_it()
+        {
+            TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            HangingDisposeHandler old = new(release.Task);
+            CapturingHandler now = new();
+            PausableHandler handler = Pausable(old);
+            Task call = handler.HandleAsync(Change(), Ct);
+            await old.Entered.Task.WaitAsync(Soon, Ct);
+
+            try
+            {
+                Assert.False(await handler.PauseAsync(TimeSpan.FromMilliseconds(100))); // the call ended, the disposal did not
+                await handler.ResumeAsync(now);
+                await call.WaitAsync(Soon, Ct);
+            }
+            finally
+            {
+                release.SetResult();
+            }
+
+            _ = Assert.Single(now.Received);
+            Assert.True(await handler.PauseAsync(Soon));
+        }
+
+        [Fact]
+        public async Task A_stop_does_not_wait_for_a_worker_stuck_in_the_handler_in_use()
+        {
+            StubbornHandler old = new();
+            PausableHandler handler = new("users", old, NullLogger.Instance) { EarlierTimeout = TimeSpan.FromMilliseconds(100) };
+            Task call = handler.HandleAsync(Change(), Ct);
+            await old.Entered.Task.WaitAsync(Soon, Ct);
+
+            await handler.DisposeAsync().AsTask().WaitAsync(Soon, Ct);
+
+            Assert.False(old.Disposed); // not under the call
+            old.Finish.SetResult();
+            await call.WaitAsync(Soon, Ct);
+            await TaskWait.UntilAsync(() => old.Disposed);
+            Assert.True(old.Disposed);
+        }
+
+        [Fact]
+        public async Task An_error_of_a_cancelled_handler_is_logged_with_its_own_name()
+        {
+            TaskCompletionSource cancelling = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource registered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            RecordingLogger<PausableHandler> log = new();
+            PausableHandler handler = Pausable(new DelegateHandler(async (change, ct) =>
+            {
+                _ = ct.Register(() =>
+                {
+                    cancelling.SetResult();
+                    _ = release.Task.Wait(TimeSpan.FromSeconds(30), CancellationToken.None);
+                    throw new InvalidOperationException("already closed");
+                });
+                registered.SetResult();
+                await release.Task;
+            }), log);
+            Task call = handler.HandleAsync(Change(), Ct);
+            await registered.Task.WaitAsync(Soon, Ct);
+
+            Assert.False(await handler.PauseAsync(TimeSpan.FromMilliseconds(100)));
+            await cancelling.Task.WaitAsync(Soon, Ct);
+            await handler.ResumeAsync(new CapturingHandler());
+            release.SetResult();
+            await call.WaitAsync(Soon, Ct);
+            await TaskWait.UntilAsync(() => log.Lines.Count > 0);
+
+            Assert.Contains($"{nameof(DelegateHandler)} failed while its calls were cancelled", Assert.Single(log.Lines).Message);
         }
 
         [Fact]
@@ -259,9 +332,16 @@ namespace Beryllium.Tests
             Assert.Equal(nameof(CapturingHandler), handler.Name);
         }
 
-        private sealed class HangingDisposeHandler(ManualResetEventSlim release) : IFilterHandler, IDisposable
+        /// <summary>Its call ends when it is cancelled, its disposal only with <paramref name="release"/>.</summary>
+        private sealed class HangingDisposeHandler(Task release) : IFilterHandler, IDisposable
         {
-            public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct) => Task.CompletedTask;
+            public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct)
+            {
+                this.Entered.SetResult();
+                return Task.Delay(Timeout.Infinite, ct);
+            }
 
             public void Dispose() => release.Wait(TimeSpan.FromSeconds(30));
         }

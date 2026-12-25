@@ -40,7 +40,7 @@ namespace Beryllium.Tests
             };
             ControlPipeServer pipe = services.GetServices<IHostedService>().OfType<ControlPipeServer>().Single();
             // Stopped on a failure too: it would otherwise be hidden by the folder that cannot be deleted.
-            await using Running running = new(pipe, monitor);
+            await using Running running = new(services.GetRequiredService<HandlerAssemblyLoader>(), pipe, monitor);
             await monitor.StartAsync(ct);
             await pipe.StartAsync(ct);
             await monitor.Ready.WaitAsync(TimeSpan.FromSeconds(10), ct);
@@ -85,7 +85,7 @@ namespace Beryllium.Tests
             });
         }
 
-        private sealed class Running(params IHostedService[] services) : IAsyncDisposable
+        private sealed class Running(HandlerAssemblyLoader loader, params IHostedService[] services) : IAsyncDisposable
         {
             public async ValueTask DisposeAsync()
             {
@@ -93,6 +93,7 @@ namespace Beryllium.Tests
                 {
                     await service.StopAsync(CancellationToken.None);
                 }
+                _ = loader.Unload(); // so that the plugin's folder can be deleted
             }
         }
 

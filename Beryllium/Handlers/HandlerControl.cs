@@ -190,7 +190,7 @@ namespace Beryllium.Handlers
             }
 
             List<string> problems = Problems(filters, now, next);
-            List<IFilterHandler> created = [];
+            List<(FilterOptions Filter, IFilterHandler Handler)> created = [];
             if (problems.Count == 0)
             {
                 long startedAt = this._time.GetTimestamp();
@@ -202,7 +202,7 @@ namespace Beryllium.Handlers
                     TimeSpan left = this.CreateTimeout - this._time.GetElapsedTime(startedAt);
                     try
                     {
-                        created.Add(await creating.WaitAsync(left > TimeSpan.Zero ? left : TimeSpan.Zero, this._time));
+                        created.Add((filter, await creating.WaitAsync(left > TimeSpan.Zero ? left : TimeSpan.Zero, this._time)));
                     }
                     catch (InvalidOperationException ex)
                     {
@@ -219,15 +219,15 @@ namespace Beryllium.Handlers
             }
             if (problems.Count > 0)
             {
-                Task[] disposing = [.. created.Select(handler => Task.Run(() => DisposeAsync(handler)))];
+                Task[] disposing = [.. created.Select(c => Task.Run(() => DisposeAsync(c.Handler)))];
                 try
                 {
                     await Task.WhenAll(disposing).WaitAsync(this.DisposeTimeout, this._time);
                 }
                 catch (TimeoutException)
                 {
-                    problems.AddRange(filters.Take(created.Count).Where((_, i) => !disposing[i].IsCompleted).Select(static f =>
-                        $"Filter \"{f.Filter.Name}\": the handler created for this attempt is still being disposed."));
+                    problems.AddRange(created.Where((_, i) => !disposing[i].IsCompleted).Select(static c =>
+                        $"Filter \"{c.Filter.Name}\": the handler created for this attempt is still being disposed."));
                 }
                 return (false, problems);
             }
@@ -235,8 +235,8 @@ namespace Beryllium.Handlers
             List<string> lines = ["The handlers are resumed."];
             for (int i = 0; i < filters.Count; i++)
             {
-                await filters[i].Handler.ResumeAsync(created[i]);
-                lines.Add($"Filter \"{filters[i].Filter.Name}\": handled by {created[i].Name}");
+                await filters[i].Handler.ResumeAsync(created[i].Handler);
+                lines.Add($"Filter \"{filters[i].Filter.Name}\": handled by {created[i].Handler.Name}");
             }
             if (SettingsDifference.NeedingRestart(started, now) is { Count: > 0 } waiting)
             {

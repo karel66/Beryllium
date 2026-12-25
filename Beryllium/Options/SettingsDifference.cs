@@ -15,10 +15,11 @@ namespace Beryllium.Options
         /// </summary>
         public static IReadOnlyList<string> NeedingRestart(IConfiguration started, IConfiguration now)
         {
-            Dictionary<string, (string Key, string Value)> before = ServiceSettings(started);
-            Dictionary<string, (string Key, string Value)> after = ServiceSettings(now);
             Dictionary<string, string> filtersBefore = Filters(started);
-            List<string> added = [.. Filters(now).Where(f => !filtersBefore.ContainsKey(f.Key)).Select(static f => f.Value)];
+            Dictionary<string, string> filtersNow = Filters(now);
+            Dictionary<string, (string Key, string Value)> before = ServiceSettings(started, filtersNow);
+            Dictionary<string, (string Key, string Value)> after = ServiceSettings(now, filtersNow);
+            List<string> added = [.. filtersNow.Where(f => !filtersBefore.ContainsKey(f.Key)).Select(static f => f.Value)];
 
             IEnumerable<string> changed = before.Keys.Union(after.Keys, before.Comparer)
                 .Where(id => before.GetValueOrDefault(id).Value != after.GetValueOrDefault(id).Value)
@@ -42,16 +43,21 @@ namespace Beryllium.Options
             return filters;
         }
 
-        /// <summary>The service's settings that have a value, under a name that does not depend on the filters' order.</summary>
-        private static Dictionary<string, (string Key, string Value)> ServiceSettings(IConfiguration settings)
+        /// <summary>
+        /// The service's settings that have a value, under a name that does not depend on the filters' order. The key is the
+        /// one to look for in the file now: a filter's is where <paramref name="filtersNow"/> has it.
+        /// </summary>
+        private static Dictionary<string, (string Key, string Value)> ServiceSettings(IConfiguration settings, Dictionary<string, string> filtersNow)
         {
             Dictionary<string, (string Key, string Value)> found = new(StringComparer.OrdinalIgnoreCase);
             string filterList = $"{BerylliumOptions.SectionName}:{nameof(BerylliumOptions.Filters)}:";
+            string encryption = $"{BerylliumOptions.SectionName}:{nameof(BerylliumOptions.Encryption)}:"; // read only by --protect
             IEnumerable<KeyValuePair<string, string?>> all = settings.GetSection(BerylliumOptions.SectionName).AsEnumerable()
                 .Concat(settings.GetSection(FileLoggingOptions.SectionPath).AsEnumerable());
             foreach ((string key, string? value) in all)
             {
-                if (!string.IsNullOrEmpty(value) && !key.StartsWith(filterList, StringComparison.OrdinalIgnoreCase))
+                if (!string.IsNullOrEmpty(value) && !key.StartsWith(filterList, StringComparison.OrdinalIgnoreCase)
+                    && !key.StartsWith(encryption, StringComparison.OrdinalIgnoreCase))
                 {
                     found[key] = (key, value);
                 }
@@ -63,7 +69,7 @@ namespace Beryllium.Options
                 {
                     if (!string.IsNullOrEmpty(value) && FilterSettings.Contains(key.Split(':')[0]))
                     {
-                        found[$"{filterList}{name}:{key}"] = ($"{path}:{key}", value);
+                        found[$"{filterList}{name}:{key}"] = ($"{filtersNow.GetValueOrDefault(name, path)}:{key}", value);
                     }
                 }
             }
