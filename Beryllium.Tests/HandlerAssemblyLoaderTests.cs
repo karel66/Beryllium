@@ -6,6 +6,7 @@ using Beryllium.API;
 using Beryllium.Handlers;
 using Beryllium.Options;
 
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
 using Novell.Directory.Ldap;
@@ -90,6 +91,26 @@ namespace Beryllium.Tests
 
             Assert.Same(context, AssemblyLoadContext.GetLoadContext(loaded));
             Assert.NotSame(typeof(LdapConnection).Assembly, loaded);
+        }
+
+        /// <summary>
+        /// The framework's own libraries know only the service's copy of System.Text.Json, so a handler that brings one must not hand them its types.
+        /// </summary>
+        [Fact]
+        public async Task A_handler_with_its_own_JSON_library_can_call_a_web_service()
+        {
+            using OneAnswerWebServer server = new("""{"id":"42"}""");
+            Type type = this._loader.Resolve(this.Bring("System.Text.Json", "Beryllium.Drivers"), "Beryllium.Tests.Plugin.RestHandler");
+            IConfiguration settings = new ConfigurationBuilder().AddInMemoryCollection([new("Filter:Target", server.Address)]).Build();
+            IDirectoryChangeHandler handler = (IDirectoryChangeHandler)Activator.CreateInstance(type, settings.GetSection("Filter"))!;
+            await using IAsyncDisposable disposing = (IAsyncDisposable)handler;
+
+            HandlerResponse? response = await handler.HandleAsync(
+                new DirectoryChangeEvent("users", DirectoryChangeType.Add, "cn=a,o=x", null, DateTimeOffset.UtcNow, []) { DeliveryId = Guid.NewGuid() },
+                TestContext.Current.CancellationToken);
+
+            Assert.Equal("employeeNumber", Assert.Single(Assert.IsType<ModifyEntry>(Assert.Single(response!.Records)).Modifications).Attribute);
+            Assert.Contains(AssemblyLoadContext.GetLoadContext(type.Assembly)!.Assemblies, static a => a.GetName().Name == "System.Text.Json");
         }
 
         [Fact]

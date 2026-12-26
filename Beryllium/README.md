@@ -331,6 +331,10 @@ A handler built on `NullDriverBase` calls a web service with `CallRestAsync(meth
 ```csharp
 public sealed class HrHandler(IConfigurationSection settings) : NullDriverBase
 {
+    // Checked when the handler is created, so that a wrong setting stops the start instead of failing every event.
+    // Ends with "/", or its last part is replaced by the url of the call.
+    private readonly Uri _target = new(settings["Target"] ?? throw new InvalidOperationException("Target is not set."));
+
     protected override async Task OnAdd(DirectoryChangeEvent change, SourceChanges source, CancellationToken cancellationToken)
     {
         // The service recognises a repeated call by the id.
@@ -344,7 +348,7 @@ public sealed class HrHandler(IConfigurationSection settings) : NullDriverBase
     protected override HttpClient CreateHttpClient()
     {
         HttpClient client = base.CreateHttpClient();
-        client.BaseAddress = new Uri(settings["Target"]!); // ends with "/", or its last part is replaced by the url
+        client.BaseAddress = this._target;
         return client;
     }
 
@@ -358,9 +362,12 @@ public sealed class HrHandler(IConfigurationSection settings) : NullDriverBase
   another `Timeout`) or answers 408, 429, 502, 503 or 504 throws `TransientHandlerException`, with the service's `Retry-After` (see *Retries*). The
   service may have done its work before a timeout, so it can get the same call twice.
 - **Any other status** that is not a success throws `HttpRequestException` with the `StatusCode`, which a handler can catch (a 404 for something
-  already deleted, say); otherwise the event is logged and dropped. This includes 500: many services give it for a request that they
+  already deleted, say); otherwise the event is logged and dropped. This includes redirects, which are not followed, since a POST would arrive
+  as a GET without its body and seem to succeed: give the address the service really has. It also includes 500: many services give it for a request that they
   fail on every time, which would hold up the filter for good. For one that answers 500 during outages, catch it and throw `TransientHandlerException`.
 - **Logged** are the method, the address without its user name, password and query, and the status, never the bodies.
+- **Settings** for the calls are read in the constructor, not in `CreateHttpClient`, which runs only at the first call: a wrong one would then
+  drop every event, while one refused by the constructor stops the start of the service.
 - **One client** per handler is shared by its workers and disposed with it. A handler ends what it started itself in
   `DisposeHandlerAsync` (or `Dispose`).
 

@@ -59,6 +59,40 @@ namespace Beryllium.Tests
             Assert.Null(await driver.Call<User>(HttpMethod.Get, "users/1", null, Cancellation));
         }
 
+        /// <summary>.NET knows no "utf8" and, without a package, no "windows-1252".</summary>
+        [Theory]
+        [InlineData("utf8", "utf-8")]
+        [InlineData("\"utf-8\"", "utf-8")]
+        [InlineData("windows-1252", "utf-8")]
+        [InlineData("iso-8859-1", "iso-8859-1")]
+        [InlineData("utf-16", "utf-16")]
+        public async Task An_answer_is_read_whatever_its_charset_is_called(string charset, string encoding)
+        {
+            Encoding written = Encoding.GetEncoding(encoding);
+            ByteArrayContent content = new([.. written.GetPreamble(), .. written.GetBytes("""{"id":"42","fullName":"Jõe"}""")]);
+            Assert.True(content.Headers.TryAddWithoutValidation("Content-Type", $"application/json; charset={charset}"));
+            await using RestDriver driver = RestDriver.Answers(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+
+            Assert.Equal(new User("42", "Jõe"), await driver.Call<User>(HttpMethod.Get, "users/42", null, Cancellation));
+        }
+
+        /// <summary>Followed, a redirect would send a POST on as a GET without its body, and the page's 200 would count as success.</summary>
+        [Theory]
+        [InlineData("301 Moved Permanently")]
+        [InlineData("302 Found")]
+        [InlineData("307 Temporary Redirect")]
+        public async Task A_redirect_is_not_followed_but_fails_the_event(string status)
+        {
+            using OneAnswerWebServer landing = new("{}");
+            using OneAnswerWebServer server = new("{}", $"{status}\r\nLocation: {landing.Address}login");
+            await using RestDriver driver = new();
+
+            HttpRequestException ex = await Assert.ThrowsAsync<HttpRequestException>(() => driver.Call(HttpMethod.Post, server.Address, new User("1"), Cancellation));
+
+            Assert.Equal(status[..3], ((int)ex.StatusCode!).ToString());
+            Assert.Equal((1, 0), (server.Requests, landing.Requests));
+        }
+
         [Fact]
         public async Task An_answer_nobody_reads_need_not_be_JSON()
         {
@@ -245,6 +279,30 @@ namespace Beryllium.Tests
 
             Assert.Equal(["DisposeHandlerAsync", "Dispose"], driver.Cleaned);
             Assert.True(http.Disposed); // although the cleanup failed
+        }
+
+        [Fact]
+        public async Task A_Dispose_that_calls_DisposeAsync_does_not_go_round_in_circles()
+        {
+            ForwardingDriver driver = new();
+
+            await driver.DisposeAsync();
+
+            Assert.Equal(1, driver.Disposals);
+        }
+
+        /// <summary>Offers both kinds of disposal by forwarding one to the other. It gives up at some point, since a stack overflow would end the test run.</summary>
+        private sealed class ForwardingDriver : RestDriver, IDisposable
+        {
+            public int Disposals { get; private set; }
+
+            public void Dispose()
+            {
+                if (++this.Disposals < 5)
+                {
+                    DisposeAsync().AsTask().GetAwaiter().GetResult();
+                }
+            }
         }
 
         /// <summary>Has both kinds of cleanup; its <c>Dispose</c> fails.</summary>

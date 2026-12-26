@@ -1,6 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 
 using Beryllium.API;
@@ -49,8 +49,32 @@ namespace Beryllium.Drivers
         /// <summary>The answer as JSON; the default of <typeparamref name="T"/> when it has no body.</summary>
         public static async Task<T?> ReadJsonAsync<T>(HttpContent content, CancellationToken cancellationToken)
         {
-            // The client has read the whole body by now, so its length is known even when the service did not send it.
-            return content.Headers.ContentLength == 0 ? default : await content.ReadFromJsonAsync<T>(Json, cancellationToken);
+            // Not ReadFromJsonAsync: that is the framework's, which knows only the service's copy of System.Text.Json. A handler that
+            // brings its own has another JsonSerializerOptions, for which .NET does not find the method.
+            byte[] body = await content.ReadAsByteArrayAsync(cancellationToken);
+            Encoding written = EncodingOf(content);
+            ReadOnlySpan<byte> json = written.CodePage == Encoding.UTF8.CodePage ? body : Encoding.Convert(written, Encoding.UTF8, body);
+            if (json.StartsWith(Encoding.UTF8.Preamble))
+            {
+                json = json[Encoding.UTF8.Preamble.Length..];
+            }
+            return json.IsEmpty ? default : JsonSerializer.Deserialize<T>(json, Json);
+        }
+
+        /// <summary>
+        /// The encoding the answer names, or UTF-8, which JSON is meant to be, when it names none or one that .NET does not
+        /// know: some services write "utf8". By now the service has done its work, so a label is no reason to fail.
+        /// </summary>
+        private static Encoding EncodingOf(HttpContent content)
+        {
+            try
+            {
+                return content.Headers.ContentType?.CharSet is { } name ? Encoding.GetEncoding(name.Trim('"')) : Encoding.UTF8;
+            }
+            catch (ArgumentException)
+            {
+                return Encoding.UTF8;
+            }
         }
 
         public void Dispose()

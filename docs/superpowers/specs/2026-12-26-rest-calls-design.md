@@ -14,7 +14,10 @@ whether the event is tried again.
   workers and disposed with the handler. So `NullDriverBase` is `IAsyncDisposable`; a handler's own cleanup goes in `DisposeHandlerAsync`,
   and a `Dispose` of its own is called too, since the service calls only `DisposeAsync` when there are both.
 - `TransientHandlerException` for no connection, a timeout, 408, 429, 502, 503 and 504, with the `Retry-After` of the answer.
-- `HttpRequestException` with the status for any other, which drops the event unless the handler catches it.
+- `HttpRequestException` with the status for any other, which drops the event unless the handler catches it. Redirects are such a status: .NET would
+  send a POST on as a GET without its body, and that one's success would count.
+- An answer whose charset .NET does not know is read as UTF-8. `System.Net.Http.Json` is not used, since it does not work with a
+  handler that brings its own `System.Text.Json`.
 - Messages name the method, the address without user name, password and query, and the status, never a body.
 - A handler that made such a call with its own classes still unloads at a pause (tested).
 

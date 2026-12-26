@@ -15,6 +15,7 @@ namespace Beryllium.Drivers
     public abstract class NullDriverBase : IDirectoryChangeHandler, IAsyncDisposable
     {
         private readonly RestClient _rest;
+        private int _disposed;
 
         /// <summary>Creates the handler. Nothing is called or connected yet.</summary>
         protected NullDriverBase()
@@ -79,7 +80,7 @@ namespace Beryllium.Drivers
         /// <param name="cancellationToken">The event method's.</param>
         /// <exception cref="TransientHandlerException">The service cannot take the call for now.</exception>
         /// <exception cref="HttpRequestException">
-        /// Any other status that is not a success, also 500; <see cref="HttpRequestException.StatusCode"/> has it. Unless the
+        /// Any other status that is not a success, also 500 or a redirect; <see cref="HttpRequestException.StatusCode"/> has it. Unless the
         /// handler catches this, the event is logged and dropped.
         /// </exception>
         protected Task CallRestAsync(HttpMethod method, string url, object? body, CancellationToken cancellationToken)
@@ -100,12 +101,17 @@ namespace Beryllium.Drivers
         /// <summary>
         /// Makes the client of <c>CallRestAsync</c>, at the first call; all workers share it, and it is disposed with the
         /// handler. Override it to set the service's address, a login or the timeout (100 seconds otherwise), on the client this
-        /// returns or on one of your own.
+        /// returns or on one of your own. Read and check the settings for it in the handler's constructor: there a wrong one
+        /// stops the service at startup, but here it fails, and drops, every event.
+        /// <para>
+        /// This client does not follow redirects: they would turn a POST into a GET without its body, whose success would pass
+        /// for the call's. Set <see cref="SocketsHttpHandler.AllowAutoRedirect"/> to false on one of your own too.
+        /// </para>
         /// </summary>
         protected virtual HttpClient CreateHttpClient()
         {
             // A connection kept open for good would never notice that the service's name points to another address.
-            return new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) });
+            return new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) });
         }
 
         /// <summary>
@@ -120,6 +126,11 @@ namespace Beryllium.Drivers
         /// <summary>Beryllium calls this when it is done with the handler; override <see cref="DisposeHandlerAsync"/>.</summary>
         public async ValueTask DisposeAsync()
         {
+            if (Interlocked.Exchange(ref this._disposed, 1) != 0)
+            {
+                return; // also when it comes from the handler's Dispose below, which may forward to this
+            }
+
             try
             {
                 await DisposeHandlerAsync();
