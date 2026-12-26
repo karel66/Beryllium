@@ -17,7 +17,8 @@ namespace Beryllium.API
     /// (<see cref="DirectoryChangeEvent.DeliveryId"/> stays the same, so repeats can be recognised).
     /// </para>
     /// <para>
-    /// <see cref="HandlerBase"/> implements this with a method per event type and functions to write back.
+    /// <see cref="HandlerBase"/> implements this with a method per event type, and
+    /// <see cref="SourceChanges"/> builds the records to return, with or without it.
     /// </para>
     /// </summary>
     public interface IDirectoryChangeHandler

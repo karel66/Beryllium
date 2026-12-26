@@ -114,6 +114,14 @@ namespace Beryllium.API
             return copy;
         }
 
+        /// <summary>The values, copied; there must be at least one. The record they go to checks each of them.</summary>
+        public static T[] AtLeastOne<T>(IEnumerable<T>? values, string name)
+        {
+            ArgumentNullException.ThrowIfNull(values, name);
+            T[] copy = [.. values];
+            return copy.Length == 0 ? throw new ArgumentException("Needs at least one value.", name) : copy;
+        }
+
         public static IReadOnlyList<byte[]> Values(IReadOnlyList<byte[]>? values, string name, bool mayBeEmpty)
         {
             ArgumentNullException.ThrowIfNull(values, name);
