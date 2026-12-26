@@ -57,8 +57,12 @@ namespace Beryllium.Tests
 
             Assert.True(SpinWait.SpinUntil(() => worker.Fault is not null, TimeSpan.FromSeconds(5)));
             Assert.Equal(["cn=bad,ou=users,o=x"], handler.Calls); // pausing, not spinning
-            time.Advance(FilterWorker.MaxFaultPause);
-            Assert.True(SpinWait.SpinUntil(() => handler.Calls.Count == 2, TimeSpan.FromSeconds(5)));
+            // The worker notes the fault before it starts to wait, so the clock may have to move on more than once.
+            Assert.True(SpinWait.SpinUntil(() =>
+            {
+                time.Advance(FilterWorker.MaxFaultPause);
+                return handler.Calls.Count == 2;
+            }, TimeSpan.FromSeconds(5)));
 
             Assert.Equal(["cn=bad,ou=users,o=x", "cn=good,ou=users,o=x"], handler.Calls);
             Assert.True(worker.IsAlive);

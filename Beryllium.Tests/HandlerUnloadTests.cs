@@ -86,8 +86,10 @@ namespace Beryllium.Tests
         {
             CreateAndCall("Beryllium.Tests.Plugin.JsonHandler");
 
-            await UnloadingAssembly.WaitAsync(this._loader.Unload(), TimeSpan.FromSeconds(5));
+            UnloadingAssembly unloading = Assert.Single(this._loader.Unload());
+            await UnloadingAssembly.WaitAsync([unloading], TimeSpan.FromSeconds(5));
 
+            Assert.False(unloading.IsLoaded);
             this._plugin.Replace();
         }
 

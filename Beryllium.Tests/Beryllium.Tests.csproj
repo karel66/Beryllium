@@ -6,6 +6,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
+    <!-- Many tests block a pool thread on purpose or while they wait. With the default (one per processor) the others then wait seconds for one, past their time limits. -->
+    <ThreadPoolMinThreads>64</ThreadPoolMinThreads>
     <!-- Same id as the service, so the integration test can read the service's user secrets. -->
     <UserSecretsId>dotnet-EDirectoryMonitor-33e105c2-8b48-49e0-bd65-29b655983804</UserSecretsId>
   </PropertyGroup>
