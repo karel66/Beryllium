@@ -42,21 +42,21 @@ namespace Beryllium.Drivers
         }
 
         /// <summary>The entry was created. It has all its attributes by now; read them with <see cref="IDirectoryReader"/>.</summary>
-        protected virtual Task OnAdd(DirectoryChangeEvent change, SourceChanges source, CancellationToken cancellationToken) => Task.CompletedTask;
+        protected virtual async Task OnAdd(DirectoryChangeEvent change, SourceChanges source, CancellationToken cancellationToken) { }
 
         /// <summary>A value of an attribute was added or removed (see <see cref="DirectoryChangeEvent.AttributeChanges"/>).</summary>
-        protected virtual Task OnModify(DirectoryChangeEvent change, SourceChanges source, CancellationToken cancellationToken) => Task.CompletedTask;
+        protected virtual async Task OnModify(DirectoryChangeEvent change, SourceChanges source, CancellationToken cancellationToken) { }
 
         /// <summary>The entry was deleted, so change only others (<see cref="SourceChanges.Entry"/>): eDirectory refuses changes to this one.</summary>
-        protected virtual Task OnDelete(DirectoryChangeEvent change, SourceChanges source, CancellationToken cancellationToken) => Task.CompletedTask;
+        protected virtual async Task OnDelete(DirectoryChangeEvent change, SourceChanges source, CancellationToken cancellationToken) { }
 
         /// <summary>The entry was renamed or moved, from <see cref="DirectoryChangeEvent.PreviousDn"/> to <see cref="DirectoryChangeEvent.Dn"/>.</summary>
-        protected virtual Task OnModDn(DirectoryChangeEvent change, SourceChanges source, CancellationToken cancellationToken) => Task.CompletedTask;
+        protected virtual async Task OnModDn(DirectoryChangeEvent change, SourceChanges source, CancellationToken cancellationToken) { }
 
         /// <summary>The entry's password was changed. The password itself is never reported.</summary>
-        protected virtual Task OnPasswordChange(DirectoryChangeEvent change, SourceChanges source, CancellationToken cancellationToken) => Task.CompletedTask;
+        protected virtual async Task OnPasswordChange(DirectoryChangeEvent change, SourceChanges source, CancellationToken cancellationToken) { }
 
         /// <summary>Any other event the filter is configured for (see <see cref="DirectoryChangeEvent.EventType"/>).</summary>
-        protected virtual Task OnOther(DirectoryChangeEvent change, SourceChanges source, CancellationToken cancellationToken) => Task.CompletedTask;
+        protected virtual async Task OnOther(DirectoryChangeEvent change, SourceChanges source, CancellationToken cancellationToken) { }
     }
 }
