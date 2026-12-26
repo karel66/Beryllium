@@ -254,3 +254,7 @@ dotnet_diagnostic.IDE0055.severity = suggestion
 # Mandatory: braces around every if/else/for/foreach/while/do/using/lock body. An error in the IDE and in
 # dotnet build (EnforceCodeStyleInBuild in Directory.Build.props), so code without them does not build.
 dotnet_diagnostic.IDE0011.severity = error
+
+# The contract of handler assemblies keeps one namespace, Beryllium.API: this folder only sorts the files.
+[Beryllium.API/WriteBack/*.cs]
+dotnet_style_namespace_match_folder = false

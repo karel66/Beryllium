@@ -195,7 +195,7 @@ settings:
 ```
 
 The assembly references `Beryllium.API` (plain `net10.0`, no Windows dependency). The class is public, not abstract, and
-implements `Beryllium.API.IDirectoryChangeHandler`. An assembly may have several handler classes, and filters may share
+implements `Beryllium.API.IDirectoryChangeHandler`, itself or by deriving from `HandlerBase` (see *HandlerBase* below). An assembly may have several handler classes, and filters may share
 one:
 
 ```csharp
@@ -249,6 +249,67 @@ public sealed class UserHandler(IConfigurationSection settings, ILogger<UserHand
 | Setting | Default | Meaning |
 |---|---|---|
 | `Handlers:MaxRetryDelaySeconds` | `300` | longest wait between retries of a transient failure (and of write-back), 1 to 86400 |
+
+#### HandlerBase
+
+`Beryllium.API.HandlerBase` is a base class for handlers, optional. A handler overrides a method per event type, and changes
+eDirectory with functions named after the source operations of DirXML Script instead of building change records:
+
+```csharp
+public sealed class StaffHandler(IDirectoryReader reader) : HandlerBase
+{
+    protected override async Task OnAdd(DirectoryChangeEvent change, CancellationToken cancellationToken)
+    {
+        DirectoryEntry? user = await reader.ReadEntryAsync(change.Dn, ["givenName", "sn"], cancellationToken);
+        if (user is null)
+        {
+            return;
+        }
+
+        SetSourceAttributeValue("fullName", $"{user.GetString("givenName")} {user.GetString("sn")}");
+        AddSourceAttributeValue("description", "New");
+        AddSourceAttributeValue("member", change.Dn, dn: "cn=staff,ou=groups,o=org");
+    }
+}
+```
+
+| Method | Called when the entry |
+|---|---|
+| `OnAdd` | was created |
+| `OnModify` | got or lost a value of an attribute |
+| `OnDelete` | was deleted |
+| `OnModDn` | was renamed or moved |
+| `OnPasswordChange` | got another password |
+| `OnOther` | had any other event of the filter's |
+
+A method that is not overridden does nothing. The functions change the event's entry unless `dn` names another (a null or blank `dn`, as from a missing setting, throws `ArgumentException`):
+
+| Function | Effect |
+|---|---|
+| `AddSourceAttributeValue(attribute, value, dn)` | adds one value |
+| `SetSourceAttributeValue(attribute, value, dn)` | replaces all values with this one |
+| `DeleteSourceAttributeValue(attribute, value, dn)` | removes one value |
+| `AddSourceAttribute(attribute, values, dn)` | adds several values, at least one |
+| `SetSourceAttribute(attribute, values, dn)` | replaces all values; none removes the attribute |
+| `DeleteSourceAttribute(attribute, dn)` | removes the attribute |
+| `AddSourceObject(dn, objectClass, attributes)` | creates an entry |
+| `DeleteSourceObject(dn)` | deletes the entry |
+| `RenameSourceObject(newRdn, dn)` | renames the entry and removes the old name |
+| `MoveSourceObject(newSuperior, dn)` | moves the entry under another parent |
+| `WriteBackRecord(record)` | writes a change record as it is |
+
+Values are strings (written as UTF-8) or byte arrays. Write `dn:` in the call, since the order of the texts is easy to mistake.
+
+- **When they write**: not at once. The calls are collected, and applied in their order after the event method is done, as described in
+  *Write-back*. So a handler does not see whether a write succeeded, and a method that throws writes nothing.
+- **Together or apart**: attribute changes to one entry that follow each other are one modify, which eDirectory applies all or none: one
+  refused value (one that is already there, say) leaves out the others too. `WriteBackRecord` keeps a change apart.
+- **New entries**: attributes added straight after `AddSourceObject`, for the same `dn`, become part of the new entry, so the ones its class
+  requires (`sn` for a user) can be given that way.
+- **Rename and move**: after the event's entry is renamed or moved, calls without `dn` use its new DN.
+- **`OnDelete`**: the entry is gone, so name another with `dn`; eDirectory refuses changes to the deleted one, which is logged.
+- **Several events at once** (`Workers` above 1): each call belongs to the event it was made for. A call outside an event (in the constructor
+  or a timer), or from a task that was not awaited and outlives the event, throws `InvalidOperationException`.
 
 ### Updating handlers without a restart
 
@@ -370,7 +431,7 @@ no rights to, or that has unusable values throws `IdPolicyException`, which drop
 ### Write-back
 
 A handler can return changes for Beryllium to make in eDirectory: a `HandlerResponse` of change records, which
-`HandleAsync` returns. Beryllium applies them in order, bound as `Beryllium:WriterAccount`, which
+`HandleAsync` returns (a handler derived from `HandlerBase` calls its functions, which build them). Beryllium applies them in order, bound as `Beryllium:WriterAccount`, which
 therefore needs a `Password`; it is the same account for every filter. Changes it makes are reported to no filter
 (*Loopback prevention*), not even to other filters: one filter's write-back does not reach another filter's handler.
 

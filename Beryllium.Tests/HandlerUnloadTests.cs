@@ -93,6 +93,29 @@ namespace Beryllium.Tests
             this._plugin.Replace();
         }
 
+        /// <summary>Calls the plugin itself, for what it returns: types of Beryllium.API, which is the service's.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private HandlerResponse? ResponseOf(string handlerClass)
+        {
+            PluginFilterHandler handler = Assert.IsType<PluginFilterHandler>(Factory().Create(Filter(handlerClass)));
+            return handler.Handler.HandleAsync(new DirectoryChangeEvent("users", DirectoryChangeType.Add, "cn=a,o=x", null, DateTimeOffset.UtcNow, []) { DeliveryId = Guid.NewGuid() },
+                CancellationToken.None).GetAwaiter().GetResult();
+        }
+
+        [Fact]
+        public async Task A_handler_derived_from_HandlerBase_writes_back_and_unloads()
+        {
+            HandlerResponse? response = ResponseOf("Beryllium.Tests.Plugin.BaseHandler");
+            Assert.Equal("cn=a,o=x", Assert.IsType<ModifyEntry>(Assert.Single(response!.Records)).Dn);
+
+            UnloadingAssembly unloading = Assert.Single(this._loader.Unload());
+            await UnloadingAssembly.WaitAsync([unloading], TimeSpan.FromSeconds(5));
+
+            Assert.False(unloading.IsLoaded);
+            this._plugin.Replace();
+            GC.KeepAlive(response);
+        }
+
         /// <summary>Copies the files that are not there yet as they are now, while no other run of the tests does so.</summary>
         private static void CopyOnce(IEnumerable<string> files, string folder)
         {

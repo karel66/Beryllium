@@ -16,6 +16,9 @@ namespace Beryllium.API
     /// task completes; until then it stays in the pending-events store and may be handed over again after a restart or a pause
     /// (<see cref="DirectoryChangeEvent.DeliveryId"/> stays the same, so repeats can be recognised).
     /// </para>
+    /// <para>
+    /// <see cref="HandlerBase"/> implements this with a method per event type and functions to write back.
+    /// </para>
     /// </summary>
     public interface IDirectoryChangeHandler
     {
