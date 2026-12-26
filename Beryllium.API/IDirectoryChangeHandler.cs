@@ -17,7 +17,7 @@ namespace Beryllium.API
     /// (<see cref="DirectoryChangeEvent.DeliveryId"/> stays the same, so repeats can be recognised).
     /// </para>
     /// <para>
-    /// <see cref="HandlerBase"/> implements this with a method per event type, and
+    /// <c>NullDriverBase</c> in Beryllium.Drivers implements this with a method per event type, and
     /// <see cref="SourceChanges"/> builds the records to return, with or without it.
     /// </para>
     /// </summary>

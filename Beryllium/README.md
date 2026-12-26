@@ -195,7 +195,7 @@ settings:
 ```
 
 The assembly references `Beryllium.API` (plain `net10.0`, no Windows dependency). The class is public, not abstract, and
-implements `Beryllium.API.IDirectoryChangeHandler`, itself or by deriving from `HandlerBase` (see *HandlerBase* below). An assembly may have several handler classes, and filters may share
+implements `Beryllium.API.IDirectoryChangeHandler`, itself or by deriving from `Beryllium.Drivers.NullDriverBase` (see *NullDriverBase* below). An assembly may have several handler classes, and filters may share
 one:
 
 ```csharp
@@ -250,14 +250,16 @@ public sealed class UserHandler(IConfigurationSection settings, ILogger<UserHand
 |---|---|---|
 | `Handlers:MaxRetryDelaySeconds` | `300` | longest wait between retries of a transient failure (and of write-back), 1 to 86400 |
 
-#### HandlerBase
+#### NullDriverBase
 
-`Beryllium.API.HandlerBase` is a base class for handlers, optional. A handler overrides a method per event type, and gets a
+`Beryllium.Drivers.NullDriverBase` is a base class for handlers, optional. It is in an assembly of its own: reference the
+project `Beryllium.Drivers` besides `Beryllium.API`, and deploy `Beryllium.Drivers.dll` in the handler's folder, where the build puts it.
+The service has no copy, so handlers can use different versions. A handler overrides a method per event type, and gets a
 `SourceChanges` to change eDirectory with, whose functions are named after the source operations of DirXML Script, instead
 of building change records:
 
 ```csharp
-public sealed class StaffHandler(IDirectoryReader reader) : HandlerBase
+public sealed class StaffHandler(IDirectoryReader reader) : NullDriverBase
 {
     protected override async Task OnAdd(DirectoryChangeEvent change, SourceChanges source, CancellationToken cancellationToken)
     {
@@ -441,7 +443,7 @@ no rights to, or that has unusable values throws `IdPolicyException`, which drop
 ### Write-back
 
 A handler can return changes for Beryllium to make in eDirectory: a `HandlerResponse` of change records, which
-`HandleAsync` returns (a `SourceChanges` builds them, see *HandlerBase*). Beryllium applies them in order, bound as `Beryllium:WriterAccount`, which
+`HandleAsync` returns (a `SourceChanges` builds them, see *NullDriverBase*). Beryllium applies them in order, bound as `Beryllium:WriterAccount`, which
 therefore needs a `Password`; it is the same account for every filter. Changes it makes are reported to no filter
 (*Loopback prevention*), not even to other filters: one filter's write-back does not reach another filter's handler.
 

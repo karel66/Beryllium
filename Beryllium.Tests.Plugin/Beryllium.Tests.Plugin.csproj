@@ -10,6 +10,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Beryllium.API\Beryllium.API.csproj" />
+    <ProjectReference Include="..\Beryllium.Drivers\Beryllium.Drivers.csproj" />
   </ItemGroup>
 
   <ItemGroup>

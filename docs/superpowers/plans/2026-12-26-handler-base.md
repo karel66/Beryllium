@@ -1,5 +1,7 @@
 # HandlerBase Implementation Plan (second version)
 
+Later the same day `HandlerBase` moved to a project of its own as `Beryllium.Drivers.NullDriverBase`; this document keeps the old name.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** `HandlerBase` gives its event methods a `SourceChanges` to write back with, instead of functions on the handler and an `AsyncLocal`.

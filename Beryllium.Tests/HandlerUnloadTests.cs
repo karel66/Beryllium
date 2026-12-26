@@ -103,7 +103,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task A_handler_derived_from_HandlerBase_writes_back_and_unloads()
+        public async Task A_handler_derived_from_NullDriverBase_writes_back_and_unloads()
         {
             HandlerResponse? response = ResponseOf("Beryllium.Tests.Plugin.BaseHandler");
             Assert.Equal("cn=a,o=x", Assert.IsType<ModifyEntry>(Assert.Single(response!.Records)).Dn);

@@ -1,9 +1,10 @@
 using Beryllium.API;
+using Beryllium.Drivers;
 using Beryllium.Tests.Doubles;
 
 namespace Beryllium.Tests
 {
-    public sealed class HandlerBaseTests
+    public sealed class NullDriverBaseTests
     {
         private const string Jane = "cn=jane,ou=users,o=org";
 
@@ -110,7 +111,7 @@ namespace Beryllium.Tests
             _ = await Assert.ThrowsAsync<InvalidOperationException>(() => late!.WaitAsync(Cancellation));
         }
 
-        private sealed class OverridesNothing : HandlerBase
+        private sealed class OverridesNothing : NullDriverBase
         {
         }
     }

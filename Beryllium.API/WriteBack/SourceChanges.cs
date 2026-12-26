@@ -3,7 +3,7 @@ namespace Beryllium.API
     /// <summary>
     /// The changes a handler makes to eDirectory while it handles one event. It is the event's entry itself, whose
     /// functions it has (<see cref="SourceEntry"/>), and gives the others with <see cref="Entry"/> and
-    /// <see cref="AddObject"/>. <see cref="HandlerBase"/> hands one to each event method; a handler that implements
+    /// <see cref="AddObject"/>. <c>NullDriverBase</c> in Beryllium.Drivers hands one to each event method; a handler that implements
     /// <see cref="IDirectoryChangeHandler"/> itself makes one per event and returns <see cref="Close"/>.
     /// </summary>
     public sealed class SourceChanges : SourceEntry

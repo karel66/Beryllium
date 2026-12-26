@@ -1,5 +1,7 @@
 # HandlerBase: design
 
+Later the same day `HandlerBase` moved to a project of its own as `Beryllium.Drivers.NullDriverBase`; this document keeps the old name.
+
 Status: second version, approved 2026-12-26. The first version (functions on the handler) was approved, built and committed
 as `383e0e5`, not pushed. Size: small (rework of one public class into two small ones and a builder, tests, documentation).
 

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Base classes for handlers, optional. A handler assembly brings its own copy; the service neither references nor shares it. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Beryllium.Drivers</RootNamespace>
+    <!-- Beryllium.Drivers.xml next to the dll, so the comments show when a handler is written. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Beryllium.API\Beryllium.API.csproj" />
+  </ItemGroup>
+
+</Project>

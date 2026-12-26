@@ -1,4 +1,6 @@
-namespace Beryllium.API
+using Beryllium.API;
+
+namespace Beryllium.Drivers
 {
     /// <summary>
     /// A base for handlers: override the method of each event type to act on (the others do nothing), and change
@@ -10,7 +12,7 @@ namespace Beryllium.API
     /// <c>SourceChanges</c>; do not keep it for later: once the method is done, it takes no more changes.
     /// </para>
     /// </summary>
-    public abstract class HandlerBase : IDirectoryChangeHandler
+    public abstract class NullDriverBase : IDirectoryChangeHandler
     {
         /// <summary>
         /// Calls the method for the type of <paramref name="change"/> and returns the changes it made, or null when there are
