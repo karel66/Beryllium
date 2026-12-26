@@ -323,6 +323,47 @@ Values are strings (written as UTF-8) or byte arrays: one, several, an array or 
 - **Without the base class**: a handler that implements `IDirectoryChangeHandler` itself can make a `new SourceChanges(change.Dn)` per event and
   return its `Close()`.
 
+##### Calling a REST service
+
+A handler built on `NullDriverBase` calls a web service with `CallRestAsync(method, url, body, cancellationToken)`, or with
+`CallRestAsync<T>(...)` to read the answer:
+
+```csharp
+public sealed class HrHandler(IConfigurationSection settings) : NullDriverBase
+{
+    protected override async Task OnAdd(DirectoryChangeEvent change, SourceChanges source, CancellationToken cancellationToken)
+    {
+        // The service recognises a repeated call by the id.
+        Person? person = await CallRestAsync<Person>(HttpMethod.Post, "people", new { id = change.DeliveryId, dn = change.Dn }, cancellationToken);
+        if (person is not null)
+        {
+            source.SetAttribute("employeeNumber", person.Number);
+        }
+    }
+
+    protected override HttpClient CreateHttpClient()
+    {
+        HttpClient client = base.CreateHttpClient();
+        client.BaseAddress = new Uri(settings["Target"]!); // ends with "/", or its last part is replaced by the url
+        return client;
+    }
+
+    private sealed record Person(string Number);
+}
+```
+
+- **Body and answer** are JSON, with property names in camel case. A null body sends none; an answer without a body gives null, and one that is
+  not the JSON expected throws `JsonException`, which drops the event.
+- **Tried again later**: a service that cannot be reached, gives no answer in time (100 seconds, unless `CreateHttpClient` sets
+  another `Timeout`) or answers 408, 429, 502, 503 or 504 throws `TransientHandlerException`, with the service's `Retry-After` (see *Retries*). The
+  service may have done its work before a timeout, so it can get the same call twice.
+- **Any other status** that is not a success throws `HttpRequestException` with the `StatusCode`, which a handler can catch (a 404 for something
+  already deleted, say); otherwise the event is logged and dropped. This includes 500: many services give it for a request that they
+  fail on every time, which would hold up the filter for good. For one that answers 500 during outages, catch it and throw `TransientHandlerException`.
+- **Logged** are the method, the address without its user name, password and query, and the status, never the bodies.
+- **One client** per handler is shared by its workers and disposed with it. A handler ends what it started itself in
+  `DisposeHandlerAsync` (or `Dispose`).
+
 ### Updating handlers without a restart
 
 eDirectory cannot replay events, so stopping the service to replace a handler loses the changes made meanwhile. Pause the

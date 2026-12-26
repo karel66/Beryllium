@@ -1,0 +1,119 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+
+using Beryllium.API;
+
+namespace Beryllium.Drivers
+{
+    /// <summary>
+    /// The REST calls of one handler, over one <see cref="HttpClient"/> that is made at the first call. Tells apart what is
+    /// worth trying again (<see cref="TransientHandlerException"/>) from what would fail each time, and so hold up the filter for good.
+    /// </summary>
+    internal sealed class RestClient(Func<HttpClient> create) : IDisposable
+    {
+        /// <summary>Property names in camel case, read in any case, as web services have them.</summary>
+        private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+        private readonly Lock _lock = new();
+        private HttpClient? _client;
+        private bool _disposed;
+
+        /// <summary>Calls the service and returns what <paramref name="read"/> takes from its answer.</summary>
+        public async Task<T> CallAsync<T>(HttpMethod method, string url, object? body, Func<HttpContent, CancellationToken, Task<T>> read, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(method);
+            ArgumentNullException.ThrowIfNull(url);
+            HttpClient client = Client();
+            using HttpRequestMessage request = new(method, url);
+            if (body is not null)
+            {
+                // Bytes rather than JsonContent, which is sent in chunks: not every service takes a body without its length.
+                request.Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(body, Json));
+                request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            }
+
+            using HttpResponseMessage response = await SendAsync(client, request, cancellationToken);
+            if (response.IsSuccessStatusCode)
+            {
+                return await read(response.Content, cancellationToken);
+            }
+
+            string problem = $"{Describe(request)} answered {(int)response.StatusCode} ({response.StatusCode})";
+            throw IsTransient(response.StatusCode)
+                ? new TransientHandlerException(problem, RetryAfter(response.Headers.RetryAfter))
+                : new HttpRequestException(problem, null, response.StatusCode);
+        }
+
+        /// <summary>The answer as JSON; the default of <typeparamref name="T"/> when it has no body.</summary>
+        public static async Task<T?> ReadJsonAsync<T>(HttpContent content, CancellationToken cancellationToken)
+        {
+            // The client has read the whole body by now, so its length is known even when the service did not send it.
+            return content.Headers.ContentLength == 0 ? default : await content.ReadFromJsonAsync<T>(Json, cancellationToken);
+        }
+
+        public void Dispose()
+        {
+            lock (this._lock)
+            {
+                this._disposed = true;
+                this._client?.Dispose();
+            }
+        }
+
+        private HttpClient Client()
+        {
+            lock (this._lock)
+            {
+                ObjectDisposedException.ThrowIf(this._disposed, this);
+                return this._client ??= create();
+            }
+        }
+
+        private static async Task<HttpResponseMessage> SendAsync(HttpClient client, HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await client.SendAsync(request, cancellationToken);
+            }
+            catch (HttpRequestException ex) when (ex.HttpRequestError is not (HttpRequestError.ConfigurationLimitExceeded or HttpRequestError.InvalidResponse))
+            {
+                throw new TransientHandlerException($"{Describe(request)} failed: {ex.Message}", null, ex);
+            }
+            catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new TransientHandlerException($"{Describe(request)} got no answer within {client.Timeout.TotalSeconds:0.#} s", null, ex);
+            }
+        }
+
+        /// <summary>
+        /// Whether the service, or a proxy before it, says that it cannot take the request now. Not 500: a service gives it
+        /// for a request it always fails on too, and a retry goes on until it succeeds, with the filter's other events waiting.
+        /// </summary>
+        private static bool IsTransient(HttpStatusCode status)
+        {
+            return status is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway
+                or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;
+        }
+
+        private static TimeSpan? RetryAfter(RetryConditionHeaderValue? header)
+        {
+            if (header?.Date is not { } date)
+            {
+                return header?.Delta;
+            }
+            TimeSpan wait = date - DateTimeOffset.UtcNow;
+            return wait > TimeSpan.Zero ? wait : TimeSpan.Zero;
+        }
+
+        /// <summary>The method and address for messages, which are logged: without user name, password and query, which may hold secrets.</summary>
+        private static string Describe(HttpRequestMessage request)
+        {
+            string? address = request.RequestUri is { IsAbsoluteUri: true } uri
+                ? uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped)
+                : null;
+            return $"{request.Method} {address}";
+        }
+    }
+}

@@ -37,7 +37,8 @@ namespace Beryllium.Tests
             this._plugin.Dispose();
         }
 
-        private FilterHandlerFactory Factory() => new(this._services, this._loader, new ConfigurationBuilder().Build());
+        private FilterHandlerFactory Factory(params IEnumerable<KeyValuePair<string, string?>> settings) =>
+            new(this._services, this._loader, new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
 
         private FilterOptions Filter(string? handlerClass = null) => new() { Name = "users", BaseDn = "o=x", HandlerAssembly = this._plugin.Assembly, HandlerClass = handlerClass ?? TestPlugin.Class };
 
@@ -95,11 +96,13 @@ namespace Beryllium.Tests
 
         /// <summary>Calls the plugin itself, for what it returns: types of Beryllium.API, which is the service's.</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private HandlerResponse? ResponseOf(string handlerClass)
+        private HandlerResponse? ResponseOf(string handlerClass, params IEnumerable<KeyValuePair<string, string?>> settings)
         {
-            PluginFilterHandler handler = Assert.IsType<PluginFilterHandler>(Factory().Create(Filter(handlerClass)));
-            return handler.Handler.HandleAsync(new DirectoryChangeEvent("users", DirectoryChangeType.Add, "cn=a,o=x", null, DateTimeOffset.UtcNow, []) { DeliveryId = Guid.NewGuid() },
+            PluginFilterHandler handler = Assert.IsType<PluginFilterHandler>(Factory(settings).Create(Filter(handlerClass)));
+            HandlerResponse? response = handler.Handler.HandleAsync(new DirectoryChangeEvent("users", DirectoryChangeType.Add, "cn=a,o=x", null, DateTimeOffset.UtcNow, []) { DeliveryId = Guid.NewGuid() },
                 CancellationToken.None).GetAwaiter().GetResult();
+            handler.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            return response;
         }
 
         [Fact]
@@ -114,6 +117,21 @@ namespace Beryllium.Tests
             Assert.False(unloading.IsLoaded);
             this._plugin.Replace();
             GC.KeepAlive(response);
+        }
+
+        [Fact]
+        public async Task A_handler_that_called_a_web_service_with_its_own_classes_unloads()
+        {
+            using OneAnswerWebServer server = new("""{"id":"42"}""");
+            HandlerResponse? response = ResponseOf("Beryllium.Tests.Plugin.RestHandler",
+                [new("Beryllium:Filters:0:Name", "users"), new("Beryllium:Filters:0:Target", server.Address)]);
+            Assert.Equal("employeeNumber", Assert.Single(Assert.IsType<ModifyEntry>(Assert.Single(response!.Records)).Modifications).Attribute);
+
+            UnloadingAssembly unloading = Assert.Single(this._loader.Unload());
+            await UnloadingAssembly.WaitAsync([unloading], TimeSpan.FromSeconds(5));
+
+            Assert.False(unloading.IsLoaded);
+            this._plugin.Replace();
         }
 
         /// <summary>Copies the files that are not there yet as they are now, while no other run of the tests does so.</summary>
