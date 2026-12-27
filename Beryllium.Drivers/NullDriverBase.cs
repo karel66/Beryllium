@@ -33,10 +33,10 @@ namespace Beryllium.Drivers
         /// called or connected yet. The client certificate is disposed with the handler.
         /// </summary>
         protected NullDriverBase(RestSettings rest)
-            : this()
         {
             ArgumentNullException.ThrowIfNull(rest);
             this._settings = rest;
+            this._rest = new RestClient(CreateHttpClient, rest);
         }
 
         /// <summary>
@@ -91,10 +91,11 @@ namespace Beryllium.Drivers
         /// <see cref="DirectoryChangeEvent.DeliveryId"/> if it must recognise repeats.
         /// </summary>
         /// <param name="method">The HTTP method.</param>
-        /// <param name="url">The address, whole or relative to the <see cref="RestSettings.Target"/> (the <c>BaseAddress</c> of <see cref="CreateHttpClient"/>).</param>
+        /// <param name="url">The address, whole, or added to the <see cref="RestSettings.Target"/> (or relative to the <c>BaseAddress</c> of <see cref="CreateHttpClient"/>).</param>
         /// <param name="body">What to send, as JSON; null sends no body.</param>
         /// <param name="cancellationToken">The event method's.</param>
         /// <exception cref="TransientHandlerException">The service cannot take the call for now.</exception>
+        /// <exception cref="InvalidOperationException">The <see cref="RestSettings"/> have certificates, and the address is not https. Nothing is sent.</exception>
         /// <exception cref="HttpRequestException">
         /// Any other status that is not a success, also 500 or a redirect; <see cref="HttpRequestException.StatusCode"/> has it. Unless the
         /// handler catches this, the event is logged and dropped.

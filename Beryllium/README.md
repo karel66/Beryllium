@@ -358,13 +358,15 @@ public sealed class HrHandler(IConfigurationSection settings) : NullDriverBase(R
 
 | Setting | Meaning |
 |---|---|
-| `Target` | required; the address the url of each call is added to. `http://` is allowed only without certificates |
+| `Target` | required; the address the url of each call is added to, also a url that starts with `/`. It has no user name, password or query, which .NET would not send. `http://` is allowed only without certificates |
 | `ClientCertificateThumbprint` | the certificate Beryllium logs in to the service with (mutual TLS); empty shows none |
 | `TrustedCertificateThumbprint` | the only certificate the service may have; empty accepts one that Windows trusts for the address |
 
 - **Client certificate**: install it with its private key in `LocalMachine\My` and give the service account read access to the key, as for
   the certificate of the passwords (see above; in certlm.msc: *All Tasks → Manage Private Keys*). `CurrentUser\My` is searched next. It must be meant for client
   authentication, and the service must trust its issuer. A renewed certificate has another thumbprint: change the setting, and pause and resume the handlers.
+- **Whole addresses**: a call can also name a whole address instead, such as a link from an answer. With a certificate set, an `http://` one is
+  refused and nothing is sent, since no certificate would be shown or checked; unless the handler catches the `InvalidOperationException`, the event is dropped.
 - **Checked at startup**: a missing or wrong address, a thumbprint that is not one, a client certificate that is not installed or whose private key the account cannot
   use, and an unknown name in `Rest` stop the service with a message naming the setting.
 - **A refused certificate**, the service's or Beryllium's, also an expired one, counts as a service that cannot be reached: the event is tried again until it

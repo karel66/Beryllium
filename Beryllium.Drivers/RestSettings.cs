@@ -15,7 +15,7 @@ namespace Beryllium.Drivers
         /// <summary>The section of a filter's settings that <see cref="Read"/> takes.</summary>
         public const string SectionName = "Rest";
 
-        /// <param name="target">The service's address, <c>https</c>, or <c>http</c> when there are no certificates. The url of a call is added to its path.</param>
+        /// <param name="target">The service's address, <c>https</c>, or <c>http</c> when there are no certificates, without login or query. The url of a call is added to its path.</param>
         /// <param name="clientCertificate">Shown to the service; it needs its private key. The handler disposes it.</param>
         /// <param name="trustedCertificateThumbprint">
         /// The SHA-1 thumbprint of the only certificate the service may have. Null accepts any that Windows trusts for the address.
@@ -49,6 +49,9 @@ namespace Beryllium.Drivers
 
         /// <summary>The thumbprint the service's certificate must have; null when Windows decides whether to trust it.</summary>
         public string? TrustedCertificateThumbprint { get; }
+
+        /// <summary>Whether a call must be https, since over http no certificate is shown or checked.</summary>
+        internal bool HasCertificates => this.ClientCertificate is not null || this.TrustedCertificateThumbprint is not null;
 
         /// <summary>
         /// Reads the <c>Rest</c> section of the filter's settings, which the handler's constructor gets: <c>Target</c>, and if needed
@@ -105,6 +108,10 @@ namespace Beryllium.Drivers
             if (!Uri.TryCreate(address, UriKind.Absolute, out Uri? uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
             {
                 return "must be a whole https:// or http:// address.";
+            }
+            if (uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0)
+            {
+                return "must have no user name, password, query or fragment: .NET would leave them out of the calls.";
             }
             return certificates && uri.Scheme != Uri.UriSchemeHttps
                 ? "must be an https:// address: over http:// no certificate is shown or checked."

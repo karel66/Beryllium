@@ -68,6 +68,49 @@ namespace Beryllium.Tests
             Assert.Equal((0, null), (server.Requests, server.ClientThumbprint));
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task With_certificates_a_whole_http_address_is_refused_and_sent_nothing(bool pinned)
+        {
+            using OneAnswerWebServer server = new("{}");
+            await using TlsRestDriver driver = new(pinned
+                ? new RestSettings(new Uri("https://idm.example"), null, this._serverCertificate.Thumbprint)
+                : new RestSettings(new Uri("https://idm.example"), this._clientCertificate));
+
+            InvalidOperationException ex = await Assert.ThrowsAsync<InvalidOperationException>(() => driver.Call(server.Address + "people/7?key=Secret", Cancellation));
+
+            Assert.Contains(server.Address + "people/7", ex.Message);
+            Assert.DoesNotContain("Secret", ex.Message);
+            Assert.Equal(0, server.Requests);
+        }
+
+        [Fact]
+        public async Task Without_certificates_a_whole_http_address_can_be_called()
+        {
+            using OneAnswerWebServer server = new("{}");
+            await using TlsRestDriver driver = new(new RestSettings(new Uri("https://idm.example")));
+
+            await driver.Call(server.Address + "people", Cancellation);
+
+            Assert.Equal(1, server.Requests);
+        }
+
+        [Theory]
+        [InlineData("people?a=/b", "/api/v1/people?a=/b")]
+        [InlineData("/people", "/api/v1/people")]
+        [InlineData("//people/7", "/api/v1/people/7")]
+        [InlineData("", "/api/v1/")]
+        public async Task The_url_of_a_call_is_added_to_the_Target_also_when_it_starts_with_a_slash(string url, string expected)
+        {
+            using OneAnswerWebServer server = new("{}");
+            await using TlsRestDriver driver = new(new RestSettings(new Uri(server.Address + "api/v1")));
+
+            await driver.Call(url, Cancellation);
+
+            Assert.Equal($"POST {expected} HTTP/1.1", server.LastRequest);
+        }
+
         [Fact]
         public async Task The_client_certificate_is_disposed_with_the_handler()
         {

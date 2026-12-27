@@ -11,7 +11,9 @@ namespace Beryllium.Drivers
     /// The REST calls of one handler, over one <see cref="HttpClient"/> that is made at the first call. Tells apart what is
     /// worth trying again (<see cref="TransientHandlerException"/>) from what would fail each time, and so hold up the filter for good.
     /// </summary>
-    internal sealed class RestClient(Func<HttpClient> create) : IDisposable
+    /// <param name="create">Makes the client.</param>
+    /// <param name="settings">Those the handler was made with, if any.</param>
+    internal sealed class RestClient(Func<HttpClient> create, RestSettings? settings = null) : IDisposable
     {
         /// <summary>Property names in camel case, read in any case, as web services have them.</summary>
         private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -26,7 +28,11 @@ namespace Beryllium.Drivers
             ArgumentNullException.ThrowIfNull(method);
             ArgumentNullException.ThrowIfNull(url);
             HttpClient client = Client();
-            using HttpRequestMessage request = new(method, url);
+            using HttpRequestMessage request = new(method, Address(url, client.BaseAddress));
+            if (settings is { HasCertificates: true } && request.RequestUri is { IsAbsoluteUri: true } address && address.Scheme != Uri.UriSchemeHttps)
+            {
+                throw new InvalidOperationException($"{Describe(request)} was not sent: the handler has certificates set, which only an https:// address uses.");
+            }
             if (body is not null)
             {
                 // Bytes rather than JsonContent, which is sent in chunks: not every service takes a body without its length.
@@ -84,6 +90,16 @@ namespace Beryllium.Drivers
                 this._disposed = true;
                 this._client?.Dispose();
             }
+        }
+
+        /// <summary>
+        /// The whole address of a call. With <see cref="RestSettings"/>, a relative url is added to the path of the Target, also
+        /// one that starts with "/": .NET would put that in place of the path, and take what follows a "//" for another server.
+        /// </summary>
+        private Uri Address(string url, Uri? baseAddress)
+        {
+            Uri address = new(settings is null ? url : url.TrimStart('/'), UriKind.RelativeOrAbsolute);
+            return address.IsAbsoluteUri || baseAddress is null ? address : new Uri(baseAddress, address);
         }
 
         private HttpClient Client()

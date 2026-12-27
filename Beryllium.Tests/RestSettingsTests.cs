@@ -44,6 +44,9 @@ namespace Beryllium.Tests
         [InlineData("Target", "idm.example")]
         [InlineData("Target", "/api")]
         [InlineData("Target", "ldaps://bob:Secret@idm.example")]
+        [InlineData("Target", "https://bob:Secret@idm.example/api")] // .NET sends none of these with a call
+        [InlineData("Target", "https://idm.example/api?key=Secret")]
+        [InlineData("Target", "https://idm.example/api#Secret")]
         [InlineData("TrustedCertificateThumbprint", "12 34")]
         [InlineData("ClientCertificateThumbprint", "12 34")]
         [InlineData("ClientCertificateThumbprint", Thumbprint)] // not installed

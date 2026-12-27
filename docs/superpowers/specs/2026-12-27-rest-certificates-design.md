@@ -16,6 +16,9 @@ handler's code.
 - The service's certificate must be one Windows trusts, or the pinned one, as for LDAP. No setting turns the check off.
 - Whatever is wrong with the settings stops the service at startup: also a thumbprint with an `http://` address, where no certificate is
   shown or checked, and an unknown name in `Rest`, since a misspelt thumbprint would leave a check out without a word.
+- A `Target` with a user name, password, query or fragment is refused as well: .NET would leave them out of every call.
+- With certificates, a call to a whole `http://` address is refused before anything is sent. The event is dropped, since it would fail each time.
+- The url of a call is added to `Target` even when it starts with "/", which .NET would put in place of its path. Handlers without `RestSettings` keep .NET's rule.
 - An expired client certificate does not stop the start, which would lose the events of all filters: its calls fail and are tried again.
 - A refused certificate, on either side, is a `TransientHandlerException` like any failed connection. The message has the reason.
 
