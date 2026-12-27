@@ -460,7 +460,7 @@ namespace Beryllium.Tests
             using MetricCapture capture = new(provider.GetRequiredService<BerylliumMetrics>());
             BerylliumOptions options = provider.GetRequiredService<BerylliumOptions>();
 
-            IFilterHandler handler = provider.GetRequiredService<FilterHandlerFactory>().Create(options.Filters[0]);
+            IFilterHandler handler = provider.GetRequiredService<FilterHandlerFactory>().Create(options.Filters[0], configuration);
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
             PluginFilterHandler plugin = Assert.IsType<PluginFilterHandler>(handler);

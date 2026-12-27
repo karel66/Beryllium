@@ -40,7 +40,7 @@ namespace Beryllium.Handlers
 
         public PausableHandler Create(FilterOptions filter)
         {
-            PausableHandler handler = new(filter.Name, factory.Create(filter), logger, this._time);
+            PausableHandler handler = new(filter.Name, factory.Create(filter, started), logger, this._time);
             lock (this._filters)
             {
                 this._filters.Add((filter, handler));

@@ -37,10 +37,7 @@ namespace Beryllium.Commands
             string directory;
             try
             {
-                // Only the setting that names the pipe: another one that is wrong is for the service to report.
-                configuration ??= Program.LoadServiceConfiguration();
-                string? setting = configuration.GetSection(BerylliumOptions.SectionName)[nameof(BerylliumOptions.PendingEventsDirectory)];
-                directory = new BerylliumOptions { PendingEventsDirectory = setting ?? "" }.EffectivePendingEventsDirectory;
+                directory = BerylliumOptions.PendingEventsDirectoryOf(configuration ?? Program.LoadServiceConfiguration()); // names the pipe
             }
             catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException) // or a folder that cannot be a path
             {

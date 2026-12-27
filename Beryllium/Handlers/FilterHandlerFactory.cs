@@ -10,14 +10,9 @@ namespace Beryllium.Handlers
     /// (<c>Beryllium:Filters:N</c>, the one with its name) as <c>IConfigurationSection</c>; <see cref="HandlerConstructor"/> picks the constructor.
     /// One instance per filter lives until the service stops or the handlers are paused (<see cref="HandlerControl"/>).
     /// </summary>
-    public sealed class FilterHandlerFactory(IServiceProvider services, HandlerAssemblyLoader loader, IConfiguration configuration)
+    public sealed class FilterHandlerFactory(IServiceProvider services, HandlerAssemblyLoader loader)
     {
-        public IFilterHandler Create(FilterOptions filter)
-        {
-            return Create(filter, configuration);
-        }
-
-        /// <summary>The filter's handler, which gets its settings from <paramref name="settings"/>, not those the service started with.</summary>
+        /// <summary>The filter's handler, which gets its settings from <paramref name="settings"/>: after a pause, not those the service started with.</summary>
         public IFilterHandler Create(FilterOptions filter, IConfiguration settings)
         {
             Type type = loader.Resolve(filter.HandlerAssembly, filter.HandlerClass);

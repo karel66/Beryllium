@@ -211,6 +211,17 @@ namespace Beryllium.Options
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Beryllium", "PendingEvents")
             : Path.GetFullPath(Environment.ExpandEnvironmentVariables(this.PendingEventsDirectory.Trim()), AppContext.BaseDirectory);
 
+        /// <summary>
+        /// <see cref="EffectivePendingEventsDirectory"/> from the settings, for the commands. Reads that setting only: another
+        /// one that is wrong is for the service to report.
+        /// </summary>
+        /// <exception cref="ArgumentException">The setting cannot be a path.</exception>
+        internal static string PendingEventsDirectoryOf(IConfiguration configuration)
+        {
+            string? setting = configuration.GetSection(SectionName)[nameof(PendingEventsDirectory)];
+            return new BerylliumOptions { PendingEventsDirectory = setting ?? "" }.EffectivePendingEventsDirectory;
+        }
+
         /// <summary>The parts of the tree to report on (config key Beryllium:Filters).</summary>
         public List<FilterOptions> Filters { get; set; } = [];
     }

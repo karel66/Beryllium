@@ -15,9 +15,9 @@ namespace Beryllium.Tests
         [InlineData(null, false)]
         [InlineData("", false)]
         public void Changes_by_the_writer_account_are_recognised(string? perpetrator, bool own) =>
-            Assert.Equal(own, EventMonitor.IsWriterChange(DN.Normalize(Account), perpetrator));
+            Assert.Equal(own, EventDispatcher.IsWriterChange(DN.Normalize(Account), perpetrator));
 
         [Fact]
-        public void Without_a_writer_account_nothing_is_skipped() => Assert.False(EventMonitor.IsWriterChange(null, Account));
+        public void Without_a_writer_account_nothing_is_skipped() => Assert.False(EventDispatcher.IsWriterChange(null, Account));
     }
 }

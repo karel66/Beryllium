@@ -11,13 +11,10 @@ namespace Beryllium.Monitoring
     /// Reports eDirectory events as they arrive, one change per event. The only state is the queue of events not
     /// handled yet, kept on disk (see below).
     ///
-    /// One event stream serves all filters. The reader maps each event to a change once (<see cref="EventClassifier"/>) and
-    /// hands it to every filter whose base DN, scope, object classes, attributes and change types match. All of these are
-    /// matched on what the events themselves carry; the directory is not searched. The first events of a new entry do not
-    /// name its class, so for a filter with object classes they wait for one that does (<see cref="UnnamedClassHold"/>). A filter's delivery workers
-    /// (<see cref="FilterPipeline"/>, one by default) call its handler, so filters are delivered in parallel and a slow
-    /// handler does not hold up the others. Within a filter, changes to one entry are handled one at a time in event order
-    /// (with one worker, all changes are); across filters there is no ordering.
+    /// One event stream serves all filters: <see cref="EventDispatcher"/> hands each event to those that take it. A filter's
+    /// delivery workers (<see cref="FilterPipeline"/>, one by default) call its handler, so filters are delivered in
+    /// parallel and a slow handler does not hold up the others. Within a filter, changes to one entry are handled one at a
+    /// time in event order (with one worker, all changes are); across filters there is no ordering.
     ///
     /// With <see cref="BerylliumOptions.PersistPendingEvents"/>, every event a filter takes is saved to disk
     /// (<see cref="EventSpool"/>) until its handler has run, so events that were queued when the service stopped are
@@ -38,13 +35,8 @@ namespace Beryllium.Monitoring
         private readonly ILogger _logger;
         private readonly TimeProvider _time;
         private readonly BerylliumMetrics? _metrics;
-        private readonly HashSet<string> _ignored;
-        private readonly HashSet<string> _passwordAttributes;
-        private readonly HashSet<string>? _classes; // the classes the filters list; null: a filter takes every class
-        private readonly string? _writerDn; // normalized WriterAccount DN, or null
         private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private DateTimeOffset? _gapStart;
-        private bool _warnedAboutDnFormat;
 
         /// <summary>
         /// Completes when the first session is listening: the event subscription is active and every filter's
@@ -70,12 +62,6 @@ namespace Beryllium.Monitoring
             this._handlerFactory = handlerFactory;
             this._logger = logger;
             this._metrics = metrics;
-            this._ignored = new HashSet<string>(options.EffectiveIgnoredAttributes, StringComparer.OrdinalIgnoreCase);
-            this._passwordAttributes = options.PasswordAttributeSet();
-            this._classes = options.Filters.Any(static f => f.ObjectClass.Count == 0)
-                ? null
-                : new HashSet<string>(options.Filters.SelectMany(static f => f.ObjectClass), StringComparer.OrdinalIgnoreCase);
-            this._writerDn = options.WriterDn is { } writerDn ? DN.Normalize(writerDn) : null;
             this.StartStream = async (writer, ct) =>
             {
                 EdirEventStream stream = new(this._options, this._connectionFactory, this._logger, this._time);
@@ -121,7 +107,7 @@ namespace Beryllium.Monitoring
                     pipeline.Start();
                 }
 
-                await RunSessionsAsync(pipelines, stoppingToken);
+                await RunSessionsAsync(new EventDispatcher(this._options, pipelines, this._logger, this._time, this._metrics), stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -177,7 +163,7 @@ namespace Beryllium.Monitoring
         /// <summary>
         /// Runs one session after another until the service stops, waiting longer between them while they keep failing.
         /// </summary>
-        private async Task RunSessionsAsync(List<FilterPipeline> pipelines, CancellationToken stoppingToken)
+        private async Task RunSessionsAsync(EventDispatcher dispatcher, CancellationToken stoppingToken)
         {
             TimeSpan initialDelay = TimeSpan.FromSeconds(this._options.ReconnectDelaySeconds);
             TimeSpan maxDelay = TimeSpan.FromSeconds(this._options.MaxReconnectDelaySeconds);
@@ -188,7 +174,7 @@ namespace Beryllium.Monitoring
                 Exception? failure = null;
                 try
                 {
-                    await RunSessionAsync(pipelines, stoppingToken);
+                    await RunSessionAsync(dispatcher, stoppingToken);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
@@ -252,11 +238,10 @@ namespace Beryllium.Monitoring
         }
 
         /// <summary>One session: opens the event stream and hands its events on until it closes or the service stops.</summary>
-        private async Task RunSessionAsync(List<FilterPipeline> pipelines, CancellationToken ct)
+        private async Task RunSessionAsync(EventDispatcher dispatcher, CancellationToken ct)
         {
             Channel<EdirEvent> channel = Channel.CreateUnbounded<EdirEvent>(new UnboundedChannelOptions { SingleReader = true });
-            DeleteTracker deletes = new(this._time); // this session's stream only: the entry may be created again during a gap
-            UnnamedClassHold hold = new(this._logger, this._time);
+            dispatcher.StartSession();
             IAsyncDisposable stream = await this.StartStream(channel.Writer, ct);
             try
             {
@@ -264,12 +249,12 @@ namespace Beryllium.Monitoring
                 this._metrics?.SessionStarted();
                 _ = this._ready.TrySetResult();
 
-                while (await WaitForEventsAsync(channel.Reader, hold, ct))
+                while (await WaitForEventsAsync(channel.Reader, dispatcher, ct))
                 {
                     while (!ct.IsCancellationRequested && channel.Reader.TryRead(out EdirEvent? rawEvent))
                     {
-                        Dispatch(rawEvent, pipelines, deletes, hold);
-                        hold.ReleaseExpired();
+                        dispatcher.Dispatch(rawEvent);
+                        dispatcher.ReleaseExpired();
                     }
                 }
 
@@ -284,21 +269,21 @@ namespace Beryllium.Monitoring
                 // Events the stream had already read before closing.
                 while (channel.Reader.TryRead(out EdirEvent? rawEvent))
                 {
-                    Dispatch(rawEvent, pipelines, deletes, hold);
+                    dispatcher.Dispatch(rawEvent);
                 }
-                hold.ReleaseAll();
+                dispatcher.EndSession();
             }
         }
 
         /// <summary>
-        /// Waits for the stream's next events, delivering what <paramref name="hold"/> has waited long enough for meanwhile.
+        /// Waits for the stream's next events, delivering what <paramref name="dispatcher"/> has held long enough meanwhile.
         /// False when the stream has closed. One wait on the channel at a time: a second one would cancel the first.
         /// </summary>
-        private async Task<bool> WaitForEventsAsync(ChannelReader<EdirEvent> events, UnnamedClassHold hold, CancellationToken ct)
+        private async Task<bool> WaitForEventsAsync(ChannelReader<EdirEvent> events, EventDispatcher dispatcher, CancellationToken ct)
         {
             Task<bool> ready = events.WaitToReadAsync(ct).AsTask();
             // Not when cancelled: the delay then ends at once, and the loop would run idle until the channel's wait ends too.
-            while (!ready.IsCompleted && !ct.IsCancellationRequested && hold.Wait is { } wait)
+            while (!ready.IsCompleted && !ct.IsCancellationRequested && dispatcher.HoldWait is { } wait)
             {
                 if (wait > TimeSpan.Zero)
                 {
@@ -306,7 +291,7 @@ namespace Beryllium.Monitoring
                     _ = await Task.WhenAny(ready, Task.Delay(wait, this._time, stopWaiting.Token));
                     await stopWaiting.CancelAsync(); // events that keep coming would otherwise leave a timer each
                 }
-                hold.ReleaseExpired();
+                dispatcher.ReleaseExpired();
             }
             return await ready;
         }
@@ -364,78 +349,6 @@ namespace Beryllium.Monitoring
 
             // Together: a handler that does not end is waited for a while, which must not add up to more than a stop may take.
             await Task.WhenAll(pipelines.Select(static p => p.DisposeAsync().AsTask()));
-        }
-
-        /// <summary>
-        /// True when the change was made by the writer account (<paramref name="writerDn"/>, normalized), so it is reported to
-        /// no filter: no handler reacts to a write-back, its own or another's (loopback prevention). DNs are compared
-        /// case-insensitively, ignoring spaces around ',', '=' and '+'.
-        /// </summary>
-        internal static bool IsWriterChange(string? writerDn, string? perpetrator) =>
-            writerDn is not null && !string.IsNullOrEmpty(perpetrator) && DN.Normalize(perpetrator) == writerDn;
-
-        /// <summary>Runs on the event reader: map the event once, hand it to every filter it concerns.</summary>
-        private void Dispatch(EdirEvent e, List<FilterPipeline> pipelines, DeleteTracker deletes, UnnamedClassHold hold)
-        {
-            this._metrics?.EventRead();
-            this._logger.LogDebug("Event {Type} {Entry} attr={Attribute} newDn={NewDn} class={Class} by {Perpetrator}",
-                e.TypeName, e.Entry, e.Attribute, e.NewDn, e.ClassId, e.Perpetrator);
-
-            hold.Observe(e); // before any check: an event that is not reported may still name the entry's class
-
-            // Most events of a busy server are about entries no filter wants. One that names no class goes on: a new entry's
-            // first events, or a password change.
-            if (!string.IsNullOrEmpty(e.ClassId) && this._classes?.Contains(e.ClassId) == false)
-            {
-                return;
-            }
-
-            if (!this._warnedAboutDnFormat && !string.IsNullOrEmpty(e.Entry) && !DN.LooksLikeLdapDn(e.Entry))
-            {
-                this._warnedAboutDnFormat = true;
-                this._logger.LogWarning("eDirectory reported a name that is not an LDAP DN ({Entry}); base DN matching will not work for such events", e.Entry);
-            }
-
-            ClassifiedEvent? change = EventClassifier.Classify(e, this._passwordAttributes);
-            if (change is null)
-            {
-                return;
-            }
-
-            // Every event counts here, also those no filter takes (or made by the writer): any of them may show that a
-            // deleted entry exists again. Those skipped above for their class do not matter: a CreateEntry names none, and
-            // the later value removals of an entry of such a class are skipped too.
-            DateTimeOffset receivedAt = this._time.GetUtcNow();
-            if (deletes.IsRemovalAfterDelete(e.EventType, change))
-            {
-                return; // the delete or move itself is reported
-            }
-
-            if (change.Attribute is not null && this._ignored.Contains(change.Attribute.Attribute))
-            {
-                return;
-            }
-
-            if (IsWriterChange(this._writerDn, e.Perpetrator))
-            {
-                this._logger.LogDebug("{Type} on {Dn} skipped: made by the writer account", e.TypeName, change.Dn);
-                return;
-            }
-
-            foreach (FilterPipeline pipeline in pipelines)
-            {
-                if (pipeline.MatchesOnClass && UnnamedClassHold.IsUnnamed(e))
-                {
-                    if (pipeline.AcceptsAnyClass(change))
-                    {
-                        hold.Add(pipeline, PendingEvent.From(e, change, receivedAt));
-                    }
-                }
-                else if (pipeline.Accepts(change, e.ClassId))
-                {
-                    pipeline.Deliver(PendingEvent.From(e, change, receivedAt));
-                }
-            }
         }
     }
 }

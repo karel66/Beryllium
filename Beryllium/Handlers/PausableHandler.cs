@@ -120,9 +120,15 @@ namespace Beryllium.Handlers
         /// is disposed; false when one goes on after <paramref name="timeout"/> (the handler is then disposed when it ends).
         /// During a pause it only waits for that again.
         /// </summary>
-        public async Task<bool> PauseAsync(TimeSpan timeout)
+        public Task<bool> PauseAsync(TimeSpan timeout)
         {
             _ = TakeAway();
+            return WaitForEndedAsync(timeout);
+        }
+
+        /// <summary>Whether every handler taken away so far ends its calls and is disposed within <paramref name="timeout"/>.</summary>
+        private async Task<bool> WaitForEndedAsync(TimeSpan timeout)
+        {
             Task ended;
             lock (this._lock)
             {
@@ -236,16 +242,7 @@ namespace Beryllium.Handlers
                 this._disposed = true;
             }
             await TakeAway();
-            Task ended;
-            lock (this._lock)
-            {
-                ended = this._ended;
-            }
-            try
-            {
-                await ended.WaitAsync(this.EarlierTimeout, this._time);
-            }
-            catch (TimeoutException)
+            if (!await WaitForEndedAsync(this.EarlierTimeout))
             {
                 this._logger.LogWarning("[{Filter}] A handler is still in a call or being disposed, perhaps one that was replaced; the service stops without waiting for it",
                     this._filterName);

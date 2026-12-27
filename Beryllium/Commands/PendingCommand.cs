@@ -29,9 +29,8 @@ namespace Beryllium.Commands
             {
                 // Only the settings the listing needs: another one that is wrong must not keep the events from being listed.
                 configuration ??= Program.LoadServiceConfiguration();
-                IConfigurationSection section = configuration.GetSection(BerylliumOptions.SectionName);
-                directory = new BerylliumOptions { PendingEventsDirectory = section[nameof(BerylliumOptions.PendingEventsDirectory)] ?? "" }.EffectivePendingEventsDirectory;
-                configured = [.. section.GetSection(nameof(BerylliumOptions.Filters)).GetChildren().Select(static f => f[nameof(FilterOptions.Name)]).OfType<string>()];
+                directory = BerylliumOptions.PendingEventsDirectoryOf(configuration);
+                configured = [.. configuration.GetSection($"{BerylliumOptions.SectionName}:{nameof(BerylliumOptions.Filters)}").GetChildren().Select(static f => f[nameof(FilterOptions.Name)]).OfType<string>()];
             }
             catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException) // or a folder that cannot be a path
             {

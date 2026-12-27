@@ -195,7 +195,7 @@ namespace Beryllium.Tests
         [InlineData("o=org", null, "cn=jane.doe")]
         public void The_new_dn_of_a_rename_follows_the_parent(string dn, string? newSuperior, string expected)
         {
-            Assert.Equal(expected, WriteBack.NewDn(new RenameEntry(dn, "cn=jane.doe", true, newSuperior)));
+            Assert.Equal(expected, RecordWriter.NewDn(new RenameEntry(dn, "cn=jane.doe", true, newSuperior)));
         }
 
         [Fact]
