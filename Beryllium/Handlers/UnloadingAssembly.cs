@@ -37,21 +37,18 @@ namespace Beryllium.Handlers
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
                 GC.Collect(); // a context is gone only after its finalizer has run
-                if (!assemblies.Any(static a => a.IsLoaded && a.MixedLibrary is null))
+                if (!assemblies.Any(static a => a.IsLoaded && a.MixedLibrary is null) || TimeProvider.System.GetElapsedTime(startedAt) >= timeout)
                 {
-                    // Gone, but its files are released by finalizers that run after that. Waited for only now, since any other
-                    // collection may have ended the context at any time; and once more for those that had to wait for others.
-                    GC.WaitForPendingFinalizers();
-                    GC.Collect();
-                    GC.WaitForPendingFinalizers();
-                    return;
-                }
-                if (TimeProvider.System.GetElapsedTime(startedAt) >= timeout)
-                {
-                    return;
+                    break;
                 }
                 await Task.Delay(CheckEvery);
             }
+            // The files of those that are gone, also when others are not, are released by finalizers that run after that.
+            // Waited for only now, since any other collection may have ended a context at any time; and once more for those
+            // that had to wait for others.
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
         }
     }
 }

@@ -70,6 +70,11 @@ namespace Beryllium.Drivers
             {
                 throw new InvalidOperationException($"{unknown.Path} is not a setting. There are {nameof(Target)}, {ClientThumbprint} and {nameof(TrustedCertificateThumbprint)}.");
             }
+            // Nor does one given as a list bind: it reads as not set.
+            if (rest.GetChildren().FirstOrDefault(static s => s.GetChildren().Any()) is { } several)
+            {
+                throw new InvalidOperationException($"{several.Path} is a list or a section; it is one value.");
+            }
 
             string? client = Thumbprint(rest, ClientThumbprint);
             string? trusted = Thumbprint(rest, nameof(TrustedCertificateThumbprint));

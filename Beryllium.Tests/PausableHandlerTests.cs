@@ -54,6 +54,23 @@ namespace Beryllium.Tests
             Assert.Equal((0, 1), (old.Calls, now.Calls));
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task A_call_after_the_end_is_refused_also_when_the_handler_was_replaced_before(bool cancelled)
+        {
+            PausableHandler handler = Pausable(new DelegateHandler());
+            Assert.True(await handler.PauseAsync(Soon));
+            await handler.ResumeAsync(new DelegateHandler());
+            await handler.DisposeAsync();
+
+            // On another thread, since it would never return if it kept looking for a handler.
+            Task call = Task.Run(() => handler.HandleAsync(Change(), new CancellationToken(cancelled)), Ct);
+            Exception? ex = await Record.ExceptionAsync(() => call.WaitAsync(Soon, Ct));
+
+            Assert.IsType(cancelled ? typeof(OperationCanceledException) : typeof(ObjectDisposedException), ex);
+        }
+
         [Fact]
         public async Task A_call_cut_off_by_a_pause_is_made_again_with_the_new_handler()
         {

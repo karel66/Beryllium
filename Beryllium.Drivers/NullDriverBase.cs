@@ -184,8 +184,14 @@ namespace Beryllium.Drivers
                 }
                 finally
                 {
-                    this._rest.Dispose();
-                    this._settings?.ClientCertificate?.Dispose();
+                    try
+                    {
+                        this._rest.Dispose(); // may fail in a client of the handler's own
+                    }
+                    finally
+                    {
+                        this._settings?.ClientCertificate?.Dispose();
+                    }
                 }
             }
             GC.SuppressFinalize(this);

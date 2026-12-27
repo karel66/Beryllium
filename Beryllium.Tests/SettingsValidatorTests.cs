@@ -170,6 +170,37 @@ namespace Beryllium.Tests
             Assert.Equal($"Beryllium:{key} is a value; it is a list, e.g. [ \"{value}\" ].", Assert.Single(Failures(Valid(), configuration)));
         }
 
+        /// <summary>.NET binds none of these, and says nothing.</summary>
+        [Theory]
+        [InlineData("TrustedCertificateThumbprint:0", "TrustedCertificateThumbprint is a list or a section; it is one value.")]
+        [InlineData("Port:Value", "Port is a list or a section; it is one value.")]
+        [InlineData("WriterAccount:User:0", "WriterAccount:User is a list or a section; it is one value.")]
+        [InlineData("Drivers:0:Scope:0", "Drivers:0:Scope is a list or a section; it is one value.")]
+        [InlineData("PasswordAttributes:0:Name", "PasswordAttributes:0 is a list or a section; it is one value.")]
+        [InlineData("EventTypes:0:0", "EventTypes:0 is a list or a section; it is one value.")]
+        [InlineData("Encryption:Certificates:0:Name", "Encryption:Certificates:0 is a list or a section; it is one value.")]
+        [InlineData("Drivers:0:Filter:ObjectClass:0:Name", "Drivers:0:Filter:ObjectClass:0 is a list or a section; it is one value.")]
+        public void A_list_or_section_in_place_of_a_value_is_refused(string key, string problem)
+        {
+            IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Beryllium:Drivers:0:Name"] = "users",
+                [$"Beryllium:{key}"] = "x",
+            }).Build();
+
+            Assert.Equal($"Beryllium:{problem}", Assert.Single(Failures(Valid(), configuration)));
+        }
+
+        [Theory]
+        [InlineData("MinLevel", "FileLogging:MinLevel is not a setting; the section has only Directory, MinimumLevel, RollingInterval, RetainedFileCount, FileSizeLimitMB.")]
+        [InlineData("Directory:0", "FileLogging:Directory is a list or a section; it is one value.")]
+        public void Log_settings_that_would_bind_to_nothing_are_refused(string key, string problem)
+        {
+            IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection([KeyValuePair.Create<string, string?>($"FileLogging:{key}", "x")]).Build();
+
+            Assert.Equal(problem, Assert.Single(Failures(Valid(), configuration)));
+        }
+
         [Theory]
         [InlineData("0,1", true)]
         [InlineData("1", false)]

@@ -27,6 +27,7 @@ namespace Beryllium.Options
                 .. DriverListProblems(options),
                 .. options.ConnectionProblems(),
                 .. configuration is null ? [] : UnboundSettings(configuration.GetSection(BerylliumOptions.SectionName), typeof(BerylliumOptions)),
+                .. configuration is null ? [] : UnboundSettings(configuration.GetSection(FileLoggingOptions.SectionPath), typeof(FileLoggingOptions)),
                 .. DriverKeys(),
                 .. options.Credentials?.Problems($"{BerylliumOptions.SectionName}:Credentials", "monitor account") ?? [],
                 .. options.WriterAccount?.Problems($"{BerylliumOptions.SectionName}:WriterAccount", "writer account", passwordRequired: false) ?? [],
@@ -99,9 +100,9 @@ namespace Beryllium.Options
 
         /// <summary>
         /// What is set in <paramref name="section"/> but binds to nothing in <paramref name="type"/>, and in the sections below
-        /// it: a key that is no property of it, and a section or list given as one value (<c>"WriterAccount": "cn=a1,o=sys"</c>,
-        /// <c>"ObjectClass": "inetOrgPerson"</c>). Without a word, an account would be unset, a driver would report every class,
-        /// or a default be used. A driver's other keys are its handler's, unless they belong in its Filter section.
+        /// it: a key that is no property of it, a section or list given as one value (<c>"WriterAccount": "cn=a1,o=sys"</c>,
+        /// <c>"ObjectClass": "inetOrgPerson"</c>), and one value given as a list or section. Without a word, an account would be unset, a driver would report every class,
+        /// or a default be used; a list in place of one value in a driver leaves the whole driver out. A driver's other keys are its handler's, unless they belong in its Filter section.
         /// </summary>
         private static IEnumerable<string> UnboundSettings(IConfigurationSection section, Type type)
         {
@@ -132,7 +133,7 @@ namespace Beryllium.Options
             }
         }
 
-        /// <summary>The same for one setting: a list, a section or (which has nothing to check) a single value.</summary>
+        /// <summary>The same for one setting: a list, a section or a single value.</summary>
         private static IEnumerable<string> UnboundIn(IConfigurationSection setting, Type type)
         {
             Type? element = type.IsArray ? type.GetElementType() : type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>) ? type.GetGenericArguments()[0] : null;
@@ -142,9 +143,13 @@ namespace Beryllium.Options
             }
             if (element is not null)
             {
-                return IsSection(element) ? setting.GetChildren().SelectMany(item => UnboundSettings(item, element)) : [];
+                return setting.GetChildren().SelectMany(item => UnboundIn(item, element));
             }
-            return IsSection(type) ? UnboundSettings(setting, type) : [];
+            if (IsSection(type))
+            {
+                return UnboundSettings(setting, type);
+            }
+            return setting.GetChildren().Any() ? [$"{setting.Path} is a list or a section; it is one value."] : [];
         }
 
         /// <summary>The class is one of the options classes, whose properties are the settings of a section.</summary>

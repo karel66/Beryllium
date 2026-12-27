@@ -68,6 +68,7 @@ namespace Beryllium.Tests
             static (s, _) => s.MoveObject(null!, "cn=jd"),
             static (s, _) => s.MoveObject("o=x", null!),
             static (s, _) => s.MoveObject("o=x", "jd"),
+            static (s, _) => s.Entry("cn=a\\").MoveObject("o=x"), // nothing follows the '\', so there is no name to keep
             static (s, _) => s.WriteBackRecord(null!),
             static (_, created) => created.SetAttribute("sn", Array.Empty<string>()),
             static (_, created) => created.AddAttribute("a:b", "x"),

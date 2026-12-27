@@ -95,10 +95,14 @@ namespace Beryllium.Drivers
         /// <summary>
         /// The whole address of a call. With <see cref="RestSettings"/>, a relative url is added to the path of the Target, also
         /// one that starts with "/": .NET would put that in place of the path, and take what follows a "//" for another server.
+        /// After such a "/" nothing is taken for a whole address either: an url made of data ("/" and an id) must not reach
+        /// another server, with the handler's certificate.
         /// </summary>
         private Uri Address(string url, Uri? baseAddress)
         {
-            Uri address = new(settings is null ? url : url.TrimStart('/'), UriKind.RelativeOrAbsolute);
+            Uri address = settings is not null && url.StartsWith('/')
+                ? new Uri($"./{url.TrimStart('/')}", UriKind.Relative) // "./", or .NET refuses a ':' in the first part
+                : new Uri(url, UriKind.RelativeOrAbsolute);
             return address.IsAbsoluteUri || baseAddress is null ? address : new Uri(baseAddress, address);
         }
 

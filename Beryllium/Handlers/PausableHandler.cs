@@ -43,13 +43,16 @@ namespace Beryllium.Handlers
         /// handler gets the change again, marked as <see cref="DirectoryChangeEvent.Replayed"/>; if the first one had
         /// already returned its records and they were saved, the checkpoint makes the next one only finish writing them back.
         /// </summary>
+        /// <exception cref="ObjectDisposedException">The driver has ended.</exception>
         public async Task HandleAsync(DirectoryChangeEvent change, IWriteBackCheckpoint? checkpoint, CancellationToken cancellationToken)
         {
             while (true)
             {
                 Task resumed;
+                cancellationToken.ThrowIfCancellationRequested(); // first: a worker that is stopped keeps its event
                 lock (this._lock)
                 {
+                    ObjectDisposedException.ThrowIf(this._disposed, this); // no handler will come any more
                     resumed = this._current is null ? this._resumed.Task : Task.CompletedTask;
                 }
                 await resumed.WaitAsync(cancellationToken);

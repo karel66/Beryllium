@@ -32,7 +32,7 @@ namespace Beryllium.API
         {
             string trimmed = part.Trim(' ');
             int backslashes = trimmed.Length - trimmed.TrimEnd('\\').Length;
-            return (backslashes & 1) == 0 ? trimmed : trimmed + ' '; // the last one escapes a space that was cut off
+            return (backslashes & 1) != 0 && part.EndsWith(' ') ? trimmed + ' ' : trimmed; // the last one escapes a space that was cut off
         }
     }
 }

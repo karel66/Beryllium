@@ -101,6 +101,11 @@ namespace Beryllium.Tests
         [InlineData("/people", "/api/v1/people")]
         [InlineData("//people/7", "/api/v1/people/7")]
         [InlineData("", "/api/v1/")]
+        [InlineData("/", "/api/v1/")]
+        [InlineData("/?a=b", "/api/v1/?a=b")]
+        [InlineData("/users:sync", "/api/v1/users:sync")]
+        [InlineData("/https://attacker.example/x", "/api/v1/https://attacker.example/x")] // from data: never another server
+        [InlineData("/\\\\attacker.example\\x", "/api/v1///attacker.example/x")]
         public async Task The_url_of_a_call_is_added_to_the_Target_also_when_it_starts_with_a_slash(string url, string expected)
         {
             using OneAnswerWebServer server = new("{}");
@@ -119,6 +124,32 @@ namespace Beryllium.Tests
             await driver.DisposeAsync();
 
             Assert.Equal(IntPtr.Zero, this._clientCertificate.Handle);
+        }
+
+        [Fact]
+        public async Task The_client_certificate_is_disposed_also_when_the_client_fails_to_dispose()
+        {
+            FailingClientDriver driver = new(new RestSettings(new Uri("https://idm.example"), this._clientCertificate));
+            await driver.Call("people", Cancellation);
+
+            _ = await Assert.ThrowsAsync<InvalidOperationException>(async () => await driver.DisposeAsync());
+
+            Assert.Equal(IntPtr.Zero, this._clientCertificate.Handle);
+        }
+
+        /// <summary>A handler with a client of its own, which fails when it is disposed.</summary>
+        private sealed class FailingClientDriver(RestSettings settings) : NullDriverBase(settings)
+        {
+            public Task Call(string url, CancellationToken cancellationToken) => CallRestAsync(HttpMethod.Post, url, null, cancellationToken);
+
+            protected override HttpClient CreateHttpClient() => new(new FailingMessageHandler()) { BaseAddress = new Uri("https://idm.example") };
+        }
+
+        private sealed class FailingMessageHandler : HttpMessageHandler
+        {
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => Task.FromResult(new HttpResponseMessage());
+
+            protected override void Dispose(bool disposing) => throw new InvalidOperationException("dispose failed");
         }
     }
 }

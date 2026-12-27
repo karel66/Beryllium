@@ -55,17 +55,34 @@ namespace Beryllium.Tests
         [InlineData("ClientCertificateThumbprint", "12 34")]
         [InlineData("TrustedCertificateThumbprint", "12 34")]
         [InlineData("ClientCertificateThumprint", Thumbprint)] // misspelt
+        [InlineData("ClientCertificateThumbprint:0", Thumbprint)] // a list
+        [InlineData("TrustedCertificateThumbprint:0", Thumbprint)]
+        [InlineData("TrustedCertificateThumbprint:Value", Thumbprint)] // a section
         public void A_wrong_setting_is_named_as_the_handler_would(string name, string? value)
         {
-            Dictionary<string, string?> rest = new() { ["Target"] = "https://idm.example", ["TrustedCertificateThumbprint"] = Thumbprint, [name] = value };
+            Dictionary<string, string?> rest = new() { ["Target"] = "https://idm.example", [name.StartsWith("Trusted", StringComparison.Ordinal) ? "ClientCertificateThumbprint" : "TrustedCertificateThumbprint"] = name.Contains(':') ? "" : Thumbprint, [name] = value };
             IConfiguration settings = Settings([.. rest.Select(static s => ($"Rest:{s.Key}", s.Value))]);
 
-            string problem = Assert.Single(Failures(settings));
+            // A list in place of a value makes .NET leave out the whole driver, so that there is none is reported too.
+            string problem = Assert.Single(Failures(settings), static p => p.StartsWith("Beryllium:Drivers:0:Rest:", StringComparison.Ordinal));
 
+            name = name.Split(':')[0];
             Assert.StartsWith($"Beryllium:Drivers:0:Rest:{name}", problem);
             Assert.DoesNotContain("Secret", problem);
             InvalidOperationException handlers = Assert.Throws<InvalidOperationException>(() => RestSettings.Read(settings.GetSection("Beryllium:Drivers:0")));
             Assert.StartsWith($"Beryllium:Drivers:0:Rest:{name}", handlers.Message);
+        }
+
+        [Fact]
+        public void A_driver_that_would_be_left_out_among_others_is_refused()
+        {
+            IConfiguration settings = Settings(("Rest:Target", "https://idm.example"), ("Rest:TrustedCertificateThumbprint:0", Thumbprint));
+            foreach ((string key, string value) in new[] { ("Name", "groups"), ("Filter:BaseDn", "ou=groups,o=x"), ("HandlerAssembly", TestPlugin.Assembly), ("HandlerClass", TestPlugin.Class) })
+            {
+                settings[$"Beryllium:Drivers:1:{key}"] = value;
+            }
+
+            Assert.Equal("Beryllium:Drivers:0:Rest:TrustedCertificateThumbprint is a list or a section; it is one value.", Assert.Single(Failures(settings)));
         }
 
         [Fact]
