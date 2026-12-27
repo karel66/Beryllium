@@ -1,6 +1,6 @@
 namespace Beryllium.Options
 {
-    /// <summary>How the service calls the filters' handlers (section <c>Beryllium:Handlers</c>).</summary>
+    /// <summary>How the service calls the drivers' handlers (section <c>Beryllium:Handlers</c>).</summary>
     public sealed class HandlersOptions
     {
         /// <summary>Longest <see cref="MaxRetryDelaySeconds"/> accepted (one day).</summary>

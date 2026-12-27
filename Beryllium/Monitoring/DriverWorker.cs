@@ -7,27 +7,27 @@ using Beryllium.Options;
 namespace Beryllium.Monitoring
 {
     /// <summary>
-    /// One of a filter's delivery workers: an async loop with its own queue, sharing the filter's handler. It runs for as
-    /// long as the service, across reconnects of the event stream. It gets the events its filter takes
-    /// (<see cref="FilterPipeline.Accepts"/>), builds the change and calls the handler, one event at a time and in event
-    /// order. It holds no LDAP connection, so a handler retrying for hours costs nothing on the directory side. A slow handler only delays its own filter (with more workers, its own lane). With a
+    /// One of a driver's delivery workers: an async loop with its own queue, sharing the driver's handler. It runs for as
+    /// long as the service, across reconnects of the event stream. It gets the events its driver takes
+    /// (<see cref="DriverPipeline.Accepts"/>), builds the change and calls the handler, one event at a time and in event
+    /// order. It holds no LDAP connection, so a handler retrying for hours costs nothing on the directory side. A slow handler only delays its own driver (with more workers, its own lane). With a
     /// <see cref="EventSpool"/>, each event is saved before it is queued and deleted once the handler has returned, so
     /// events not handled yet survive a restart.
     ///
     /// It needs no thread of its own: handlers are async, so a worker waiting on a slow handler holds no thread.
     /// </summary>
     /// <param name="stop">Cancelled to stop the worker (the service stops).</param>
-    /// <param name="spool">Keeps the filter's events on disk until handled (null: in memory only).</param>
-    /// <param name="lane">This worker's lane (0-based) when the filter has <paramref name="lanes"/> workers (see <see cref="FilterPipeline"/>).</param>
+    /// <param name="spool">Keeps the driver's events on disk until handled (null: in memory only).</param>
+    /// <param name="lane">This worker's lane (0-based) when the driver has <paramref name="lanes"/> workers (see <see cref="DriverPipeline"/>).</param>
     /// <param name="time">For the pause after a fault of the worker itself.</param>
-    internal sealed class FilterWorker(DriverOptions driver, IFilterHandler handler, ILogger logger, CancellationTokenSource stop,
+    internal sealed class DriverWorker(DriverOptions driver, IDriverHandler handler, ILogger logger, CancellationTokenSource stop,
         EventSpool? spool = null, int lane = 0, int lanes = 1, TimeProvider? time = null) : IDisposable
     {
         /// <summary>The longest pause after faults of the worker itself, one after another.</summary>
         internal static readonly TimeSpan MaxFaultPause = TimeSpan.FromMinutes(1);
 
         private readonly DriverOptions _driver = driver;
-        private readonly IFilterHandler _handler = handler;
+        private readonly IDriverHandler _handler = handler;
         private readonly ILogger _logger = logger;
         private readonly CancellationTokenSource _stop = stop;
         private readonly TimeProvider _time = time ?? TimeProvider.System;
@@ -38,11 +38,11 @@ namespace Beryllium.Monitoring
         private Task? _run;
         private volatile bool _spoolFailing; // set on the spool's writer thread
 
-        /// <summary>The filter's name, with the lane number (users #2) when the filter has more than one worker.</summary>
+        /// <summary>The driver's name, with the lane number (users #2) when the driver has more than one worker.</summary>
         public string Name { get; } = lanes > 1 ? $"{driver.Name} #{lane + 1}" : driver.Name;
 
-        /// <summary>The filter's own name, which log lines carry as {Filter} so they reach its trace file.</summary>
-        public string FilterName => this._driver.Name;
+        /// <summary>The driver's own name, which log lines carry as {Filter} so they reach its trace file.</summary>
+        public string DriverName => this._driver.Name;
 
         /// <summary>The last fault of the worker itself, if any; the worker goes on after one (handler errors are logged and are not faults).</summary>
         public Exception? Fault { get; private set; }

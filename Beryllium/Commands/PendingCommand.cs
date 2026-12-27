@@ -11,7 +11,7 @@ namespace Beryllium.Commands
         public const string Name = "--pending";
 
         /// <summary>
-        /// <c>Beryllium.exe --pending</c>: events waiting per filter, and events set aside (poison_events), read from the
+        /// <c>Beryllium.exe --pending</c>: events waiting per driver, and events set aside (poison_events), read from the
         /// pending-events database of the configured folder. Works while the service runs. It takes no arguments: any is
         /// refused, never ignored. Returns the exit code.
         /// </summary>

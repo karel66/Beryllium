@@ -6,11 +6,11 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Beryllium.Tests.Doubles
 {
-    /// <summary>Gives each filter the handler <paramref name="create"/> makes for it, wrapped as in the service.</summary>
-    internal sealed class DelegateHandlerFactory(Func<DriverOptions, IFilterHandler> create) : IFilterHandlerFactory
+    /// <summary>Gives each driver the handler <paramref name="create"/> makes for it, wrapped as in the service.</summary>
+    internal sealed class DelegateHandlerFactory(Func<DriverOptions, IDriverHandler> create) : IDriverHandlerFactory
     {
-        /// <summary>Every filter gets <paramref name="handler"/>.</summary>
-        public DelegateHandlerFactory(IFilterHandler handler)
+        /// <summary>Every driver gets <paramref name="handler"/>.</summary>
+        public DelegateHandlerFactory(IDriverHandler handler)
             : this(_ => handler)
         {
         }

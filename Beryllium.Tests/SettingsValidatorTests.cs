@@ -11,7 +11,7 @@ namespace Beryllium.Tests
         private static DriverOptions Users(string? assembly = null, string name = "users") => new() { Name = name, Filter = { BaseDn = "ou=users,o=xiam" }, HandlerAssembly = assembly ?? TestPlugin.Assembly, HandlerClass = TestPlugin.Class };
 
         [Fact]
-        public void The_validator_reports_every_filter()
+        public void The_validator_reports_every_driver()
         {
             BerylliumOptions options = new() { Host = "ldap.test", Drivers = [Users(assembly: "Missing.One"), Users(name: "staff", assembly: "Missing.Two")] };
             ValidateOptionsResult result = new SettingsValidator().Validate(null, options);
@@ -21,7 +21,7 @@ namespace Beryllium.Tests
 
         [Theory]
         [InlineData("users")]
-        [InlineData("Users")] // the trace files and pending.db tell filters apart by name
+        [InlineData("Users")] // the trace files and pending.db tell drivers apart by name
         public void Drivers_with_the_same_name_are_refused(string second)
         {
             BerylliumOptions options = new() { Host = "ldap.test", Drivers = [Users(), Users(name: second)] };
@@ -116,9 +116,9 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void Object_classes_on_a_filter_for_password_changes_only_are_refused()
+        public void Object_classes_on_a_driver_for_password_changes_only_are_refused()
         {
-            // A ChangePassword event names no class, so the filter would never report anything.
+            // A ChangePassword event names no class, so the driver would never report anything.
             DriverOptions driver = Users();
             driver.Filter.ObjectClass = ["inetOrgPerson"];
             driver.ChangeTypes = ChangeTypes.PasswordChange;

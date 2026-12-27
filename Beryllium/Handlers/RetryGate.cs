@@ -1,7 +1,7 @@
 namespace Beryllium.Handlers
 {
     /// <summary>
-    /// Circuit breaker of one <see cref="PluginFilterHandler"/>, shared by all workers (lanes) of its filter, so a handler
+    /// Circuit breaker of one <see cref="PluginDriverHandler"/>, shared by all workers (lanes) of its driver, so a handler
     /// whose downstream system is down sees one call at a time instead of every worker retrying on its own.
     /// <list type="bullet">
     /// <item><b>Closed</b>: every worker calls the handler.</item>
@@ -184,7 +184,7 @@ namespace Beryllium.Handlers
 
         /// <summary>
         /// The backoff <paramref name="delay"/> times 0.75 to 1.25, or the handler's RetryAfter (at least the backoff)
-        /// times 1 to 1.25, so the waits of filters and services sharing a downstream system drift apart. At most the maximum delay,
+        /// times 1 to 1.25, so the waits of drivers and services sharing a downstream system drift apart. At most the maximum delay,
         /// but never earlier than the Retry-After (itself capped at the maximum).
         /// </summary>
         internal TimeSpan Jittered(TimeSpan delay, TimeSpan? retryAfter)

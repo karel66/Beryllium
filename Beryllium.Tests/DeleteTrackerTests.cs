@@ -54,7 +54,7 @@ namespace Beryllium.Tests
             {
                 "create" => this.Note(EdirEventType.CreateEntry, new(DirectoryChangeType.Add, Jane, null, null)),
                 "rename onto" => this.Note(EdirEventType.RenameEntry, new(DirectoryChangeType.ModDn, Jane, "cn=john,ou=users,o=x", null)),
-                _ => this.Note(EdirEventType.AddValue, Added("cn")), // an attribute the filter may not watch
+                _ => this.Note(EdirEventType.AddValue, Added("cn")), // an attribute the driver may not watch
             };
 
             Assert.False(this.Note(EdirEventType.DeleteValue, Removed()));

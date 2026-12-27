@@ -48,7 +48,7 @@ namespace Beryllium
         /// <summary>
         /// Replaces all logging providers (including the Event Log one that UseWindowsService adds) with the rolling
         /// file logger; in a console run, lines also go to the console. Throws if the log settings are invalid or the
-        /// folder can't be written, so the service fails to start instead of running without logs. When only a filter's
+        /// folder can't be written, so the service fails to start instead of running without logs. When only a driver's
         /// trace file is wrong, <see cref="Logger"/> is still set (to the main log alone) before it throws, so the error
         /// is written to the log file.
         /// </summary>
@@ -66,14 +66,14 @@ namespace Beryllium
                     $"The {FileLoggingOptions.SectionPath} settings are invalid, so no log file could be started: {ex.Message} {ex.InnerException?.Message}".TrimEnd(), ex);
             }
             bool writeToConsole = !WindowsServiceHelpers.IsWindowsService();
-            List<FilterTraceFile> traces = FilterTraceFile.From(this.Configuration);
+            List<DriverTraceFile> traces = DriverTraceFile.From(this.Configuration);
             try
             {
                 this.Logger = FileLogging.CreateLogger(options, baseDirectory, writeToConsole, traces);
             }
             catch (InvalidOperationException) when (traces.Count > 0)
             {
-                // A filter's trace file is wrong. Open the main log alone, so that the caller can write this error there:
+                // A driver's trace file is wrong. Open the main log alone, so that the caller can write this error there:
                 // a service that fails to start has no console. If the main log fails too, that error is the one to see.
                 this.Logger = FileLogging.CreateLogger(options, baseDirectory, writeToConsole);
                 throw;
@@ -90,7 +90,7 @@ namespace Beryllium
             _ = services.AddOptions<BerylliumOptions>()
                 .Bind(this.Configuration.GetSection(BerylliumOptions.SectionName))
                 .ValidateOnStart();
-            // One loader for the validation and the filters, so the handler classes checked at startup are the ones used.
+            // One loader for the validation and the drivers, so the handler classes checked at startup are the ones used.
             _ = services.AddSingleton<HandlerAssemblyLoader>();
             _ = services.AddSingleton<IValidateOptions<BerylliumOptions>, SettingsValidator>(); // every Beryllium setting
 
@@ -105,9 +105,9 @@ namespace Beryllium
             _ = services.AddSingleton(sp => sp.GetRequiredService<IOptions<BerylliumOptions>>().Value);
             _ = services.AddSingleton<EventMonitor>();
             _ = services.AddHostedService(static sp => sp.GetRequiredService<EventMonitor>()); // runs until the service stops
-            _ = services.AddSingleton<FilterHandlerFactory>(); // every filter -> its assembly's handler
+            _ = services.AddSingleton<DriverHandlerFactory>(); // every driver -> its assembly's handler
             _ = services.AddSingleton<HandlerControl>(); // which --pause and --resume take away and replace
-            _ = services.AddSingleton<IFilterHandlerFactory>(static sp => sp.GetRequiredService<HandlerControl>());
+            _ = services.AddSingleton<IDriverHandlerFactory>(static sp => sp.GetRequiredService<HandlerControl>());
 
             _ = services.AddHostedService(static sp => new ControlPipeServer(
                 sp.GetRequiredService<BerylliumOptions>().EffectivePendingEventsDirectory,

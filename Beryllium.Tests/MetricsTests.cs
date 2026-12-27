@@ -22,8 +22,8 @@ namespace Beryllium.Tests
         private readonly BerylliumMetrics _metrics;
 
         /// <summary>Reports pending.db in <paramref name="directory"/>, read as the service reads it.</summary>
-        private void TrackSpool(string directory, string[] filters) =>
-            this._metrics.TrackSpool(() => SpoolStore.CountsOf(directory, BerylliumMetrics.SpoolBusyTimeout), filters);
+        private void TrackSpool(string directory, string[] drivers) =>
+            this._metrics.TrackSpool(() => SpoolStore.CountsOf(directory, BerylliumMetrics.SpoolBusyTimeout), drivers);
         private readonly MetricCapture _capture;
 
         public MetricsTests()
@@ -93,7 +93,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void Spool_counts_are_reported_per_filter_including_empty_ones()
+        public void Spool_counts_are_reported_per_driver_including_empty_ones()
         {
             using (SpoolStore store = new(this._dir, NullLogger.Instance))
             {
@@ -169,14 +169,14 @@ namespace Beryllium.Tests
         {
             using CancellationTokenSource session = new();
             PausableHandler handler = new(Users.Name, new DelegateHandler(), NullLogger.Instance);
-            FilterPipeline pipeline = new(Users, handler, NullLogger.Instance, session);
+            DriverPipeline pipeline = new(Users, handler, NullLogger.Instance, session);
             // Its worker is not started, so the event stays queued.
             pipeline.Deliver(Mail("cn=c,ou=users,o=x", "3"));
 
             Assert.Equal(0, this._capture.Value("beryllium.stream.connected"));
             Assert.Null(this._capture.Value("beryllium.stream.idle"));
 
-            this._metrics.TrackFilters([pipeline]);
+            this._metrics.TrackDrivers([pipeline]);
             this._metrics.SessionStarted();
             this._metrics.EventRead();
             this._metrics.EventRead();
@@ -191,7 +191,7 @@ namespace Beryllium.Tests
             Assert.Equal(0, this._capture.Value("beryllium.stream.connected"));
             Assert.Null(this._capture.Value("beryllium.stream.idle"));
             Assert.Equal(1, this._capture.Value("beryllium.delivery.queue.depth", "filter", "users")); // the workers outlive the session
-            this._metrics.UntrackFilters();
+            this._metrics.UntrackDrivers();
             Assert.Empty(this._capture.Observe("beryllium.delivery.queue.depth"));
             this._metrics.SessionFailed();
             Assert.Equal(1, this._capture.Sum("beryllium.stream.failures"));

@@ -14,10 +14,10 @@ namespace Beryllium.Tests
         }
 
         /// <summary>Saves a row as it is, readable or not, and returns its sequence number.</summary>
-        public static long Insert(this SpoolStore store, string filterName, string body)
+        public static long Insert(this SpoolStore store, string driverName, string body)
         {
             TaskCompletionSource<long> done = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            store.Insert(filterName, body, done.SetResult, done.SetException);
+            store.Insert(driverName, body, done.SetResult, done.SetException);
             return done.Task.GetAwaiter().GetResult();
         }
     }

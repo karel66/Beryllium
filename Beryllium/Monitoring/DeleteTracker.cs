@@ -7,8 +7,8 @@ namespace Beryllium.Monitoring
     /// Spots the value removals eDirectory sends after a DeleteEntry, one DeleteValue for every value of the entry, all at
     /// once, so they are not reported as changes of their own. A move sends the same for the old DN after its
     /// MoveSourceEntry, although the entry keeps its values. Runs on the event reader, which sees every event
-    /// of the stream in order before any filter picks its own: what shows that the entry exists again (a create, a rename
-    /// or move onto the DN, a value added) clears the note even when no filter takes that event. One per session, since the entry may be created again while no stream is open; not thread-safe.
+    /// of the stream in order before any driver picks its own: what shows that the entry exists again (a create, a rename
+    /// or move onto the DN, a value added) clears the note even when no driver takes that event. One per session, since the entry may be created again while no stream is open; not thread-safe.
     /// </summary>
     internal sealed class DeleteTracker(TimeProvider time)
     {

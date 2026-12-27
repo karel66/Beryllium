@@ -76,7 +76,7 @@ namespace Beryllium.Tests.Integration
 
             async Task HandleAsync(Action<SourceChanges> script)
             {
-                PluginFilterHandler handler = new(driver, ScriptedBaseHandler.Runs(script), options, new TestOutputLogger<PluginFilterHandler>(output), metrics, pool);
+                PluginDriverHandler handler = new(driver, ScriptedBaseHandler.Runs(script), options, new TestOutputLogger<PluginDriverHandler>(output), metrics, pool);
                 await handler.HandleAsync(new DirectoryChangeEvent(driver.Name, DirectoryChangeType.Modify, item, null, DateTimeOffset.UtcNow, []) { DeliveryId = Guid.NewGuid() }, ct);
             }
 

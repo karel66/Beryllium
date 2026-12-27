@@ -14,9 +14,9 @@ namespace Beryllium.Tests.Integration
     /// IntegrationTest:TempParentDn (default o=org) holding one organizationalRole. Nothing outside that container is
     /// touched, and the container is deleted afterwards.
     ///
-    /// Two filters, "users" and "people", watch the container. The monitor's account (Beryllium:Credentials) changes the
+    /// Two drivers, "users" and "people", watch the container. The monitor's account (Beryllium:Credentials) changes the
     /// entry's description, and the change must reach both; then Beryllium:WriterAccount, which must differ from it and have
-    /// a Password, changes it, and that change must reach neither. Each filter's one worker handles its events in order,
+    /// a Password, changes it, and that change must reach neither. Each driver's one worker handles its events in order,
     /// so a third change by the monitor's account, seen by both, shows the writer's change was skipped and not just late.
     ///
     /// Runs only when both IntegrationTest:Enabled and IntegrationTest:CreateObjects are true.
@@ -27,7 +27,7 @@ namespace Beryllium.Tests.Integration
         private static readonly TimeSpan EventTimeout = TimeSpan.FromSeconds(15);
 
         [Fact]
-        public async Task Changes_made_by_the_writer_account_are_reported_to_no_filter()
+        public async Task Changes_made_by_the_writer_account_are_reported_to_no_driver()
         {
             await using LiveContainer live = LiveContainer.Prepare();
 
@@ -45,7 +45,7 @@ namespace Beryllium.Tests.Integration
                 && !DN.Comparer.Equals(writerAccount.Dn, monitorAccount),
                 "Needs Beryllium:Credentials:User (the monitor's account) and Beryllium:WriterAccount with another User and a Password.");
 
-            options.Drivers = [Filter("users", root), Filter("people", root)];
+            options.Drivers = [Driver("users", root), Driver("people", root)];
             output?.WriteLine($"monitor = {monitorAccount}, writer = {options.WriterDn}");
 
             CapturingHandler usersHandler = new();
@@ -67,7 +67,7 @@ namespace Beryllium.Tests.Integration
 
             await using IAsyncDisposable running = await LiveContainer.StartAsync(monitor, ct);
 
-            // By the monitor's account: reported to both filters.
+            // By the monitor's account: reported to both drivers.
             await SetDescriptionAsync(admin, item, "by-monitor", ct);
             foreach (CapturingHandler handler in new[] { usersHandler, peopleHandler })
             {
@@ -76,7 +76,7 @@ namespace Beryllium.Tests.Integration
             }
 
             // By the writer account: reported to neither. The change after it, by the monitor's account again, is
-            // handled after it would have been, so once both filters have that one, the writer's was skipped.
+            // handled after it would have been, so once both drivers have that one, the writer's was skipped.
             await SetDescriptionAsync(writer, item, "by-writer", ct);
             await SetDescriptionAsync(admin, item, "after-writer", ct);
             foreach (CapturingHandler handler in new[] { usersHandler, peopleHandler })
@@ -91,7 +91,7 @@ namespace Beryllium.Tests.Integration
             }
         }
 
-        private static DriverOptions Filter(string name, string root) => new()
+        private static DriverOptions Driver(string name, string root) => new()
         {
             Name = name,
             Filter = { BaseDn = root },

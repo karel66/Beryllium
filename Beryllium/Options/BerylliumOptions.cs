@@ -32,7 +32,7 @@ namespace Beryllium.Options
         /// "&lt;protected password&gt;" }</c>). With a <c>Password</c>, the records handlers return are applied bound
         /// as it (write-back, see <see cref="Handlers.WriteBack"/>), over the connections of
         /// <see cref="LdapConnectionPool"/>; without one, records a handler returns are refused. Changes made by this
-        /// account are reported to no filter (loopback prevention), so no handler reacts to a write-back, its own or
+        /// account are reported to no driver (loopback prevention), so no handler reacts to a write-back, its own or
         /// another's. Not set = nothing skipped, no write-back.
         /// </summary>
         public Credentials? WriterAccount { get; set; }
@@ -198,7 +198,7 @@ namespace Beryllium.Options
         public bool PersistPendingEvents { get; set; } = true;
 
         /// <summary>
-        /// Folder of pending.db, which holds the events of all filters. Empty = %ProgramData%\Beryllium\PendingEvents;
+        /// Folder of pending.db, which holds the events of all drivers. Empty = %ProgramData%\Beryllium\PendingEvents;
         /// a relative path is taken from the program folder. Environment variables are expanded.
         /// </summary>
         public string PendingEventsDirectory { get; set; } = "";

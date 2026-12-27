@@ -52,7 +52,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void The_events_of_each_filter_are_counted_while_the_service_has_the_database_open()
+        public void The_events_of_each_driver_are_counted_while_the_service_has_the_database_open()
         {
             using SpoolStore store = new(this._dir, NullLogger.Instance);
             _ = store.Insert("users", "{}");

@@ -26,12 +26,12 @@ namespace Beryllium.Tests
             {
                 WriterAccount = new Credentials { User = A1, Password = password },
                 Pool = { MaxConnections = maxConnections, ValidateAfterSeconds = 60, IdleTimeoutSeconds = 300 },
-                Drivers = [Filter("users", workers), .. more],
+                Drivers = [Driver("users", workers), .. more],
             };
             return new LdapConnectionPool(options, connect ?? this._directory.ConnectAsync, this._time, logger ?? NullLogger.Instance, metrics);
         }
 
-        private static DriverOptions Filter(string name, int workers = 1) => new()
+        private static DriverOptions Driver(string name, int workers = 1) => new()
         {
             Name = name,
             Filter = { BaseDn = "o=org" },
@@ -415,11 +415,11 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void The_pool_gets_as_many_connections_as_all_filters_have_workers_up_to_the_maximum()
+        public void The_pool_gets_as_many_connections_as_all_drivers_have_workers_up_to_the_maximum()
         {
             using LdapConnectionPool three = this.Create(workers: 3);
-            using LdapConnectionPool five = this.Create(workers: 3, more: Filter("groups", workers: 2));
-            using LdapConnectionPool capped = this.Create(workers: 3, maxConnections: 4, more: Filter("groups", workers: 12));
+            using LdapConnectionPool five = this.Create(workers: 3, more: Driver("groups", workers: 2));
+            using LdapConnectionPool capped = this.Create(workers: 3, maxConnections: 4, more: Driver("groups", workers: 12));
 
             Assert.True(three.CanWrite);
             Assert.Equal(A1, three.AccountDn);

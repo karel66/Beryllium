@@ -29,7 +29,7 @@ namespace Beryllium.Tests
             int streams = 0;
             IServiceProvider services = host.Services;
             using EventMonitor monitor = new(services.GetRequiredService<BerylliumOptions>(), services.GetRequiredService<LdapConnectionFactory>(),
-                services.GetRequiredService<IFilterHandlerFactory>(), services.GetRequiredService<ILogger<EventMonitor>>(), services.GetRequiredService<BerylliumMetrics>())
+                services.GetRequiredService<IDriverHandlerFactory>(), services.GetRequiredService<ILogger<EventMonitor>>(), services.GetRequiredService<BerylliumMetrics>())
             {
                 StartStream = (writer, _) =>
                 {

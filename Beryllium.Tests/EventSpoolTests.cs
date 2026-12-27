@@ -108,7 +108,7 @@ namespace Beryllium.Tests
             EventSpool spool = Spool();
             CapturingHandler handler = new();
             using CancellationTokenSource session = new();
-            using FilterWorker worker = new(AllUsers, handler, NullLogger.Instance, session, spool: spool);
+            using DriverWorker worker = new(AllUsers, handler, NullLogger.Instance, session, spool: spool);
             worker.Start();
             worker.Post(ValueEvent("a@x"), Mail("a@x"));
             worker.Post(ValueEvent("b@x"), Mail("b@x"));
@@ -126,7 +126,7 @@ namespace Beryllium.Tests
             EventSpool spool = Spool();
             BlockingHandler blocking = new();
             using (CancellationTokenSource session = new())
-            using (FilterWorker worker = new(AllUsers, blocking, NullLogger.Instance, session, spool: spool))
+            using (DriverWorker worker = new(AllUsers, blocking, NullLogger.Instance, session, spool: spool))
             {
                 worker.Start();
                 worker.Post(ValueEvent("a@x"), Mail("a@x")); // the handler is inside this one when the session ends
@@ -140,7 +140,7 @@ namespace Beryllium.Tests
 
             CapturingHandler handler = new();
             using CancellationTokenSource next = new();
-            using FilterWorker nextWorker = new(AllUsers, handler, NullLogger.Instance, next, spool: spool);
+            using DriverWorker nextWorker = new(AllUsers, handler, NullLogger.Instance, next, spool: spool);
             Assert.Equal(2, nextWorker.RestorePending(spool));
             nextWorker.Start();
             nextWorker.Post(ValueEvent("c@x"), Mail("c@x"));
@@ -220,7 +220,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void Each_filter_sees_only_its_own_events()
+        public void Each_driver_sees_only_its_own_events()
         {
             using SpoolStore store = new(this._dir, NullLogger.Instance);
             EventSpool users = store.For("users");

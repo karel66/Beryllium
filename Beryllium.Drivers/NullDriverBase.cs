@@ -81,7 +81,7 @@ namespace Beryllium.Drivers
         /// <summary>The entry's password was changed. The password itself is never reported.</summary>
         protected virtual async Task OnPasswordChange(DirectoryChangeEvent change, SourceChanges source, CancellationToken cancellationToken) { }
 
-        /// <summary>Any other event the filter is configured for (see <see cref="DirectoryChangeEvent.EventType"/>).</summary>
+        /// <summary>Any other event the driver is configured for (see <see cref="DirectoryChangeEvent.EventType"/>).</summary>
         protected virtual async Task OnOther(DirectoryChangeEvent change, SourceChanges source, CancellationToken cancellationToken) { }
 
         /// <summary>

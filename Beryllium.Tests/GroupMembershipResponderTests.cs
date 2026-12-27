@@ -41,7 +41,7 @@ namespace Beryllium.Tests
                 DeliveryId = Guid.NewGuid(),
             };
 
-        private (PluginFilterHandler Handler, GroupMembershipResponder Responder) Create()
+        private (PluginDriverHandler Handler, GroupMembershipResponder Responder) Create()
         {
             DriverOptions driver = new()
             {
@@ -53,7 +53,7 @@ namespace Beryllium.Tests
             BerylliumOptions options = new() { WriterAccount = new Credentials { User = "cn=a1,o=sys", Password = "cms:pw" }, Drivers = [driver] };
             this._pool = new LdapConnectionPool(options, this._directory.ConnectAsync, new FakeTimeProvider(), NullLogger.Instance, this._metrics);
             GroupMembershipResponder responder = new();
-            PluginFilterHandler handler = new(driver, responder, options, NullLogger<PluginFilterHandler>.Instance, this._metrics, this._pool);
+            PluginDriverHandler handler = new(driver, responder, options, NullLogger<PluginDriverHandler>.Instance, this._metrics, this._pool);
             return (handler, responder);
         }
 
@@ -121,7 +121,7 @@ namespace Beryllium.Tests
         {
             this._directory.Add(Staff);
             this._directory.Add(Admins);
-            (PluginFilterHandler handler, GroupMembershipResponder responder) = this.Create();
+            (PluginDriverHandler handler, GroupMembershipResponder responder) = this.Create();
 
             await handler.HandleAsync(Change(
                 new AttributeChange("groupMembership", AttributeChangeKind.Removed, [], [Admins]),
@@ -134,7 +134,7 @@ namespace Beryllium.Tests
         [Fact]
         public async Task A_change_to_another_attribute_gets_no_response()
         {
-            (PluginFilterHandler handler, GroupMembershipResponder responder) = this.Create();
+            (PluginDriverHandler handler, GroupMembershipResponder responder) = this.Create();
 
             await handler.HandleAsync(Change(new AttributeChange("title", AttributeChangeKind.Added, ["Engineer"], [])),
                 TestContext.Current.CancellationToken);

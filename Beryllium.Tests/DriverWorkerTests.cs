@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Beryllium.Tests
 {
-    public sealed class FilterWorkerTests
+    public sealed class DriverWorkerTests
     {
         private static readonly DriverOptions AllUsers = new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" } };
 
@@ -19,7 +19,7 @@ namespace Beryllium.Tests
         public void A_worker_that_never_started_joins_at_once()
         {
             using CancellationTokenSource session = new();
-            using FilterWorker worker = new(AllUsers, new DelegateHandler(), NullLogger.Instance, session);
+            using DriverWorker worker = new(AllUsers, new DelegateHandler(), NullLogger.Instance, session);
             worker.Complete();
             Assert.True(worker.Completion.Within(TimeSpan.Zero));
             Assert.False(worker.IsAlive);
@@ -31,7 +31,7 @@ namespace Beryllium.Tests
             using CancellationTokenSource session = new();
             Queue<Exception> failures = new([new TaskCanceledException("its own timeout")]);
             DelegateHandler handler = new((_, _) => failures.TryDequeue(out Exception? failure) ? throw failure : Task.CompletedTask);
-            using FilterWorker worker = new(AllUsers, handler, NullLogger.Instance, session);
+            using DriverWorker worker = new(AllUsers, handler, NullLogger.Instance, session);
             EdirEvent e = new((int)EdirEventType.AddValue, 1, EdirEventDataType.ValueEventData, Entry: "cn=a,ou=users,o=x");
             worker.Start();
             worker.Post(e, Change(DirectoryChangeType.Add)); // handler throws TaskCanceledException
@@ -50,7 +50,7 @@ namespace Beryllium.Tests
             using CancellationTokenSource stop = new();
             Microsoft.Extensions.Time.Testing.FakeTimeProvider time = new();
             BrokenHandler handler = new();
-            using FilterWorker worker = new(AllUsers, handler, NullLogger.Instance, stop, time: time);
+            using DriverWorker worker = new(AllUsers, handler, NullLogger.Instance, stop, time: time);
             worker.Start();
             worker.Post(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: "cn=bad,ou=users,o=x"), new ClassifiedEvent(DirectoryChangeType.Add, "cn=bad,ou=users,o=x", null, null));
             worker.Post(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: "cn=good,ou=users,o=x"), new ClassifiedEvent(DirectoryChangeType.Add, "cn=good,ou=users,o=x", null, null));
@@ -60,7 +60,7 @@ namespace Beryllium.Tests
             // The worker notes the fault before it starts to wait, so the clock may have to move on more than once.
             Assert.True(SpinWait.SpinUntil(() =>
             {
-                time.Advance(FilterWorker.MaxFaultPause);
+                time.Advance(DriverWorker.MaxFaultPause);
                 return handler.Calls.Count == 2;
             }, TimeSpan.FromSeconds(5)));
 
@@ -85,7 +85,7 @@ namespace Beryllium.Tests
                     await stop.CancelAsync();
                     throw new IOException("the connection was closed");
                 });
-                using FilterWorker worker = new(AllUsers, handler, NullLogger.Instance, stop, spool);
+                using DriverWorker worker = new(AllUsers, handler, NullLogger.Instance, stop, spool);
                 worker.Start();
                 worker.Post(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: "cn=a,ou=users,o=x"), Change(DirectoryChangeType.Add));
 
@@ -102,7 +102,7 @@ namespace Beryllium.Tests
         }
 
         /// <summary>Fails on cn=bad in a way the worker itself trips over: its error log line cannot name the handler.</summary>
-        private sealed class BrokenHandler : Beryllium.Handlers.IFilterHandler
+        private sealed class BrokenHandler : Beryllium.Handlers.IDriverHandler
         {
             public List<string> Calls { get; } = [];
 

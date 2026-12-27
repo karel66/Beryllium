@@ -124,7 +124,7 @@ namespace Beryllium.Tests
         [Theory]
         [InlineData("users ")]
         [InlineData(" users")]
-        public void A_filter_name_with_spaces_around_it_is_refused_at_startup(string name)
+        public void A_driver_name_with_spaces_around_it_is_refused_at_startup(string name)
         {
             // The trace file is found by the name without the spaces, the log lines carry it with them.
             BerylliumOptions options = Bind(Minimal(("Beryllium:Drivers:0:Name", name)));

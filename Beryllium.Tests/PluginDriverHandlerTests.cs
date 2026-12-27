@@ -12,7 +12,7 @@ using static Beryllium.Tests.Doubles.ScriptedHandler;
 
 namespace Beryllium.Tests
 {
-    public sealed class PluginFilterHandlerTests
+    public sealed class PluginDriverHandlerTests
     {
         private static readonly DirectoryChangeEvent Change = new(
             "users", DirectoryChangeType.Modify, "cn=jane,ou=users,o=org", null,
@@ -24,15 +24,15 @@ namespace Beryllium.Tests
             DeliveryId = Guid.Parse("6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b"),
         };
 
-        private static DriverOptions Filter(int workers = 1) =>
+        private static DriverOptions Driver(int workers = 1) =>
             new() { Name = "users", Filter = { BaseDn = "o=org" }, HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class, Workers = workers };
 
-        private static (PluginFilterHandler Handler, List<TimeSpan> Waits) Create(IDirectoryChangeHandler plugin,
+        private static (PluginDriverHandler Handler, List<TimeSpan> Waits) Create(IDirectoryChangeHandler plugin,
             int maxRetryDelaySeconds = 300, BerylliumMetrics? metrics = null)
         {
             BerylliumOptions options = new() { Handlers = { MaxRetryDelaySeconds = maxRetryDelaySeconds } };
             List<TimeSpan> waits = [];
-            PluginFilterHandler handler = new(Filter(), plugin, options, NullLogger<PluginFilterHandler>.Instance, metrics)
+            PluginDriverHandler handler = new(Driver(), plugin, options, NullLogger<PluginDriverHandler>.Instance, metrics)
             {
                 Delay = (wait, _) =>
                 {
@@ -46,7 +46,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task The_change_is_handed_to_the_filters_handler()
+        public async Task The_change_is_handed_to_the_drivers_handler()
         {
             List<DirectoryChangeEvent> seen = [];
             ScriptedHandler plugin = new((change, _) =>
@@ -54,7 +54,7 @@ namespace Beryllium.Tests
                 seen.Add(change);
                 return Task.FromResult<HandlerResponse?>(null);
             });
-            (PluginFilterHandler handler, List<TimeSpan> waits) = Create(plugin);
+            (PluginDriverHandler handler, List<TimeSpan> waits) = Create(plugin);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -66,7 +66,7 @@ namespace Beryllium.Tests
         public async Task A_transient_failure_gets_the_event_again()
         {
             ScriptedHandler plugin = new(Throws(new TransientHandlerException("down")), Returns());
-            (PluginFilterHandler handler, List<TimeSpan> waits) = Create(plugin);
+            (PluginDriverHandler handler, List<TimeSpan> waits) = Create(plugin);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -80,7 +80,7 @@ namespace Beryllium.Tests
         {
             Func<DirectoryChangeEvent, CancellationToken, Task<HandlerResponse?>> fail = Throws(new TransientHandlerException("down"));
             ScriptedHandler plugin = new(fail, fail, fail, fail, Returns());
-            (PluginFilterHandler handler, List<TimeSpan> waits) = Create(plugin, maxRetryDelaySeconds: 3);
+            (PluginDriverHandler handler, List<TimeSpan> waits) = Create(plugin, maxRetryDelaySeconds: 3);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -92,7 +92,7 @@ namespace Beryllium.Tests
         public async Task Retry_after_is_followed()
         {
             ScriptedHandler plugin = new(Throws(new TransientHandlerException("slow down", TimeSpan.FromSeconds(7))), Returns());
-            (PluginFilterHandler handler, List<TimeSpan> waits) = Create(plugin);
+            (PluginDriverHandler handler, List<TimeSpan> waits) = Create(plugin);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -116,7 +116,7 @@ namespace Beryllium.Tests
                     time.Advance(TimeSpan.FromSeconds(3));
                     return Task.FromResult<HandlerResponse?>(null);
                 });
-            PluginFilterHandler handler = new(Filter(), plugin, new BerylliumOptions(), NullLogger<PluginFilterHandler>.Instance, metrics, time: time);
+            PluginDriverHandler handler = new(Driver(), plugin, new BerylliumOptions(), NullLogger<PluginDriverHandler>.Instance, metrics, time: time);
             handler.Gate.Random = () => 0.0; // exact 20 s retry wait
 
             Task handle = handler.HandleAsync(Change, TestContext.Current.CancellationToken);
@@ -154,7 +154,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task Workers_of_a_filter_wait_together_while_one_probes_the_handler()
+        public async Task Workers_of_a_driver_wait_together_while_one_probes_the_handler()
         {
             const int workers = 4;
             TaskCompletionSource firstWave = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -175,7 +175,7 @@ namespace Beryllium.Tests
                 return call == workers + 1 ? throw new TransientHandlerException("still down") : null;
             });
             System.Collections.Concurrent.ConcurrentQueue<TimeSpan> waits = new();
-            PluginFilterHandler handler = new(Filter(workers), plugin, new BerylliumOptions(), NullLogger<PluginFilterHandler>.Instance)
+            PluginDriverHandler handler = new(Driver(workers), plugin, new BerylliumOptions(), NullLogger<PluginDriverHandler>.Instance)
             {
                 Delay = async (wait, _) =>
                 {
@@ -289,7 +289,7 @@ namespace Beryllium.Tests
         public async Task Any_other_exception_drops_the_event_and_closes_the_gate()
         {
             ScriptedHandler plugin = new(Throws(new TransientHandlerException("down")), Throws(new FormatException("bad event")));
-            (PluginFilterHandler handler, List<TimeSpan> waits) = Create(plugin);
+            (PluginDriverHandler handler, List<TimeSpan> waits) = Create(plugin);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -302,7 +302,7 @@ namespace Beryllium.Tests
         public async Task A_handlers_own_cancellation_drops_the_event()
         {
             ScriptedHandler plugin = new(Throws(new TaskCanceledException("its own timeout")));
-            (PluginFilterHandler handler, List<TimeSpan> waits) = Create(plugin);
+            (PluginDriverHandler handler, List<TimeSpan> waits) = Create(plugin);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -315,7 +315,7 @@ namespace Beryllium.Tests
         {
             using CancellationTokenSource stop = new();
             ScriptedHandler plugin = new(Throws(new TransientHandlerException("down")));
-            (PluginFilterHandler handler, _) = Create(plugin);
+            (PluginDriverHandler handler, _) = Create(plugin);
             handler.Delay = async (wait, ct) =>
             {
                 await stop.CancelAsync();
@@ -337,7 +337,7 @@ namespace Beryllium.Tests
                 ct.ThrowIfCancellationRequested();
                 return null;
             });
-            (PluginFilterHandler handler, _) = Create(plugin);
+            (PluginDriverHandler handler, _) = Create(plugin);
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handler.HandleAsync(Change, stop.Token));
             Assert.False(handler.Gate.IsOpen);
@@ -349,7 +349,7 @@ namespace Beryllium.Tests
             using BerylliumMetrics metrics = new();
             using MetricCapture capture = new(metrics);
             ScriptedHandler plugin = new(Throws(new TransientHandlerException("down")), Returns(), Throws(new InvalidOperationException("bug")));
-            (PluginFilterHandler handler, _) = Create(plugin, metrics: metrics);
+            (PluginDriverHandler handler, _) = Create(plugin, metrics: metrics);
 
             await handler.HandleAsync(Change with { DetectedAt = DateTimeOffset.UtcNow.AddSeconds(-30) }, TestContext.Current.CancellationToken);
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken); // fails for good
@@ -368,7 +368,7 @@ namespace Beryllium.Tests
             using BerylliumMetrics metrics = new();
             using MetricCapture capture = new(metrics);
             using CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-            (PluginFilterHandler handler, _) = Create(new ScriptedHandler(Throws(new TransientHandlerException("down"))), metrics: metrics);
+            (PluginDriverHandler handler, _) = Create(new ScriptedHandler(Throws(new TransientHandlerException("down"))), metrics: metrics);
             handler.Delay = async (_, ct) =>
             {
                 await stop.CancelAsync();
@@ -386,7 +386,7 @@ namespace Beryllium.Tests
         {
             using BerylliumMetrics metrics = new();
             using MetricCapture capture = new(metrics);
-            (PluginFilterHandler handler, _) = Create(new ScriptedHandler(Returns(new HandlerResponse(new DeleteEntry("cn=x,o=org")))), metrics: metrics);
+            (PluginDriverHandler handler, _) = Create(new ScriptedHandler(Returns(new HandlerResponse(new DeleteEntry("cn=x,o=org")))), metrics: metrics);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -402,7 +402,7 @@ namespace Beryllium.Tests
             HandlerResponse? response = none ? HandlerResponse.None : null;
             using BerylliumMetrics metrics = new();
             using MetricCapture capture = new(metrics);
-            (PluginFilterHandler handler, _) = Create(new ScriptedHandler(Returns(response)), metrics: metrics);
+            (PluginDriverHandler handler, _) = Create(new ScriptedHandler(Returns(response)), metrics: metrics);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -410,10 +410,10 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task Disposing_disposes_the_filters_handler()
+        public async Task Disposing_disposes_the_drivers_handler()
         {
             DisposablePlugin plugin = new();
-            (PluginFilterHandler handler, _) = Create(plugin);
+            (PluginDriverHandler handler, _) = Create(plugin);
 
             await handler.DisposeAsync();
 
@@ -431,7 +431,7 @@ namespace Beryllium.Tests
                 await stop.CancelAsync();
                 throw new InvalidOperationException("the connection was closed");
             });
-            (PluginFilterHandler handler, _) = Create(plugin, metrics: metrics);
+            (PluginDriverHandler handler, _) = Create(plugin, metrics: metrics);
 
             OperationCanceledException ex = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handler.HandleAsync(Change, stop.Token));
 
@@ -440,7 +440,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task The_service_builds_the_handler_of_the_filters_assembly()
+        public async Task The_service_builds_the_handler_of_the_drivers_assembly()
         {
             ServiceCollection services = new();
             services.AddLogging();
@@ -460,10 +460,10 @@ namespace Beryllium.Tests
             using MetricCapture capture = new(provider.GetRequiredService<BerylliumMetrics>());
             BerylliumOptions options = provider.GetRequiredService<BerylliumOptions>();
 
-            IFilterHandler handler = provider.GetRequiredService<FilterHandlerFactory>().Create(options.Drivers[0], configuration);
+            IDriverHandler handler = provider.GetRequiredService<DriverHandlerFactory>().Create(options.Drivers[0], configuration);
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
-            PluginFilterHandler plugin = Assert.IsType<PluginFilterHandler>(handler);
+            PluginDriverHandler plugin = Assert.IsType<PluginDriverHandler>(handler);
             Assert.Equal("Beryllium.Tests.Plugin.EchoHandler", plugin.Handler.GetType().FullName);
             HandlerResponse? response = await plugin.Handler.HandleAsync(Change, TestContext.Current.CancellationToken);
             ModifyEntry record = Assert.IsType<ModifyEntry>(Assert.Single(Assert.IsType<HandlerResponse>(response).Records));

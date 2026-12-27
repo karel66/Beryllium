@@ -28,7 +28,7 @@ namespace Beryllium.Monitoring
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
             {
                 logger.LogError(ex, "[{Filter}] The records saved for {Type} on {Dn} cannot be read; the handler gets the event again",
-                    spool.FilterName, e.TypeName, e.Change.Dn);
+                    spool.DriverName, e.TypeName, e.Change.Dn);
             }
         }
 
@@ -50,7 +50,7 @@ namespace Beryllium.Monitoring
             catch (Exception ex)
             {
                 this._logger.LogWarning(ex, "[{Filter}] Cannot save the records for {Type} on {Dn} before writing them back; " +
-                    "after a restart the handler gets the event again", this._spool.FilterName, this._event.TypeName, this._event.Change.Dn);
+                    "after a restart the handler gets the event again", this._spool.DriverName, this._event.TypeName, this._event.Change.Dn);
             }
         }
 

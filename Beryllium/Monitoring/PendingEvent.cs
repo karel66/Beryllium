@@ -6,7 +6,7 @@ using Beryllium.Ldap;
 namespace Beryllium.Monitoring
 {
     /// <summary>
-    /// An event queued for one filter: what the worker needs to build the change.
+    /// An event queued for one driver: what the worker needs to build the change.
     /// Kept on disk by <see cref="EventSpool"/> until the handler is done with it. The raw value bytes are not kept.
     /// </summary>
     /// <param name="ReceivedAt">When the event reader received the event (reported as DetectedAt).</param>
@@ -20,7 +20,7 @@ namespace Beryllium.Monitoring
         DateTimeOffset ReceivedAt)
     {
         /// <summary>
-        /// Identifies this event for this filter, made when the event is queued and saved with it, so a replay after a
+        /// Identifies this event for this driver, made when the event is queued and saved with it, so a replay after a
         /// restart or reconnect carries the same id. Unlike the eDirectory timestamp it is never shared by two events
         /// (DeleteValue, RenameEntry and MoveSourceEntry carry the timestamp of the value or entry, not of the change).
         /// </summary>

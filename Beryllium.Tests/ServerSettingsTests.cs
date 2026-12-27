@@ -109,7 +109,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void A_server_file_with_one_filter_gives_exactly_that_filter_over_the_shipped_settings()
+        public void A_server_file_with_one_driver_gives_exactly_that_driver_over_the_shipped_settings()
         {
             // Lists merge by position, so anything in a shipped list would stay behind the server's items.
             File.Copy(Path.Combine(AppContext.BaseDirectory, "appsettings.json"), Path.Combine(this.AppFolder, "appsettings.json"), overwrite: true);

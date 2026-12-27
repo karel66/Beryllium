@@ -6,7 +6,7 @@ namespace Beryllium.Tests
 {
     public sealed class WriterAccountTests
     {
-        private static DriverOptions Filter(string name) => new()
+        private static DriverOptions Driver(string name) => new()
         {
             Name = name,
             Filter = { BaseDn = "o=org" },
@@ -20,7 +20,7 @@ namespace Beryllium.Tests
         {
             Host = "ldap.test",
             WriterAccount = user is null && password is null ? null : new Credentials { User = user, Password = password },
-            Drivers = [Filter("users")],
+            Drivers = [Driver("users")],
         };
 
         private static List<string> Problems(BerylliumOptions options) =>

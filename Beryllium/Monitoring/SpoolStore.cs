@@ -9,7 +9,7 @@ using Microsoft.Data.Sqlite;
 namespace Beryllium.Monitoring
 {
     /// <summary>
-    /// The pending events of all filters, in one SQLite database (pending.db, WAL, full sync) in the pending-events folder.
+    /// The pending events of all drivers, in one SQLite database (pending.db, WAL, full sync) in the pending-events folder.
     /// One writer thread does all database work: it takes whatever is queued and commits it in one transaction, so a burst
     /// of events costs one flush to disk rather than one per event. A save waits for its commit; removes and updates do not.
     ///
@@ -97,7 +97,7 @@ namespace Beryllium.Monitoring
 
         internal ILogger Logger { get; }
 
-        public EventSpool For(string filterName) => new(this, filterName);
+        public EventSpool For(string driverName) => new(this, driverName);
 
         internal static string Serialize(PendingEvent e) => JsonSerializer.Serialize(e, Json);
 
@@ -154,10 +154,10 @@ namespace Beryllium.Monitoring
             Queue(run, static () => { }, ex => this.Logger.LogError(ex, "Cannot {What} in the pending-events database; the event may be handled again", what),
                 closedIsFailure: false);
 
-        internal void Insert(string filterName, string body, Action<long> committed, Action<Exception> failed)
+        internal void Insert(string driverName, string body, Action<long> committed, Action<Exception> failed)
         {
             long sequence = 0;
-            Queue((db, tx) => sequence = InsertRow(db, tx, filterName, body), () => committed(sequence), failed);
+            Queue((db, tx) => sequence = InsertRow(db, tx, driverName, body), () => committed(sequence), failed);
         }
 
         /// <summary>
@@ -179,9 +179,9 @@ namespace Beryllium.Monitoring
             catch (IOException) { /* closed: nothing more will be committed */ }
         }
 
-        private static long InsertRow(SqliteConnection db, SqliteTransaction tx, string filterName, string body)
+        private static long InsertRow(SqliteConnection db, SqliteTransaction tx, string driverName, string body)
         {
-            using SqliteCommand cmd = Command(db, tx, "INSERT INTO events (filter, body) VALUES ($f, $b) RETURNING seq", ("$f", filterName), ("$b", body));
+            using SqliteCommand cmd = Command(db, tx, "INSERT INTO events (filter, body) VALUES ($f, $b) RETURNING seq", ("$f", driverName), ("$b", body));
             return (long)cmd.ExecuteScalar()!;
         }
 
@@ -207,13 +207,13 @@ namespace Beryllium.Monitoring
                 Run(db, tx, "DELETE FROM progress WHERE seq = $s", ("$s", sequence));
             }, "set aside an event");
 
-        /// <summary>A filter's events, oldest first. Waits for every earlier write, so it sees them.</summary>
-        internal List<(long Sequence, string Body, int? Done)> Load(string filterName) => RunAndWait((db, tx) =>
+        /// <summary>A driver's events, oldest first. Waits for every earlier write, so it sees them.</summary>
+        internal List<(long Sequence, string Body, int? Done)> Load(string driverName) => RunAndWait((db, tx) =>
         {
             using SqliteCommand cmd = Command(db, tx, """
                 SELECT e.seq, e.body, p.done FROM events e LEFT JOIN progress p ON p.seq = e.seq
                 WHERE e.filter = $f ORDER BY e.seq
-                """, ("$f", filterName));
+                """, ("$f", driverName));
             using SqliteDataReader reader = cmd.ExecuteReader();
             List<(long, string, int?)> rows = [];
             while (reader.Read())
@@ -224,13 +224,13 @@ namespace Beryllium.Monitoring
             return rows;
         });
 
-        internal int Count(string filterName) => RunAndWait((db, tx) =>
+        internal int Count(string driverName) => RunAndWait((db, tx) =>
         {
-            using SqliteCommand cmd = Command(db, tx, "SELECT COUNT(*) FROM events WHERE filter = $f", ("$f", filterName));
+            using SqliteCommand cmd = Command(db, tx, "SELECT COUNT(*) FROM events WHERE filter = $f", ("$f", driverName));
             return Convert.ToInt32(cmd.ExecuteScalar());
         });
 
-        /// <summary>Events per filter (pending, poison), for every filter that has any.</summary>
+        /// <summary>Events per driver (pending, poison), for every driver that has any.</summary>
         public Dictionary<string, (int Pending, int Poison)> Counts() => RunAndWait((db, tx) => ReadCounts(db, tx));
 
         /// <summary>

@@ -10,18 +10,18 @@ namespace Beryllium.Tests
     internal static class PipelineShortcuts
     {
         /// <summary>Queues a change on the worker, saving it first.</summary>
-        public static void Post(this FilterWorker worker, EdirEvent e, ClassifiedEvent change) =>
+        public static void Post(this DriverWorker worker, EdirEvent e, ClassifiedEvent change) =>
             worker.Post(PendingEvent.From(e, change, DateTimeOffset.UtcNow));
 
         /// <summary>Delivers a change on its entry's lane, saving it first.</summary>
-        public static void Post(this FilterPipeline pipeline, EdirEvent e, ClassifiedEvent change) =>
+        public static void Post(this DriverPipeline pipeline, EdirEvent e, ClassifiedEvent change) =>
             pipeline.Deliver(PendingEvent.From(e, change, DateTimeOffset.UtcNow));
 
         /// <summary>
         /// Queues the events in <paramref name="spool"/> on the worker, in the order they were saved. Call before starting
         /// the worker. Returns how many there were.
         /// </summary>
-        public static int RestorePending(this FilterWorker worker, EventSpool spool)
+        public static int RestorePending(this DriverWorker worker, EventSpool spool)
         {
             List<PendingEvent> pending = spool.Load();
             foreach (PendingEvent e in pending)

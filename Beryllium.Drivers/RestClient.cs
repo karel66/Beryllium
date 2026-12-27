@@ -9,7 +9,7 @@ namespace Beryllium.Drivers
 {
     /// <summary>
     /// The REST calls of one handler, over one <see cref="HttpClient"/> that is made at the first call. Tells apart what is
-    /// worth trying again (<see cref="TransientHandlerException"/>) from what would fail each time, and so hold up the filter for good.
+    /// worth trying again (<see cref="TransientHandlerException"/>) from what would fail each time, and so hold up the driver for good.
     /// </summary>
     /// <param name="create">Makes the client.</param>
     /// <param name="settings">Those the handler was made with, if any.</param>
@@ -136,7 +136,7 @@ namespace Beryllium.Drivers
 
         /// <summary>
         /// Whether the service, or a proxy before it, says that it cannot take the request now. Not 500: a service gives it
-        /// for a request it always fails on too, and a retry goes on until it succeeds, with the filter's other events waiting.
+        /// for a request it always fails on too, and a retry goes on until it succeeds, with the driver's other events waiting.
         /// </summary>
         private static bool IsTransient(HttpStatusCode status)
         {

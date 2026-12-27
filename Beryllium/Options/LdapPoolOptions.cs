@@ -9,7 +9,7 @@ namespace Beryllium.Options
     /// </summary>
     public sealed class LdapPoolOptions
     {
-        /// <summary>Most connections the pool opens. It opens as many as all filters have workers together, up to this.</summary>
+        /// <summary>Most connections the pool opens. It opens as many as all drivers have workers together, up to this.</summary>
         public int MaxConnections { get; set; } = 8;
 
         /// <summary>Largest <see cref="MaxConnections"/>.</summary>

@@ -58,10 +58,10 @@ namespace Beryllium.Tests
             this._metrics.Dispose();
         }
 
-        private PluginFilterHandler Create(HandlerResponse? response, string? password = "cms:pw", ILogger<PluginFilterHandler>? logger = null) =>
+        private PluginDriverHandler Create(HandlerResponse? response, string? password = "cms:pw", ILogger<PluginDriverHandler>? logger = null) =>
             this.Create(() => Task.FromResult(response), password, logger);
 
-        private PluginFilterHandler Create(Func<Task<HandlerResponse?>> step, string? password = "cms:pw", ILogger<PluginFilterHandler>? logger = null)
+        private PluginDriverHandler Create(Func<Task<HandlerResponse?>> step, string? password = "cms:pw", ILogger<PluginDriverHandler>? logger = null)
         {
             DriverOptions driver = new()
             {
@@ -77,7 +77,7 @@ namespace Beryllium.Tests
                 this._calls++;
                 return step();
             });
-            PluginFilterHandler handler = new(driver, plugin, options, logger ?? NullLogger<PluginFilterHandler>.Instance, this._metrics, this._pool)
+            PluginDriverHandler handler = new(driver, plugin, options, logger ?? NullLogger<PluginDriverHandler>.Instance, this._metrics, this._pool)
             {
                 Delay = (wait, _) => { this._waits.Add(wait); return Task.CompletedTask; },
             };
@@ -96,7 +96,7 @@ namespace Beryllium.Tests
         [Fact]
         public async Task A_returned_response_is_applied_in_order_as_the_writer_account()
         {
-            PluginFilterHandler handler = this.Create(Response);
+            PluginDriverHandler handler = this.Create(Response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -132,7 +132,7 @@ namespace Beryllium.Tests
                 "a new response" => new HandlerResponse(),
                 _ => null,
             };
-            PluginFilterHandler handler = this.Create(response);
+            PluginDriverHandler handler = this.Create(response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -144,7 +144,7 @@ namespace Beryllium.Tests
         [Fact]
         public async Task Records_without_a_writer_account_password_are_not_applied()
         {
-            PluginFilterHandler handler = this.Create(Response, password: null);
+            PluginDriverHandler handler = this.Create(Response, password: null);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -156,7 +156,7 @@ namespace Beryllium.Tests
         [Fact]
         public async Task A_handler_building_a_bad_record_writes_nothing()
         {
-            PluginFilterHandler handler = this.Create(() =>
+            PluginDriverHandler handler = this.Create(() =>
             {
                 _ = new ModifyEntry(Jane, []);
                 return Task.FromResult<HandlerResponse?>(Response);
@@ -178,8 +178,8 @@ namespace Beryllium.Tests
             this._directory.Script = static op => op.StartsWith("add ", StringComparison.Ordinal)
                 ? (FakeLdap.Error(LdapException.InsufficientAccessRights), false)
                 : (null, false);
-            RecordingLogger<PluginFilterHandler> logger = new();
-            PluginFilterHandler handler = this.Create(Response, logger: logger);
+            RecordingLogger<PluginDriverHandler> logger = new();
+            PluginDriverHandler handler = this.Create(Response, logger: logger);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -202,7 +202,7 @@ namespace Beryllium.Tests
         public async Task A_record_whose_answer_was_lost_counts_as_done_when_found_applied()
         {
             this._directory.FailOnce("add ", LdapException.ServerDown, afterApply: true);
-            PluginFilterHandler handler = this.Create(Response);
+            PluginDriverHandler handler = this.Create(Response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -218,7 +218,7 @@ namespace Beryllium.Tests
             this._directory.SetValues(Jane, "member", "a");
             // The first try never reaches the server; tried again, adding "a" fails, so eDirectory adds neither value.
             this._directory.FailOnce("modify ", LdapException.ServerDown, afterApply: false);
-            PluginFilterHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane, [AttributeModification.Add("member", "a", "b")])));
+            PluginDriverHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane, [AttributeModification.Add("member", "a", "b")])));
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -233,7 +233,7 @@ namespace Beryllium.Tests
             this._directory.SetValues(Jane, "member", "a");
             this._directory.SetValues(Jane, "title", "Engineer");
             this._directory.FailOnce("modify ", LdapException.ServerDown, afterApply: true);
-            PluginFilterHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane,
+            PluginDriverHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane,
                 [AttributeModification.Add("member", "b"), AttributeModification.Delete("title", "Engineer"), AttributeModification.Replace("mail", "j@x")])));
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
@@ -250,7 +250,7 @@ namespace Beryllium.Tests
             this._directory.SetValues(Jane, "title", "Engineer");
             // Applied, but the answer is lost; tried again, deleting "Engineer" fails because it is gone.
             this._directory.FailOnce("modify ", LdapException.ServerDown, afterApply: true);
-            PluginFilterHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane,
+            PluginDriverHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane,
             [
                 AttributeModification.Replace("member", "a"),
                 AttributeModification.Add("member", "b"),
@@ -273,7 +273,7 @@ namespace Beryllium.Tests
             this._directory.SetValues(Jane, "title", "Engineer");
             // The first try never reaches the server, and something else removed the title meanwhile.
             this._directory.FailOnce("modify ", LdapException.ServerDown, afterApply: false);
-            PluginFilterHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane,
+            PluginDriverHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane,
                 [AttributeModification.Delete("member"), AttributeModification.Add("member", "b"), AttributeModification.Delete("title", "Engineer")])));
             this._directory.SetValues(Jane, "title");
 
@@ -289,7 +289,7 @@ namespace Beryllium.Tests
             this._directory.Add("cn=staff,ou=groups,o=org"); // added before the service stopped
             this._directory.Add("cn=jane.doe,ou=users,o=org"); // and the rename made
             this._directory.Entries.Remove(DN.Normalize(Jane));
-            PluginFilterHandler handler = this.Create(new HandlerResponse(
+            PluginDriverHandler handler = this.Create(new HandlerResponse(
                 new AddEntry("cn=staff,ou=groups,o=org", [new EntryAttribute("objectClass", "groupOfNames")]),
                 new RenameEntry(Jane, "cn=jane.doe", true),
                 new DeleteEntry("cn=gone,o=org")));
@@ -304,7 +304,7 @@ namespace Beryllium.Tests
         public async Task A_rename_whose_answer_was_lost_counts_as_done_when_the_entry_moved()
         {
             this._directory.FailOnce("rename ", LdapException.ServerDown, afterApply: true);
-            PluginFilterHandler handler = this.Create(Response);
+            PluginDriverHandler handler = this.Create(Response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -329,7 +329,7 @@ namespace Beryllium.Tests
                 }
                 return (op.StartsWith("read ", StringComparison.Ordinal) && ++reads == 1 ? FakeLdap.Error(resultCode) : null, false);
             };
-            PluginFilterHandler handler = this.Create(Response);
+            PluginDriverHandler handler = this.Create(Response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -347,7 +347,7 @@ namespace Beryllium.Tests
             this._directory.Script = op => op.StartsWith("add ", StringComparison.Ordinal) && ++failures <= 5
                 ? (FakeLdap.Error(LdapException.ServerDown), false)
                 : (null, false);
-            PluginFilterHandler handler = this.Create(Response);
+            PluginDriverHandler handler = this.Create(Response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -363,7 +363,7 @@ namespace Beryllium.Tests
             this._directory.Script = op => op.StartsWith("modify ", StringComparison.Ordinal) && ++failures <= 2
                 ? (FakeLdap.Error(LdapException.Busy), false)
                 : (null, false);
-            PluginFilterHandler handler = this.Create(Response);
+            PluginDriverHandler handler = this.Create(Response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -376,7 +376,7 @@ namespace Beryllium.Tests
         public async Task A_failed_connect_is_waited_for()
         {
             this._directory.ConnectError = FakeLdap.Error(LdapException.ConnectError);
-            PluginFilterHandler handler = this.Create(Response);
+            PluginDriverHandler handler = this.Create(Response);
             handler.Delay = (wait, _) =>
             {
                 this._waits.Add(wait);
@@ -396,7 +396,7 @@ namespace Beryllium.Tests
             this._directory.Script = static op => op.StartsWith("add ", StringComparison.Ordinal)
                 ? (FakeLdap.Error(LdapException.InsufficientAccessRights), false)
                 : (null, false);
-            PluginFilterHandler handler = this.Create(Response);
+            PluginDriverHandler handler = this.Create(Response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -413,7 +413,7 @@ namespace Beryllium.Tests
         public async Task A_refused_bind_is_not_tried_again_and_the_records_count_as_failed()
         {
             this._directory.ConnectError = FakeLdap.Error(LdapException.InvalidCredentials);
-            PluginFilterHandler handler = this.Create(Response);
+            PluginDriverHandler handler = this.Create(Response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken); // within the bind pause
@@ -432,7 +432,7 @@ namespace Beryllium.Tests
             this._directory.Script = static op => op.StartsWith("add ", StringComparison.Ordinal)
                 ? (new OperationCanceledException("library"), false)
                 : (null, false);
-            PluginFilterHandler handler = this.Create(Response);
+            PluginDriverHandler handler = this.Create(Response);
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
@@ -445,7 +445,7 @@ namespace Beryllium.Tests
         public async Task An_attribute_named_twice_in_an_add_keeps_the_values_of_both()
         {
             // LDAP names are case-insensitive, and an add request may carry each attribute only once.
-            PluginFilterHandler handler = this.Create(new HandlerResponse(new AddEntry("cn=staff,ou=groups,o=org", [
+            PluginDriverHandler handler = this.Create(new HandlerResponse(new AddEntry("cn=staff,ou=groups,o=org", [
                 new EntryAttribute("objectClass", "top"),
                 new EntryAttribute("cn", "staff"),
                 new EntryAttribute("objectClass", "groupOfNames"),
@@ -461,7 +461,7 @@ namespace Beryllium.Tests
         public async Task A_stop_during_the_wait_leaves_the_event_pending()
         {
             this._directory.ConnectError = FakeLdap.Error(LdapException.ConnectError);
-            PluginFilterHandler handler = this.Create(Response);
+            PluginDriverHandler handler = this.Create(Response);
             using CancellationTokenSource stop = new();
             handler.Delay = async (_, ct) =>
             {
@@ -483,7 +483,7 @@ namespace Beryllium.Tests
             this._directory.SetValues(Jane, "givenName", "Jan");
             this._directory.SetValues(Jane, "title", "Engineer");
             this._directory.FailOnce("modify ", LdapException.ServerDown, afterApply: applied);
-            PluginFilterHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane,
+            PluginDriverHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane,
                 [AttributeModification.Delete("2.5.4.42"), AttributeModification.Delete("title", "Engineer")])));
             if (!applied)
             {
@@ -504,7 +504,7 @@ namespace Beryllium.Tests
             this._directory.SetValues(Jane, "givenName", "Jan");
             this._directory.SetValues(Jane, "title", "Engineer");
             this._directory.FailOnce("modify ", LdapException.ServerDown, afterApply: true);
-            PluginFilterHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane,
+            PluginDriverHandler handler = this.Create(new HandlerResponse(new ModifyEntry(Jane,
                 [AttributeModification.Replace("2.5.4.42", "Jane"), AttributeModification.Delete("title", "Engineer")])));
 
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);

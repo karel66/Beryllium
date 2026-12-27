@@ -24,7 +24,7 @@ namespace Beryllium.Tests
         private const string Jane = "cn=jane,ou=users,o=org";
         private const string Password = "S3cret-pw!";
 
-        private static readonly DriverOptions Filter = new() { Name = "users", Filter = { BaseDn = "ou=users,o=org" }, HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class };
+        private static readonly DriverOptions Driver = new() { Name = "users", Filter = { BaseDn = "ou=users,o=org" }, HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class };
 
         private static readonly HandlerResponse Response = new(
             new ModifyEntry(Jane, [AttributeModification.Replace("title", "Engineer")]),
@@ -41,7 +41,7 @@ namespace Beryllium.Tests
         public WriteBackCheckpointTests()
         {
             this._directory.Add(Jane);
-            this._options = new() { WriterAccount = new Credentials { User = "cn=a1,ou=accounts,o=sys", Password = "cms:pw" }, Drivers = [Filter] };
+            this._options = new() { WriterAccount = new Credentials { User = "cn=a1,ou=accounts,o=sys", Password = "cms:pw" }, Drivers = [Driver] };
             this._pool = new LdapConnectionPool(this._options, this._directory.ConnectAsync, new FakeTimeProvider(), NullLogger.Instance, this._metrics);
         }
 
@@ -60,15 +60,15 @@ namespace Beryllium.Tests
                 new ClassifiedEvent(DirectoryChangeType.Modify, Jane, null, new AttributeChange("mail", AttributeChangeKind.Added, ["jane@xiam.local"], [])),
                 DateTimeOffset.UtcNow) { DeliveryId = Guid.NewGuid() };
 
-        /// <summary>The filter's handler, returning <paramref name="response"/>; a stop of <paramref name="stopOnWait"/> on its first write-back wait.</summary>
-        private PluginFilterHandler Handler(HandlerResponse response, CancellationTokenSource? stopOnWait = null)
+        /// <summary>The driver's handler, returning <paramref name="response"/>; a stop of <paramref name="stopOnWait"/> on its first write-back wait.</summary>
+        private PluginDriverHandler Handler(HandlerResponse response, CancellationTokenSource? stopOnWait = null)
         {
             ScriptedHandler plugin = new((_, _) =>
             {
                 Interlocked.Increment(ref this._calls);
                 return Task.FromResult<HandlerResponse?>(response);
             });
-            PluginFilterHandler handler = new(Filter, plugin, this._options, NullLogger<PluginFilterHandler>.Instance, this._metrics, this._pool)
+            PluginDriverHandler handler = new(Driver, plugin, this._options, NullLogger<PluginDriverHandler>.Instance, this._metrics, this._pool)
             {
                 Delay = async (_, ct) =>
                 {
@@ -84,13 +84,13 @@ namespace Beryllium.Tests
             return handler;
         }
 
-        /// <summary>Hands one event to the filter's worker and stops the service at the write-back's first wait.</summary>
+        /// <summary>Hands one event to the driver's worker and stops the service at the write-back's first wait.</summary>
         private async Task StopDuringWriteBackAsync(HandlerResponse response)
         {
             using SpoolStore store = new(this._dir, NullLogger.Instance);
-            EventSpool spool = store.For(Filter.Name);
+            EventSpool spool = store.For(Driver.Name);
             using CancellationTokenSource stop = new();
-            using FilterWorker worker = new(Filter, this.Handler(response, stop), NullLogger.Instance, stop, spool);
+            using DriverWorker worker = new(Driver, this.Handler(response, stop), NullLogger.Instance, stop, spool);
             worker.Start();
             worker.Post(Event());
             await worker.Completion.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
@@ -98,13 +98,13 @@ namespace Beryllium.Tests
             spool.Flush();
         }
 
-        /// <summary>Starts again: the filter's worker handles what is left on disk.</summary>
+        /// <summary>Starts again: the driver's worker handles what is left on disk.</summary>
         private async Task RestartAsync(HandlerResponse response)
         {
             using SpoolStore store = new(this._dir, NullLogger.Instance);
-            EventSpool spool = store.For(Filter.Name);
+            EventSpool spool = store.For(Driver.Name);
             using CancellationTokenSource stop = new();
-            using FilterWorker worker = new(Filter, this.Handler(response), NullLogger.Instance, stop, spool);
+            using DriverWorker worker = new(Driver, this.Handler(response), NullLogger.Instance, stop, spool);
             Assert.Equal(1, worker.RestorePending(spool));
             worker.Start();
             worker.Complete();
@@ -116,7 +116,7 @@ namespace Beryllium.Tests
         private List<PendingEvent> Saved()
         {
             using SpoolStore store = new(this._dir, NullLogger.Instance);
-            EventSpool spool = store.For(Filter.Name);
+            EventSpool spool = store.For(Driver.Name);
             return spool.Load();
         }
 
@@ -154,9 +154,9 @@ namespace Beryllium.Tests
             this._directory.Hangs = op => hang && op.StartsWith("rename ", StringComparison.Ordinal);
             using (SpoolStore store = new(this._dir, NullLogger.Instance))
             {
-                EventSpool spool = store.For(Filter.Name);
+                EventSpool spool = store.For(Driver.Name);
                 using CancellationTokenSource stop = new();
-                using FilterWorker worker = new(Filter, this.Handler(Response), NullLogger.Instance, stop, spool);
+                using DriverWorker worker = new(Driver, this.Handler(Response), NullLogger.Instance, stop, spool);
                 worker.Start();
                 worker.Post(Event());
                 await this._directory.Hung.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
@@ -185,18 +185,18 @@ namespace Beryllium.Tests
         {
             this._directory.Script = static op => op.StartsWith("add ", StringComparison.Ordinal) ? (FakeLdap.Error(LdapException.ServerDown), false) : (null, false);
             using CancellationTokenSource stop = new();
-            PluginFilterHandler handler = this.Handler(Response);
+            PluginDriverHandler handler = this.Handler(Response);
             handler.Delay = async (_, _) =>
             {
                 await stop.CancelAsync();
                 this._pool.Dispose(); // so the next try fails with an error of its own, not as cancelled
             };
             Task? handling = null;
-            DelegateFilterHandler watched = new((change, checkpoint, ct) => handling = handler.HandleAsync(change, checkpoint, ct));
+            DelegateDriverHandler watched = new((change, checkpoint, ct) => handling = handler.HandleAsync(change, checkpoint, ct));
             using (SpoolStore store = new(this._dir, NullLogger.Instance))
             {
-                EventSpool spool = store.For(Filter.Name);
-                using FilterWorker worker = new(Filter, watched, NullLogger.Instance, stop, spool);
+                EventSpool spool = store.For(Driver.Name);
+                using DriverWorker worker = new(Driver, watched, NullLogger.Instance, stop, spool);
                 worker.Start();
                 worker.Post(Event());
                 await worker.Completion.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
@@ -208,7 +208,7 @@ namespace Beryllium.Tests
             Assert.Equal((3, 1), (left.Records?.Count, left.RecordsDone)); // the modify was done before the add failed
         }
 
-        private sealed class DelegateFilterHandler(Func<DirectoryChangeEvent, IWriteBackCheckpoint?, CancellationToken, Task> handle) : IFilterHandler
+        private sealed class DelegateDriverHandler(Func<DirectoryChangeEvent, IWriteBackCheckpoint?, CancellationToken, Task> handle) : IDriverHandler
         {
             public Task HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken) => handle(change, null, cancellationToken);
 
@@ -221,10 +221,10 @@ namespace Beryllium.Tests
             bool hang = true;
             this._directory.Hangs = op => hang && op.StartsWith("add ", StringComparison.Ordinal);
             using SpoolStore store = new(this._dir, NullLogger.Instance);
-            EventSpool spool = store.For(Filter.Name);
+            EventSpool spool = store.For(Driver.Name);
             using CancellationTokenSource stop = new();
-            PausableHandler handler = new(Filter.Name, this.Handler(Response), NullLogger.Instance);
-            using FilterWorker worker = new(Filter, handler, NullLogger.Instance, stop, spool);
+            PausableHandler handler = new(Driver.Name, this.Handler(Response), NullLogger.Instance);
+            using DriverWorker worker = new(Driver, handler, NullLogger.Instance, stop, spool);
             worker.Start();
             worker.Post(Event());
             await this._directory.Hung.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);

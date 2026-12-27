@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Beryllium.Tests
 {
-    /// <summary>What happens before the monitor connects: the filters' handlers and names. Nothing here reaches a server.</summary>
+    /// <summary>What happens before the monitor connects: the drivers' handlers and names. Nothing here reaches a server.</summary>
     public sealed class MonitorStartupTests : IDisposable
     {
         private readonly string _dir = Path.Combine(Path.GetTempPath(), "beryllium-startup-" + Guid.NewGuid().ToString("N"));
@@ -20,14 +20,14 @@ namespace Beryllium.Tests
             }
         }
 
-        private static EventMonitor Monitor(BerylliumOptions options, IFilterHandlerFactory handlers) =>
+        private static EventMonitor Monitor(BerylliumOptions options, IDriverHandlerFactory handlers) =>
             new(options, new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
                 handlers, NullLogger<EventMonitor>.Instance);
 
         [Fact]
         public async Task Handlers_already_made_are_disposed_when_a_later_one_fails()
         {
-            DisposableFilterHandler first = new();
+            DisposableDriverHandler first = new();
             BerylliumOptions options = new()
             {
                 Host = "localhost",
@@ -61,7 +61,7 @@ namespace Beryllium.Tests
         [Fact]
         public async Task A_handler_that_fails_to_dispose_keeps_neither_the_next_one_nor_the_spool_open()
         {
-            DisposableFilterHandler second = new();
+            DisposableDriverHandler second = new();
             BerylliumOptions options = new()
             {
                 Host = "localhost",

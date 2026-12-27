@@ -3,16 +3,16 @@ using Beryllium.API;
 namespace Beryllium.Handlers
 {
     /// <summary>
-    /// What a filter's workers call for as long as the service runs, around the filter's handler, which a pause takes away
+    /// What a driver's workers call for as long as the service runs, around the driver's handler, which a pause takes away
     /// and a resume replaces. A worker with an event waits in here during a pause, so its queue, the event stream and
     /// pending.db go on as usual, and the event it holds stays the first one handed to the new handler.
     ///
     /// A handler taken away can be unloaded only when nothing refers to it any more. So nothing here keeps the handler, its
     /// type or an exception of it: waiting is done in methods that never see it.
     /// </summary>
-    public sealed class PausableHandler : IFilterHandler
+    public sealed class PausableHandler : IDriverHandler
     {
-        private readonly string _filterName;
+        private readonly string _driverName;
         private readonly ILogger _logger;
         private readonly TimeProvider _time;
         private readonly Lock _lock = new();
@@ -21,9 +21,9 @@ namespace Beryllium.Handlers
         private Task _ended = Task.CompletedTask; // the handlers taken away so far have ended their calls and are disposed
         private bool _disposed;
 
-        public PausableHandler(string filterName, IFilterHandler handler, ILogger logger, TimeProvider? time = null)
+        public PausableHandler(string driverName, IDriverHandler handler, ILogger logger, TimeProvider? time = null)
         {
-            this._filterName = filterName;
+            this._driverName = driverName;
             this._logger = logger;
             this._time = time ?? TimeProvider.System;
             this._current = new HandlerInUse(handler);
@@ -177,7 +177,7 @@ namespace Beryllium.Handlers
                 }
                 catch (AggregateException ex)
                 {
-                    this._logger.LogError("[{Filter}] {Handler} failed while its calls were cancelled: {Failure}", this._filterName, inUse.Handler.Name, ex.Message);
+                    this._logger.LogError("[{Filter}] {Handler} failed while its calls were cancelled: {Failure}", this._driverName, inUse.Handler.Name, ex.Message);
                 }
                 if (idle)
                 {
@@ -187,8 +187,8 @@ namespace Beryllium.Handlers
             return idle ? inUse.Ended.Task : Task.CompletedTask;
         }
 
-        /// <summary>The filter's changes go to <paramref name="handler"/> from now on, first those that waited for it.</summary>
-        public async ValueTask ResumeAsync(IFilterHandler handler)
+        /// <summary>The driver's changes go to <paramref name="handler"/> from now on, first those that waited for it.</summary>
+        public async ValueTask ResumeAsync(IDriverHandler handler)
         {
             bool taken;
             lock (this._lock)
@@ -210,15 +210,15 @@ namespace Beryllium.Handlers
         /// <summary>Disposes the handler, after its calls.</summary>
         private async Task DisposeAsync(HandlerInUse inUse)
         {
-            await DisposeAsync(inUse.Handler, this._filterName, this._logger);
+            await DisposeAsync(inUse.Handler, this._driverName, this._logger);
             _ = inUse.Ended.TrySetResult();
         }
 
         /// <summary>
-        /// Disposes a filter's handler. An error of it is logged, not thrown: it must not keep the other filters from
+        /// Disposes a driver's handler. An error of it is logged, not thrown: it must not keep the other drivers from
         /// pausing, or the service from stopping.
         /// </summary>
-        internal static async Task DisposeAsync(IFilterHandler handler, string filterName, ILogger logger)
+        internal static async Task DisposeAsync(IDriverHandler handler, string driverName, ILogger logger)
         {
             try
             {
@@ -226,12 +226,12 @@ namespace Beryllium.Handlers
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "[{Filter}] {Handler} failed while it was disposed", filterName, handler.Name);
+                logger.LogError(ex, "[{Filter}] {Handler} failed while it was disposed", driverName, handler.Name);
             }
         }
 
         /// <summary>
-        /// The filter ends: its workers have stopped, or are stuck in a call. Waits for the handler in use to be disposed, but
+        /// The driver ends: its workers have stopped, or are stuck in a call. Waits for the handler in use to be disposed, but
         /// only <see cref="EarlierTimeout"/> when a worker is stuck in it, and for those taken away before: one that hangs
         /// must not keep pending.db from closing. A handler is never disposed under a call.
         /// </summary>
@@ -245,14 +245,14 @@ namespace Beryllium.Handlers
             if (!await WaitForEndedAsync(this.EarlierTimeout))
             {
                 this._logger.LogWarning("[{Filter}] A handler is still in a call or being disposed, perhaps one that was replaced; the service stops without waiting for it",
-                    this._filterName);
+                    this._driverName);
             }
         }
 
         /// <summary>A handler and its calls. The counts are read and written under the lock.</summary>
-        private sealed class HandlerInUse(IFilterHandler handler)
+        private sealed class HandlerInUse(IDriverHandler handler)
         {
-            public IFilterHandler Handler { get; } = handler;
+            public IDriverHandler Handler { get; } = handler;
 
             public CancellationTokenSource Paused { get; } = new();
 

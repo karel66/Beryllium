@@ -49,7 +49,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void An_assembly_is_loaded_once_for_every_filter_naming_it()
+        public void An_assembly_is_loaded_once_for_every_driver_naming_it()
         {
             string sameFile = Path.Combine(TestPlugin.Folder.ToUpperInvariant(), "..", Path.GetFileName(TestPlugin.Folder), "Beryllium.Tests.Plugin.dll");
 
@@ -57,7 +57,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void Each_filter_gets_the_class_it_names_from_an_assembly_with_several()
+        public void Each_driver_gets_the_class_it_names_from_an_assembly_with_several()
         {
             Type first = this._loader.Resolve(typeof(First).Assembly.Location, typeof(First).FullName);
             Type second = this._loader.Resolve(typeof(Second).Assembly.Location, typeof(Second).FullName);
@@ -286,7 +286,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void The_validator_names_the_filter_and_the_setting_to_correct()
+        public void The_validator_names_the_driver_and_the_setting_to_correct()
         {
             BerylliumOptions options = new()
             {

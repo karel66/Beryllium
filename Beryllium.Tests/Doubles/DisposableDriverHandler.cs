@@ -3,8 +3,8 @@ using Beryllium.Handlers;
 
 namespace Beryllium.Tests.Doubles
 {
-    /// <summary>A filter handler that does nothing but tell whether it was disposed.</summary>
-    internal sealed class DisposableFilterHandler : IFilterHandler
+    /// <summary>A driver handler that does nothing but tell whether it was disposed.</summary>
+    internal sealed class DisposableDriverHandler : IDriverHandler
     {
         public bool Disposed { get; private set; }
 

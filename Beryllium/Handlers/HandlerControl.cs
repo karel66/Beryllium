@@ -8,17 +8,17 @@ using Microsoft.Extensions.Options;
 namespace Beryllium.Handlers
 {
     /// <summary>
-    /// Pauses and resumes the handlers of all filters, so that their files can be replaced while the service runs
+    /// Pauses and resumes the handlers of all drivers, so that their files can be replaced while the service runs
     /// (<c>--pause</c>, <c>--resume</c>). The monitor gets its handlers from here, each in a <see cref="PausableHandler"/>.
     /// A pause disposes the handlers and unloads their assemblies; a resume reads the settings again and creates the handlers
-    /// they name now. Of the changed settings it applies the handlers' only: the filters, the queues and the connections go on
+    /// they name now. Of the changed settings it applies the handlers' only: the drivers, the queues and the connections go on
     /// as they were started.
     /// </summary>
     /// <param name="started">The settings the service started with.</param>
     /// <param name="source">Reads them again.</param>
-    internal sealed class HandlerControl(FilterHandlerFactory factory, HandlerAssemblyLoader loader, BerylliumOptions options, IConfiguration started,
+    internal sealed class HandlerControl(DriverHandlerFactory factory, HandlerAssemblyLoader loader, BerylliumOptions options, IConfiguration started,
         SettingsSource source, IServiceProviderIsService services, ILogger<HandlerControl> logger, BerylliumMetrics? metrics = null,
-        TimeProvider? time = null) : IFilterHandlerFactory
+        TimeProvider? time = null) : IDriverHandlerFactory
     {
         private readonly TimeProvider _time = time ?? TimeProvider.System;
         private readonly List<(string Driver, PausableHandler Handler)> _drivers = [];
@@ -48,7 +48,7 @@ namespace Beryllium.Handlers
             return handler;
         }
 
-        /// <summary>Every filter's, or null while the monitor is still creating them.</summary>
+        /// <summary>Every driver's, or null while the monitor is still creating them.</summary>
         private List<(string Driver, PausableHandler Handler)>? Drivers()
         {
             lock (this._drivers)
@@ -96,7 +96,7 @@ namespace Beryllium.Handlers
         }
 
         /// <summary>
-        /// Gives every filter the handler the settings name now. When anything is wrong none gets one: the handlers stay
+        /// Gives every driver the handler the settings name now. When anything is wrong none gets one: the handlers stay
         /// paused and what was loaded is unloaded again, so that the files and the settings can be corrected.
         /// </summary>
         public async Task<ControlResult> ResumeAsync()
@@ -172,7 +172,7 @@ namespace Beryllium.Handlers
         }
 
         /// <summary>
-        /// Resumes every filter, or none, and says what is wrong. A method of its own: its locals hold the new handlers,
+        /// Resumes every driver, or none, and says what is wrong. A method of its own: its locals hold the new handlers,
         /// which could not be unloaded while the caller still had them.
         /// </summary>
         private async Task<(bool Resumed, List<string> Lines)> TryResumeAsync(List<(string Driver, PausableHandler Handler)> drivers)
@@ -190,7 +190,7 @@ namespace Beryllium.Handlers
             }
 
             List<string> problems = Problems(drivers, now, next);
-            List<(string Driver, IFilterHandler Handler)> created = [];
+            List<(string Driver, IDriverHandler Handler)> created = [];
             if (problems.Count == 0)
             {
                 long startedAt = this._time.GetTimestamp();
@@ -198,7 +198,7 @@ namespace Beryllium.Handlers
                 {
                     // On another thread: a constructor that hangs must not hold up every later command with this one.
                     DriverOptions replacement = Now(driver, next)!;
-                    Task<IFilterHandler> creating = Task.Run(() => factory.Create(replacement, now));
+                    Task<IDriverHandler> creating = Task.Run(() => factory.Create(replacement, now));
                     TimeSpan left = this.CreateTimeout - this._time.GetElapsedTime(startedAt);
                     try
                     {
@@ -249,7 +249,7 @@ namespace Beryllium.Handlers
 
         /// <summary>
         /// Everything wrong with the settings, as at startup, and what the running service cannot do with them: it keeps its
-        /// filters and its WriterAccount until a restart.
+        /// drivers and its WriterAccount until a restart.
         /// </summary>
         [MethodImpl(MethodImplOptions.NoInlining)] // the checks look at the handler classes
         private List<string> Problems(List<(string Driver, PausableHandler Handler)> drivers, IConfigurationRoot now, BerylliumOptions next)
@@ -276,15 +276,15 @@ namespace Beryllium.Handlers
         }
 
         /// <summary>A handler whose constructor took too long is not used any more, whenever it is done.</summary>
-        private async Task DisposeWhenCreatedAsync(Task<IFilterHandler> creating, string filterName)
+        private async Task DisposeWhenCreatedAsync(Task<IDriverHandler> creating, string driverName)
         {
             try
             {
-                await PausableHandler.DisposeAsync(await creating, filterName, logger);
+                await PausableHandler.DisposeAsync(await creating, driverName, logger);
             }
             catch (InvalidOperationException ex)
             {
-                logger.LogWarning("[{Filter}] A handler that was given up on failed later: {Failure}", filterName, ex.Message);
+                logger.LogWarning("[{Filter}] A handler that was given up on failed later: {Failure}", driverName, ex.Message);
             }
         }
     }

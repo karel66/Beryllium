@@ -20,11 +20,11 @@ namespace Beryllium.Tests
 
         private UnnamedClassHold Hold(int maxEvents = 10_000) => new(this._logger, this._time) { MaxEvents = maxEvents };
 
-        /// <summary>A filter whose worker is not started, so what it was given stays counted in Pending.</summary>
-        private FilterPipeline Pipeline(string name, DelegateHandler? handler = null)
+        /// <summary>A driver whose worker is not started, so what it was given stays counted in Pending.</summary>
+        private DriverPipeline Pipeline(string name, DelegateHandler? handler = null)
         {
             DriverOptions driver = new() { Name = name, Filter = { BaseDn = "o=x", ObjectClass = ["inetOrgPerson"] } };
-            return new FilterPipeline(driver, new PausableHandler(name, handler ?? new DelegateHandler(), NullLogger.Instance), NullLogger.Instance, this._stop);
+            return new DriverPipeline(driver, new PausableHandler(name, handler ?? new DelegateHandler(), NullLogger.Instance), NullLogger.Instance, this._stop);
         }
 
         private static EdirEvent Event(EdirEventType type, string dn, string objectClass = "", string? newDn = null) =>
@@ -37,7 +37,7 @@ namespace Beryllium.Tests
         public void The_wait_is_never_shorter_than_a_timer_can_wait()
         {
             UnnamedClassHold hold = this.Hold();
-            FilterPipeline users = this.Pipeline("users");
+            DriverPipeline users = this.Pipeline("users");
             Assert.Null(hold.Wait);
             hold.Add(users, Created(Jane));
             Assert.Equal(UnnamedClassHold.HoldFor, hold.Wait);
@@ -59,7 +59,7 @@ namespace Beryllium.Tests
         public void A_change_of_the_system_clock_does_not_end_the_wait()
         {
             UnnamedClassHold hold = this.Hold();
-            FilterPipeline users = this.Pipeline("users");
+            DriverPipeline users = this.Pipeline("users");
             hold.Add(users, Created(Jane));
 
             this._time.ClockChange = TimeSpan.FromHours(1);
@@ -73,7 +73,7 @@ namespace Beryllium.Tests
         public void Each_event_held_for_an_entry_renews_its_time_but_not_that_of_another()
         {
             UnnamedClassHold hold = this.Hold();
-            FilterPipeline users = this.Pipeline("users");
+            DriverPipeline users = this.Pipeline("users");
             hold.Add(users, Created(Jane));
             hold.Add(users, Created("cn=john,ou=users,o=x"));
             this._time.Advance(TimeSpan.FromSeconds(3));
@@ -91,7 +91,7 @@ namespace Beryllium.Tests
         {
             const string moved = "cn=jane,ou=b,o=x";
             UnnamedClassHold hold = this.Hold();
-            FilterPipeline users = this.Pipeline("users");
+            DriverPipeline users = this.Pipeline("users");
             hold.Add(users, Created(Jane));
 
             hold.Observe(Event(EdirEventType.MoveSourceEntry, Jane, "Unknown", moved));
@@ -109,7 +109,7 @@ namespace Beryllium.Tests
             const string moved = "cn=jane,ou=b,o=x";
             List<string> handled = [];
             UnnamedClassHold hold = this.Hold();
-            FilterPipeline users = this.Pipeline("users", new DelegateHandler((change, _) =>
+            DriverPipeline users = this.Pipeline("users", new DelegateHandler((change, _) =>
             {
                 handled.Add(change.Dn);
                 return Task.CompletedTask;
@@ -138,7 +138,7 @@ namespace Beryllium.Tests
         {
             const string renamed = "cn=janet,ou=users,o=x";
             UnnamedClassHold hold = this.Hold();
-            FilterPipeline users = this.Pipeline("users");
+            DriverPipeline users = this.Pipeline("users");
             if (heldAtOld)
             {
                 hold.Add(users, Created(Jane));
@@ -155,7 +155,7 @@ namespace Beryllium.Tests
         public void When_the_oldest_entry_is_released_the_others_keep_their_own_time()
         {
             UnnamedClassHold hold = this.Hold();
-            FilterPipeline users = this.Pipeline("users");
+            DriverPipeline users = this.Pipeline("users");
             hold.Add(users, Created(Jane));
             this._time.Advance(TimeSpan.FromSeconds(2));
             hold.Add(users, Created("cn=john,ou=users,o=x"));
@@ -182,11 +182,11 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void Each_filter_is_told_how_many_of_its_events_went_out_unmatched()
+        public void Each_driver_is_told_how_many_of_its_events_went_out_unmatched()
         {
             UnnamedClassHold hold = this.Hold();
-            FilterPipeline users = this.Pipeline("users");
-            FilterPipeline staff = this.Pipeline("staff");
+            DriverPipeline users = this.Pipeline("users");
+            DriverPipeline staff = this.Pipeline("staff");
             hold.Add(users, Created(Jane));
             hold.Add(staff, Created(Jane));
             hold.Add(users, Created(Jane));
@@ -202,7 +202,7 @@ namespace Beryllium.Tests
         public void With_too_many_events_held_the_oldest_entries_go_out_early()
         {
             UnnamedClassHold hold = this.Hold(maxEvents: 10);
-            FilterPipeline users = this.Pipeline("users");
+            DriverPipeline users = this.Pipeline("users");
             for (int i = 0; i < 11; i++)
             {
                 hold.Add(users, Created($"cn=u{i},ou=users,o=x"));

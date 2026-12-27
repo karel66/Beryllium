@@ -3,25 +3,25 @@ using System.Text.Json;
 namespace Beryllium.Monitoring
 {
     /// <summary>
-    /// One filter's events that its handler has not finished yet: its rows in the shared <see cref="SpoolStore"/>,
+    /// One driver's events that its handler has not finished yet: its rows in the shared <see cref="SpoolStore"/>,
     /// read back in the order they were saved. An event is saved (committed to disk) before it is queued and removed after
     /// the handler returns, so events queued when the service stops, crashes or loses its connection are handled when the
-    /// filter's next worker starts.
+    /// driver's next worker starts.
     ///
     /// Delivery is at least once: an event whose handler was running when the service stopped is handled again.
     /// </summary>
-    internal sealed class EventSpool(SpoolStore store, string filterName)
+    internal sealed class EventSpool(SpoolStore store, string driverName)
     {
         private readonly SpoolStore _store = store;
 
-        /// <summary>The filter whose events these are.</summary>
-        public string FilterName { get; } = filterName;
+        /// <summary>The driver whose events these are.</summary>
+        public string DriverName { get; } = driverName;
 
         /// <summary>The database file.</summary>
         public string Path => this._store.DatabasePath;
 
         /// <summary>Events on disk.</summary>
-        public int Count => this._store.Count(this.FilterName);
+        public int Count => this._store.Count(this.DriverName);
 
         /// <summary>
         /// Saves an event without waiting: <paramref name="saved"/> gets it with its sequence number once it is committed,
@@ -29,7 +29,7 @@ namespace Beryllium.Monitoring
         /// were saved, and must not block.
         /// </summary>
         public void Add(PendingEvent e, Action<PendingEvent> saved, Action<Exception> failed) =>
-            this._store.Insert(this.FilterName, SpoolStore.Serialize(e), sequence => saved(e with { Sequence = sequence }), failed);
+            this._store.Insert(this.DriverName, SpoolStore.Serialize(e), sequence => saved(e with { Sequence = sequence }), failed);
 
         /// <summary>
         /// Calls <paramref name="then"/> with <paramref name="e"/> on the writer thread once everything saved or updated
@@ -77,7 +77,7 @@ namespace Beryllium.Monitoring
         public List<PendingEvent> Load()
         {
             List<PendingEvent> events = [];
-            foreach ((long sequence, string body, int? done) in this._store.Load(this.FilterName))
+            foreach ((long sequence, string body, int? done) in this._store.Load(this.DriverName))
             {
                 try
                 {
@@ -92,7 +92,7 @@ namespace Beryllium.Monitoring
                 }
                 catch (Exception ex) when (ex is JsonException or NotSupportedException)
                 {
-                    this._store.Logger.LogError(ex, "[{Filter}] Pending event {Sequence} cannot be read; moved to poison_events", this.FilterName, sequence);
+                    this._store.Logger.LogError(ex, "[{Filter}] Pending event {Sequence} cannot be read; moved to poison_events", this.DriverName, sequence);
                     this._store.Poison(sequence, $"Cannot be read: {ex.Message}");
                 }
             }

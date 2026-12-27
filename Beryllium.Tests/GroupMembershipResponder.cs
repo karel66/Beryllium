@@ -3,7 +3,7 @@ using Beryllium.API;
 namespace Beryllium.Tests
 {
     /// <summary>
-    /// A test handler for the users filter: it answers a change to a user's <c>groupMembership</c> with records that make
+    /// A test handler for the users driver: it answers a change to a user's <c>groupMembership</c> with records that make
     /// each group's <c>member</c> follow, so a group added to the user gets the user as a member and a group removed
     /// loses it. eDirectory keeps the two sides apart over LDAP: writing <c>groupMembership</c> does not touch the group.
     /// It returns null when there is nothing to write. Other attributes, deletes and renames are left alone: eDirectory

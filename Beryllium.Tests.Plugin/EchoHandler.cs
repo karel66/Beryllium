@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging;
 namespace Beryllium.Tests.Plugin
 {
     /// <summary>
-    /// Replaces the <c>description</c> of the changed entry with the filter's <c>Reply</c> setting, with <c>{dn}</c> replaced by the change's DN, or returns nothing without one;
+    /// Replaces the <c>description</c> of the changed entry with the driver's <c>Reply</c> setting, with <c>{dn}</c> replaced by the change's DN, or returns nothing without one;
     /// throws <see cref="TransientHandlerException"/> for a DN starting with <c>cn=busy</c>.
     /// </summary>
     public sealed class EchoHandler(IConfigurationSection settings, ILogger<EchoHandler> logger) : IDirectoryChangeHandler

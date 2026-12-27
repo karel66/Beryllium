@@ -3,8 +3,8 @@ using Beryllium.Handlers;
 
 namespace Beryllium.Tests.Doubles
 {
-    /// <summary>A filter handler that fails when it is disposed.</summary>
-    internal sealed class ThrowingDisposeHandler : IFilterHandler
+    /// <summary>A driver handler that fails when it is disposed.</summary>
+    internal sealed class ThrowingDisposeHandler : IDriverHandler
     {
         public Task HandleAsync(DirectoryChangeEvent change, CancellationToken ct) => Task.CompletedTask;
 

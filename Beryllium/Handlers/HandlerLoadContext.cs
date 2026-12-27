@@ -74,7 +74,7 @@ namespace Beryllium.Handlers
         /// <summary>
         /// The service's copy of a shared library, or null when the library is not shared or the service does not have it.
         /// Its version must be at least the one the handler was built against: a handler's own newer copy would be a second
-        /// copy with types of the same names that are not the service's, so a filter's handler would not match the
+        /// copy with types of the same names that are not the service's, so a driver's handler would not match the
         /// interface or the constructor arguments. Such a handler does not load, and the startup check names the library.
         /// </summary>
         private static Assembly? Shared(AssemblyName requested)

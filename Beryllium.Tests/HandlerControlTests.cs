@@ -10,7 +10,7 @@ using Microsoft.Extensions.Hosting;
 
 namespace Beryllium.Tests
 {
-    /// <summary>Pausing and resuming the handlers of all filters, with real handler files and a settings file that changes meanwhile.</summary>
+    /// <summary>Pausing and resuming the handlers of all drivers, with real handler files and a settings file that changes meanwhile.</summary>
     public sealed class HandlerControlTests : IAsyncDisposable
     {
         private const string Echo = "Beryllium.Tests.Plugin.EchoHandler";
@@ -42,24 +42,24 @@ namespace Beryllium.Tests
             this._other.Dispose();
         }
 
-        /// <summary>The service with these filters, their handlers created as the monitor does it.</summary>
-        private (HandlerControl Control, List<IFilterHandler> Handlers) Start(params JsonObject[] filters)
+        /// <summary>The service with these drivers, their handlers created as the monitor does it.</summary>
+        private (HandlerControl Control, List<IDriverHandler> Handlers) Start(params JsonObject[] drivers)
         {
-            this._folder = new ServiceFolder(filters);
+            this._folder = new ServiceFolder(drivers);
             this._host = this._folder.Build();
             HandlerControl control = this._host.Services.GetRequiredService<HandlerControl>();
-            Assert.Same(control, this._host.Services.GetRequiredService<IFilterHandlerFactory>());
+            Assert.Same(control, this._host.Services.GetRequiredService<IDriverHandlerFactory>());
             return (control, [.. this._host.Services.GetRequiredService<BerylliumOptions>().Drivers.Select(control.Create)]);
         }
 
-        private static async Task HandleAsync(IFilterHandler handler) =>
+        private static async Task HandleAsync(IDriverHandler handler) =>
             await handler.HandleAsync(new DirectoryChangeEvent("users", DirectoryChangeType.Add, "cn=a,ou=users,o=x", null, DateTimeOffset.UtcNow, []) { DeliveryId = Guid.NewGuid() },
                 TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
         [Fact]
         public async Task A_pause_unloads_every_assembly_and_names_it()
         {
-            (HandlerControl control, List<IFilterHandler> handlers) = Start(
+            (HandlerControl control, List<IDriverHandler> handlers) = Start(
                 ServiceFolder.Driver("users", this._plugin.Assembly, Echo), ServiceFolder.Driver("groups", this._other.Assembly, Echo));
             await HandleAsync(handlers[0]);
 
@@ -97,7 +97,7 @@ namespace Beryllium.Tests
         public async Task A_resume_uses_the_file_and_the_settings_as_they_are_now()
         {
             string old = Path.Combine(this._other.Folder, "old"), now = Path.Combine(this._other.Folder, "now");
-            (HandlerControl control, List<IFilterHandler> handlers) = Start(ServiceFolder.Driver("users", this._plugin.Assembly, Marking, ("Disposed", old)));
+            (HandlerControl control, List<IDriverHandler> handlers) = Start(ServiceFolder.Driver("users", this._plugin.Assembly, Marking, ("Disposed", old)));
             Assert.Equal(0, (await control.PauseAsync()).ExitCode);
             Assert.True(File.Exists(old));
             this._plugin.Replace();
@@ -115,9 +115,9 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task A_filter_can_get_another_class_from_another_file()
+        public async Task A_driver_can_get_another_class_from_another_file()
         {
-            (HandlerControl control, List<IFilterHandler> handlers) = Start(ServiceFolder.Driver("users", this._plugin.Assembly, Marking, ("Disposed", Path.Combine(this._other.Folder, "old"))));
+            (HandlerControl control, List<IDriverHandler> handlers) = Start(ServiceFolder.Driver("users", this._plugin.Assembly, Marking, ("Disposed", Path.Combine(this._other.Folder, "old"))));
             _ = await control.PauseAsync();
             this._folder!.Drivers[0]!["HandlerAssembly"] = this._other.Assembly;
             this._folder.Drivers[0]!["HandlerClass"] = Echo;
@@ -233,7 +233,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task A_new_handler_that_fails_to_dispose_is_logged_with_its_filter()
+        public async Task A_new_handler_that_fails_to_dispose_is_logged_with_its_driver()
         {
             (HandlerControl control, _) = Start(
                 ServiceFolder.Driver("users", this._plugin.Assembly, Echo), ServiceFolder.Driver("groups", this._other.Assembly, Echo));
@@ -253,7 +253,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task A_new_handler_still_being_disposed_is_named_by_its_own_filter()
+        public async Task A_new_handler_still_being_disposed_is_named_by_its_own_driver()
         {
             await File.WriteAllTextAsync(this._until, "", TestContext.Current.CancellationToken);
             (HandlerControl control, _) = Start(
@@ -262,7 +262,7 @@ namespace Beryllium.Tests
             control.DisposeTimeout = control.UnloadTimeout = TimeSpan.FromMilliseconds(300);
             JsonNode users = this._folder!.Drivers[0]!, groups = this._folder.Drivers[1]!;
             users["HandlerClass"] = Marking;
-            users["Fail"] = "no licence"; // the first filter has no handler to dispose
+            users["Fail"] = "no licence"; // the first driver has no handler to dispose
             groups["HandlerClass"] = Hanging;
             groups["HangIn"] = "dispose";
             groups["Until"] = this._until;
@@ -323,9 +323,9 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task Reordered_filters_keep_their_own_settings()
+        public async Task Reordered_drivers_keep_their_own_settings()
         {
-            (HandlerControl control, List<IFilterHandler> handlers) = Start(
+            (HandlerControl control, List<IDriverHandler> handlers) = Start(
                 ServiceFolder.Driver("users", this._plugin.Assembly, Echo),
                 ServiceFolder.Driver("groups", this._other.Assembly, Marking, ("Disposed", Path.Combine(this._other.Folder, "groups"))));
             _ = await control.PauseAsync();
@@ -342,7 +342,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task A_filter_gone_from_the_settings_refuses_the_resume()
+        public async Task A_driver_gone_from_the_settings_refuses_the_resume()
         {
             (HandlerControl control, _) = Start(
                 ServiceFolder.Driver("users", this._plugin.Assembly, Echo), ServiceFolder.Driver("groups", this._other.Assembly, Echo));
@@ -401,7 +401,7 @@ namespace Beryllium.Tests
             this._folder = new ServiceFolder(ServiceFolder.Driver("users", this._plugin.Assembly, Echo), ServiceFolder.Driver("groups", this._plugin.Assembly, Echo));
             this._host = this._folder.Build();
             HandlerControl control = this._host.Services.GetRequiredService<HandlerControl>();
-            IFilterHandler first = control.Create(this._host.Services.GetRequiredService<BerylliumOptions>().Drivers[0]);
+            IDriverHandler first = control.Create(this._host.Services.GetRequiredService<BerylliumOptions>().Drivers[0]);
 
             Assert.Equal(2, (await control.PauseAsync()).ExitCode);
 

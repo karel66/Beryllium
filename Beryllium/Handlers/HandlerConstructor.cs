@@ -7,9 +7,9 @@ namespace Beryllium.Handlers
     /// <summary>
     /// Picks the constructor of a handler class the service calls, and calls it. The settings validation picks it the same
     /// way, so a class whose constructor asks for something the service does not have stops the service at startup,
-    /// naming the filter, rather than when the monitor starts.
+    /// naming the driver, rather than when the monitor starts.
     /// <para>
-    /// A constructor can be called when the service can give each of its parameters: the filter's section
+    /// A constructor can be called when the service can give each of its parameters: the driver's section
     /// (<c>IConfigurationSection</c>), one of the services a handler may take (<see cref="IsForHandlers"/>), or the
     /// parameter's default value. One whose parameter types do not load is passed over. Of those, the one with the
     /// most parameters is used, or the one marked <see cref="ActivatorUtilitiesConstructorAttribute"/>. ActivatorUtilities

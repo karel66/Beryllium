@@ -5,7 +5,7 @@ namespace Beryllium.API
     /// these (for example a replace gives one Removed change per old value, one for the attribute and one
     /// Added change per new value).
     /// </summary>
-    /// <param name="FilterName">The <c>Name</c> of the filter that reports the change.</param>
+    /// <param name="FilterName">The <c>Name</c> of the driver that reports the change.</param>
     /// <param name="ChangeType">What happened to the entry.</param>
     /// <param name="Dn">The entry's DN, the new one after a rename or move.</param>
     /// <param name="PreviousDn">The DN before a rename or move; otherwise null.</param>
@@ -23,7 +23,7 @@ namespace Beryllium.API
         public string EventType { get; init; } = "";
 
         /// <summary>
-        /// Unique id of this change for its filter, the same when the change is handled again after a restart
+        /// Unique id of this change for its driver, the same when the change is handled again after a restart
         /// (see <see cref="Replayed"/>). Use it, not <see cref="EventId"/>, to recognise repeats.
         /// </summary>
         public required Guid DeliveryId { get; init; }

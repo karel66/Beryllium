@@ -37,7 +37,7 @@ namespace Beryllium.Tests.Integration
         /// <summary>The IntegrationTest settings.</summary>
         public IConfigurationSection Settings { get; }
 
-        /// <summary>The service's settings; the test sets the filters.</summary>
+        /// <summary>The service's settings; the test sets the drivers.</summary>
         public BerylliumOptions Options { get; }
 
         public LdapConnectionFactory Factory { get; }

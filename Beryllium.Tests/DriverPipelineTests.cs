@@ -11,8 +11,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Beryllium.Tests
 {
-    /// <summary>A filter with several workers: events go to a lane by entry DN, so each entry keeps its order.</summary>
-    public sealed class FilterPipelineTests : IDisposable
+    /// <summary>A driver with several workers: events go to a lane by entry DN, so each entry keeps its order.</summary>
+    public sealed class DriverPipelineTests : IDisposable
     {
         private static readonly DriverOptions Users = new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" }, Workers = 4 };
 
@@ -35,12 +35,12 @@ namespace Beryllium.Tests
             new(DirectoryChangeType.Modify, dn, null, new AttributeChange("mail", AttributeChangeKind.Added, [value], []));
 
         [Fact]
-        public void An_event_dropped_by_a_stopping_worker_is_tagged_with_its_filter_not_the_lane()
+        public void An_event_dropped_by_a_stopping_worker_is_tagged_with_its_driver_not_the_lane()
         {
-            // Lines are routed to the filter's trace file by the filter name; "users #2" matches no filter.
+            // Lines are routed to the driver's trace file by the driver name; "users #2" matches no driver.
             using CancellationTokenSource session = new();
             RecordingLogger<EventMonitor> logger = new();
-            using FilterWorker worker = new(Users, new DelegateHandler(), logger, session, lane: 1, lanes: 2);
+            using DriverWorker worker = new(Users, new DelegateHandler(), logger, session, lane: 1, lanes: 2);
             worker.Complete();
 
             worker.Post(ValueEvent("cn=a,ou=users,o=x", "1"), Mail("cn=a,ou=users,o=x", "1"));
@@ -50,11 +50,11 @@ namespace Beryllium.Tests
             Assert.Equal(Users.Name, line.Filter);
         }
 
-        private static FilterPipeline Pipeline(IFilterHandler handler, CancellationTokenSource session, EventSpool? spool = null) =>
+        private static DriverPipeline Pipeline(IDriverHandler handler, CancellationTokenSource session, EventSpool? spool = null) =>
             new(Users, Pausable(handler), NullLogger.Instance, session, spool);
 
         /// <summary>The handler as the service gives it to a pipeline.</summary>
-        private static PausableHandler Pausable(IFilterHandler handler, ILogger? logger = null) =>
+        private static PausableHandler Pausable(IDriverHandler handler, ILogger? logger = null) =>
             handler as PausableHandler ?? new(Users.Name, handler, logger ?? NullLogger.Instance) { EarlierTimeout = TimeSpan.FromMilliseconds(100) };
 
         /// <summary>Entries that land on different lanes, so the test does not depend on what the hash happens to pick.</summary>
@@ -64,14 +64,14 @@ namespace Beryllium.Tests
             for (int i = 1; ; i++)
             {
                 string b = $"cn=user{i},ou=users,o=x";
-                if (FilterPipeline.LaneOf(b, Users.Workers) != FilterPipeline.LaneOf(a, Users.Workers))
+                if (DriverPipeline.LaneOf(b, Users.Workers) != DriverPipeline.LaneOf(a, Users.Workers))
                 {
                     return (a, b);
                 }
             }
         }
 
-        private static void CompleteAndJoin(FilterPipeline pipeline)
+        private static void CompleteAndJoin(DriverPipeline pipeline)
         {
             pipeline.Complete();
             Assert.True(pipeline.Completion.Within(TimeSpan.FromSeconds(10)));
@@ -83,7 +83,7 @@ namespace Beryllium.Tests
             using CancellationTokenSource stop = new();
             RecordingLogger<EventMonitor> logger = new();
             StuckHandler handler = new();
-            FilterPipeline pipeline = new(Users, Pausable(handler, logger), logger, stop);
+            DriverPipeline pipeline = new(Users, Pausable(handler, logger), logger, stop);
             pipeline.Start();
             pipeline.Post(ValueEvent("cn=a,ou=users,o=x", "1"), Mail("cn=a,ou=users,o=x", "1"));
             await handler.Inside.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
@@ -117,13 +117,13 @@ namespace Beryllium.Tests
             using CancellationTokenSource stop = new();
             RecordingLogger<EventMonitor> logger = new();
 
-            await new FilterPipeline(Users, Pausable(new AsyncDisposableHandler { Error = new InvalidOperationException("dispose failed") }, logger), logger, stop).DisposeAsync();
+            await new DriverPipeline(Users, Pausable(new AsyncDisposableHandler { Error = new InvalidOperationException("dispose failed") }, logger), logger, stop).DisposeAsync();
 
             LogLine line = Assert.Single(logger.Lines);
             Assert.Equal(("dispose failed", Users.Name), (line.Exception?.Message, line.Filter));
         }
 
-        private sealed class AsyncDisposableHandler : IFilterHandler
+        private sealed class AsyncDisposableHandler : IDriverHandler
         {
             public Exception? Error { get; init; }
 
@@ -148,9 +148,9 @@ namespace Beryllium.Tests
         {
             using CancellationTokenSource stop = new();
             StuckHandler old = new();
-            DisposableFilterHandler now = new();
+            DisposableDriverHandler now = new();
             PausableHandler handler = new(Users.Name, old, NullLogger.Instance) { EarlierTimeout = TimeSpan.FromMilliseconds(100) };
-            FilterPipeline pipeline = Pipeline(handler, stop);
+            DriverPipeline pipeline = Pipeline(handler, stop);
             pipeline.Start();
             pipeline.Post(ValueEvent("cn=a,ou=users,o=x", "1"), Mail("cn=a,ou=users,o=x", "1"));
             await old.Inside.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
@@ -166,7 +166,7 @@ namespace Beryllium.Tests
             await pipeline.Completion.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         }
 
-        private sealed class StuckHandler : IFilterHandler
+        private sealed class StuckHandler : IDriverHandler
         {
             public TaskCompletionSource Inside { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -190,12 +190,12 @@ namespace Beryllium.Tests
         [Fact]
         public void The_lane_depends_only_on_the_normalized_DN()
         {
-            int lane = FilterPipeline.LaneOf("cn=Nicole,ou=Users,o=x", 4);
+            int lane = DriverPipeline.LaneOf("cn=Nicole,ou=Users,o=x", 4);
             Assert.InRange(lane, 0, 3);
-            Assert.Equal(lane, FilterPipeline.LaneOf("CN=nicole, OU=users, O=X", 4));
-            Assert.Equal(0, FilterPipeline.LaneOf("cn=nicole,ou=users,o=x", 1));
+            Assert.Equal(lane, DriverPipeline.LaneOf("CN=nicole, OU=users, O=X", 4));
+            Assert.Equal(0, DriverPipeline.LaneOf("cn=nicole,ou=users,o=x", 1));
             // Many entries spread over all lanes.
-            Assert.Equal(4, Enumerable.Range(0, 100).Select(i => FilterPipeline.LaneOf($"cn=u{i},ou=users,o=x", 4)).Distinct().Count());
+            Assert.Equal(4, Enumerable.Range(0, 100).Select(i => DriverPipeline.LaneOf($"cn=u{i},ou=users,o=x", 4)).Distinct().Count());
         }
 
         [Fact]
@@ -221,7 +221,7 @@ namespace Beryllium.Tests
             });
 
             using CancellationTokenSource session = new();
-            FilterPipeline pipeline = Pipeline(handler, session);
+            DriverPipeline pipeline = Pipeline(handler, session);
             pipeline.Start();
             foreach (string value in new[] { "1", "2", "3", "4", "5" })
             {
@@ -245,7 +245,7 @@ namespace Beryllium.Tests
                 EventSpool spool = store.For("");
                 // Saved by a session whose workers never ran.
                 using CancellationTokenSource first = new();
-                FilterPipeline pipeline = Pipeline(new DelegateHandler(), first, spool);
+                DriverPipeline pipeline = Pipeline(new DelegateHandler(), first, spool);
                 pipeline.Post(ValueEvent(a, "1"), Mail(a, "1"));
                 pipeline.Post(ValueEvent(b, "1"), Mail(b, "1"));
                 pipeline.Post(ValueEvent(a, "2"), Mail(a, "2"));
@@ -261,11 +261,11 @@ namespace Beryllium.Tests
                 return Task.CompletedTask;
             });
             using CancellationTokenSource next = new();
-            FilterPipeline nextPipeline = Pipeline(handler, next, reopened);
+            DriverPipeline nextPipeline = Pipeline(handler, next, reopened);
             Assert.Equal(3, nextPipeline.RestorePending());
             // Each entry's events wait on its own lane.
-            Assert.Equal(2, nextPipeline.Workers[FilterPipeline.LaneOf(a, Users.Workers)].Pending);
-            Assert.Equal(1, nextPipeline.Workers[FilterPipeline.LaneOf(b, Users.Workers)].Pending);
+            Assert.Equal(2, nextPipeline.Workers[DriverPipeline.LaneOf(a, Users.Workers)].Pending);
+            Assert.Equal(1, nextPipeline.Workers[DriverPipeline.LaneOf(b, Users.Workers)].Pending);
             nextPipeline.Start();
             nextPipeline.Post(ValueEvent(a, "3"), Mail(a, "3"));
             CompleteAndJoin(nextPipeline);
@@ -283,13 +283,13 @@ namespace Beryllium.Tests
         [InlineData("groupOfNames", false)]
         [InlineData("", false)]
         [InlineData(null, false)] // a ChangePassword event names no class
-        public void Only_events_naming_one_of_the_filters_object_classes_are_taken(string? objectClass, bool taken)
+        public void Only_events_naming_one_of_the_drivers_object_classes_are_taken(string? objectClass, bool taken)
         {
             const string dn = "cn=a,ou=users,o=x";
             DriverOptions driver = new() { Name = "users", Filter = { BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson", "Person"] } };
             using CancellationTokenSource session = new();
 
-            Assert.Equal(taken, new FilterPipeline(driver, Pausable(new DelegateHandler()), NullLogger.Instance, session).Accepts(Mail(dn, "1"), objectClass));
+            Assert.Equal(taken, new DriverPipeline(driver, Pausable(new DelegateHandler()), NullLogger.Instance, session).Accepts(Mail(dn, "1"), objectClass));
             Assert.True(Pipeline(new DelegateHandler(), session).Accepts(Mail(dn, "1"), objectClass)); // no classes: every entry
         }
 

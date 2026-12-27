@@ -40,7 +40,7 @@ namespace Beryllium.Logging
             "[" + string.Join(", ", values.Select(static v => ForLog(v.Length > MaxValueLength ? v[..MaxValueLength] + "…" : v))) + "]";
 
         /// <summary>
-        /// A value as it goes into a log line: anyone who can change an attribute in a filter's scope chooses its value, and
+        /// A value as it goes into a log line: anyone who can change an attribute in a driver's scope chooses its value, and
         /// the log writes message text as it is, so a line break in a value would start a line that looks like the
         /// service's own. CR and LF become <c>\r</c> and <c>\n</c>, other line breaks and control characters (but tab)
         /// <c>\uXXXX</c>, and a backslash is doubled, so the escapes cannot be mistaken for the value's own text.

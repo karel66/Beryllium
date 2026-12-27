@@ -4,7 +4,7 @@ using Beryllium.Handlers;
 namespace Beryllium.Tests.Doubles
 {
     /// <summary>Collects every change the monitor reports, so a test can wait for a specific one.</summary>
-    internal sealed class CapturingHandler : IFilterHandler
+    internal sealed class CapturingHandler : IDriverHandler
     {
         private readonly List<DirectoryChangeEvent> _received = [];
         private readonly HashSet<int> _taken = []; // places in _received that a wait has returned

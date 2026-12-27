@@ -8,9 +8,9 @@ namespace Beryllium.Ldap
     /// <summary>
     /// Bound LDAP connections for the one account Beryllium writes as (<see cref="BerylliumOptions.WriterAccount"/>, with
     /// a password), so write-back does not open, secure and bind a connection for every change. One pool serves the
-    /// whole service (a singleton), and all filters share its connections.
+    /// whole service (a singleton), and all drivers share its connections.
     /// <list type="bullet">
-    /// <item>The pool has at most as many connections as all filters have workers together, up to
+    /// <item>The pool has at most as many connections as all drivers have workers together, up to
     /// <see cref="LdapPoolOptions.MaxConnections"/>; more callers wait for one to be free. Each caller has its
     /// connection to itself until it returns, so one event's records go over one connection, in order.</item>
     /// <item>Connections are opened when first needed. eDirectory, firewalls and load balancers drop idle connections
@@ -85,7 +85,7 @@ namespace Beryllium.Ldap
             {
                 this._dn = options.WriterDn!;
                 this._credentials = options.WriterAccount!;
-                // Every worker of every filter may be writing back at the same time.
+                // Every worker of every driver may be writing back at the same time.
                 this._maxSize = Math.Clamp(options.Drivers.Sum(static f => f.Workers), 1, options.Pool.MaxConnections);
             }
             this._slots = new SemaphoreSlim(Math.Max(1, this._maxSize), Math.Max(1, this._maxSize));

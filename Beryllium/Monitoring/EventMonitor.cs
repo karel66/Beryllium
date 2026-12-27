@@ -11,12 +11,12 @@ namespace Beryllium.Monitoring
     /// Reports eDirectory events as they arrive, one change per event. The only state is the queue of events not
     /// handled yet, kept on disk (see below).
     ///
-    /// One event stream serves all filters: <see cref="EventDispatcher"/> hands each event to those that take it. A filter's
-    /// delivery workers (<see cref="FilterPipeline"/>, one by default) call its handler, so filters are delivered in
-    /// parallel and a slow handler does not hold up the others. Within a filter, changes to one entry are handled one at a
-    /// time in event order (with one worker, all changes are); across filters there is no ordering.
+    /// One event stream serves all drivers: <see cref="EventDispatcher"/> hands each event to those that take it. A driver's
+    /// delivery workers (<see cref="DriverPipeline"/>, one by default) call its handler, so drivers are delivered in
+    /// parallel and a slow handler does not hold up the others. Within a driver, changes to one entry are handled one at a
+    /// time in event order (with one worker, all changes are); across drivers there is no ordering.
     ///
-    /// With <see cref="BerylliumOptions.PersistPendingEvents"/>, every event a filter takes is saved to disk
+    /// With <see cref="BerylliumOptions.PersistPendingEvents"/>, every event a driver takes is saved to disk
     /// (<see cref="EventSpool"/>) until its handler has run, so events that were queued when the service stopped are
     /// handled after the next start, before new ones. A session is only the stream: the delivery workers and handlers run
     /// from startup to shutdown, so a reconnect neither interrupts a handler nor waits for one. A pause of the handlers
@@ -31,7 +31,7 @@ namespace Beryllium.Monitoring
 
         private readonly BerylliumOptions _options;
         private readonly LdapConnectionFactory _connectionFactory;
-        private readonly IFilterHandlerFactory _handlerFactory;
+        private readonly IDriverHandlerFactory _handlerFactory;
         private readonly ILogger _logger;
         private readonly TimeProvider _time;
         private readonly BerylliumMetrics? _metrics;
@@ -39,7 +39,7 @@ namespace Beryllium.Monitoring
         private DateTimeOffset? _gapStart;
 
         /// <summary>
-        /// Completes when the first session is listening: the event subscription is active and every filter's
+        /// Completes when the first session is listening: the event subscription is active and every driver's
         /// worker is running, so any change made from now on is reported.
         /// </summary>
         public Task Ready => this._ready.Task;
@@ -51,7 +51,7 @@ namespace Beryllium.Monitoring
         public EventMonitor(
             BerylliumOptions options,
             LdapConnectionFactory connectionFactory,
-            IFilterHandlerFactory handlerFactory,
+            IDriverHandlerFactory handlerFactory,
             ILogger<EventMonitor> logger,
             BerylliumMetrics? metrics = null,
             TimeProvider? time = null)
@@ -89,7 +89,7 @@ namespace Beryllium.Monitoring
         {
             SpoolStore? store = null;
             using CancellationTokenSource workerStop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            List<FilterPipeline> pipelines = [];
+            List<DriverPipeline> pipelines = [];
             try
             {
                 store = OpenStore();
@@ -101,8 +101,8 @@ namespace Beryllium.Monitoring
 
                 CreatePipelines(store, pipelines, workerStop);
                 RestorePending(pipelines);
-                this._metrics?.TrackFilters(pipelines);
-                foreach (FilterPipeline pipeline in pipelines)
+                this._metrics?.TrackDrivers(pipelines);
+                foreach (DriverPipeline pipeline in pipelines)
                 {
                     pipeline.Start();
                 }
@@ -118,7 +118,7 @@ namespace Beryllium.Monitoring
                 try
                 {
                     await StopPipelinesAsync(pipelines, workerStop);
-                    this._metrics?.UntrackFilters();
+                    this._metrics?.UntrackDrivers();
                     this._metrics?.UntrackSpool();
                 }
                 finally
@@ -130,16 +130,16 @@ namespace Beryllium.Monitoring
         }
 
         /// <summary>
-        /// One pipeline per filter, with its handler and workers, for the lifetime of the monitor: a reconnect neither
+        /// One pipeline per driver, with its handler and workers, for the lifetime of the monitor: a reconnect neither
         /// interrupts a handler nor waits for one. Added to <paramref name="pipelines"/> one by one, so those already made
         /// are disposed if a later handler cannot be created.
         /// </summary>
-        private void CreatePipelines(SpoolStore? store, List<FilterPipeline> pipelines, CancellationTokenSource workerStop)
+        private void CreatePipelines(SpoolStore? store, List<DriverPipeline> pipelines, CancellationTokenSource workerStop)
         {
             foreach (DriverOptions driver in this._options.Drivers)
             {
                 PausableHandler handler = this._handlerFactory.Create(driver);
-                pipelines.Add(new FilterPipeline(driver, handler, this._logger, workerStop, store?.For(driver.Name), this._time));
+                pipelines.Add(new DriverPipeline(driver, handler, this._logger, workerStop, store?.For(driver.Name), this._time));
                 this._logger.LogInformation("[{Filter}] Handled by {Handler}", driver.Name, handler.Name);
             }
         }
@@ -148,9 +148,9 @@ namespace Beryllium.Monitoring
         /// Queues the events left by the last run, ahead of any new one, once every handler is created. They are handled
         /// even while eDirectory cannot be reached.
         /// </summary>
-        private void RestorePending(List<FilterPipeline> pipelines)
+        private void RestorePending(List<DriverPipeline> pipelines)
         {
-            foreach (FilterPipeline pipeline in pipelines)
+            foreach (DriverPipeline pipeline in pipelines)
             {
                 int restored = pipeline.RestorePending();
                 if (restored > 0)
@@ -205,7 +205,7 @@ namespace Beryllium.Monitoring
         }
 
         /// <summary>
-        /// The pending-events database, or null when events are not persisted. Warns about events of filters no longer
+        /// The pending-events database, or null when events are not persisted. Warns about events of drivers no longer
         /// configured, which are not handled.
         /// </summary>
         private SpoolStore? OpenStore()
@@ -221,17 +221,17 @@ namespace Beryllium.Monitoring
             this._logger.LogInformation("Events not handled yet are kept in {Path}", store.DatabasePath);
 
             HashSet<string> configured = this._options.Drivers.Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
-            foreach ((string filterName, (int pending, int poison)) in store.Counts())
+            foreach ((string driverName, (int pending, int poison)) in store.Counts())
             {
-                if (!configured.Contains(filterName) && pending > 0)
+                if (!configured.Contains(driverName) && pending > 0)
                 {
                     this._logger.LogWarning("{Count} events of driver \"{Filter}\", which is no longer configured, are kept in {Path} and not handled",
-                        pending, filterName, store.DatabasePath);
+                        pending, driverName, store.DatabasePath);
                 }
 
                 if (poison > 0)
                 {
-                    this._logger.LogWarning("[{Filter}] {Count} events are set aside in the poison_events table of {Path}", filterName, poison, store.DatabasePath);
+                    this._logger.LogWarning("[{Filter}] {Count} events are set aside in the poison_events table of {Path}", driverName, poison, store.DatabasePath);
                 }
             }
             return store;
@@ -310,25 +310,25 @@ namespace Beryllium.Monitoring
         }
 
         /// <summary>
-        /// Stops the filters when the service stops: their workers are cancelled at once (the events they had stay on disk
+        /// Stops the drivers when the service stops: their workers are cancelled at once (the events they had stay on disk
         /// for the next run), then waited for, all together, up to <see cref="CancelTimeout"/>.
         /// </summary>
-        private async Task StopPipelinesAsync(List<FilterPipeline> pipelines, CancellationTokenSource workerStop)
+        private async Task StopPipelinesAsync(List<DriverPipeline> pipelines, CancellationTokenSource workerStop)
         {
-            foreach (FilterPipeline pipeline in pipelines)
+            foreach (DriverPipeline pipeline in pipelines)
             {
                 pipeline.Complete();
             }
 
             if (!this._options.PersistPendingEvents)
             {
-                foreach (FilterWorker worker in pipelines.SelectMany(static p => p.Workers))
+                foreach (DriverWorker worker in pipelines.SelectMany(static p => p.Workers))
                 {
                     int dropped = worker.Pending + worker.InFlight;
                     if (dropped > 0)
                     {
                         this._logger.LogWarning("[{Filter}] Service stopping: {Count} queued or unfinished events of {Worker} are dropped (PersistPendingEvents is off)",
-                            worker.FilterName, dropped, worker.Name);
+                            worker.DriverName, dropped, worker.Name);
                     }
                 }
             }
@@ -340,10 +340,10 @@ namespace Beryllium.Monitoring
             }
             catch (TimeoutException)
             {
-                foreach (FilterWorker worker in pipelines.SelectMany(static p => p.Workers).Where(static w => w.IsAlive))
+                foreach (DriverWorker worker in pipelines.SelectMany(static p => p.Workers).Where(static w => w.IsAlive))
                 {
                     this._logger.LogError("[{Filter}] Worker {Name} still running {TimeoutSeconds} s after cancellation; its handler ignores the cancellation token",
-                        worker.FilterName, worker.Name, this.CancelTimeout.TotalSeconds);
+                        worker.DriverName, worker.Name, this.CancelTimeout.TotalSeconds);
                 }
             }
 

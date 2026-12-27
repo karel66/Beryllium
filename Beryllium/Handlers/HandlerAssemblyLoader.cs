@@ -7,11 +7,11 @@ using Beryllium.Options;
 namespace Beryllium.Handlers
 {
     /// <summary>
-    /// Finds a filter's handler class (<see cref="DriverOptions.HandlerClass"/>) in its assembly
+    /// Finds a driver's handler class (<see cref="DriverOptions.HandlerClass"/>) in its assembly
     /// (<see cref="DriverOptions.HandlerAssembly"/>). Each assembly file is loaded once, into a load context of its own
     /// (<see cref="HandlerLoadContext"/>), so handlers can bring their own dependencies without clashing with each other or
-    /// with the service. The settings validation and the filters use the same instance, so the class checked at startup is
-    /// the class the filters create. A pause of the handlers unloads them all (<see cref="Unload"/>); what is asked for after
+    /// with the service. The settings validation and the drivers use the same instance, so the class checked at startup is
+    /// the class the drivers create. A pause of the handlers unloads them all (<see cref="Unload"/>); what is asked for after
     /// that is loaded anew.
     /// </summary>
     public sealed class HandlerAssemblyLoader

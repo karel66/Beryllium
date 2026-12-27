@@ -3,8 +3,8 @@ using Beryllium.Handlers;
 
 namespace Beryllium.Tests.Doubles
 {
-    /// <summary>A filter handler that runs <paramref name="handle"/> for each change; without one it does nothing.</summary>
-    internal sealed class DelegateHandler(Func<DirectoryChangeEvent, CancellationToken, Task>? handle = null) : IFilterHandler
+    /// <summary>A driver handler that runs <paramref name="handle"/> for each change; without one it does nothing.</summary>
+    internal sealed class DelegateHandler(Func<DirectoryChangeEvent, CancellationToken, Task>? handle = null) : IDriverHandler
     {
         private int _calls;
 

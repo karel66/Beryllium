@@ -5,7 +5,7 @@ namespace Beryllium.Diagnostics
     /// <summary>
     /// Beryllium's metrics (meter <c>Beryllium</c>), for dotnet-counters, dotnet-monitor or OpenTelemetry
     /// (<see cref="Options.MetricsOptions"/>), so the service can be watched without reading its log or running
-    /// <c>--pending</c>. Tags: <c>filter</c> (the filter's name) and <c>outcome</c>.
+    /// <c>--pending</c>. Tags: <c>filter</c> (the driver's name) and <c>outcome</c>.
     /// <list type="bullet">
     /// <item><c>beryllium.stream.connected</c>: 1 while an event stream is open, 0 otherwise (reconnecting, stopped).</item>
     /// <item><c>beryllium.stream.idle</c> (s): time since the last event was read, or since the stream opened; only
@@ -13,24 +13,24 @@ namespace Beryllium.Diagnostics
     /// <item><c>beryllium.stream.events</c>: events read from eDirectory.</item>
     /// <item><c>beryllium.stream.sessions</c> / <c>beryllium.stream.failures</c>: streams opened, and sessions that
     /// ended with an error (each is followed by a reconnect).</item>
-    /// <item><c>beryllium.delivery.queue.depth</c> (per filter): events waiting for delivery in memory.</item>
-    /// <item><c>beryllium.spool.pending</c> / <c>beryllium.spool.poison</c> (per filter): rows in pending.db, the same
+    /// <item><c>beryllium.delivery.queue.depth</c> (per driver): events waiting for delivery in memory.</item>
+    /// <item><c>beryllium.spool.pending</c> / <c>beryllium.spool.poison</c> (per driver): rows in pending.db, the same
     /// numbers as <c>--pending</c>; read at most every <see cref="SpoolCacheTime"/>.</item>
-    /// <item><c>beryllium.handler.duration</c> (s, per filter, outcome): one call of the filter's handler. Outcomes:
+    /// <item><c>beryllium.handler.duration</c> (s, per driver, outcome): one call of the driver's handler. Outcomes:
     /// <c>success</c>, <c>retry</c> (it threw <c>TransientHandlerException</c>), <c>failed</c> (any other exception).</item>
-    /// <item><c>beryllium.handler.retries</c> (per filter): calls made again after a transient failure, counted when the
+    /// <item><c>beryllium.handler.retries</c> (per driver): calls made again after a transient failure, counted when the
     /// wait ends.</item>
-    /// <item><c>beryllium.handler.dropped</c> (per filter): events dropped because the handler failed with an exception that
+    /// <item><c>beryllium.handler.dropped</c> (per driver): events dropped because the handler failed with an exception that
     /// is not transient.</item>
-    /// <item><c>beryllium.delivery.lag</c> (s, per filter): from the moment the service read the event to its delivery,
+    /// <item><c>beryllium.delivery.lag</c> (s, per driver): from the moment the service read the event to its delivery,
     /// including any time it spent pending across restarts.</item>
     /// <item><c>beryllium.ldap.pool.connections</c> (per <c>account</c> and <c>state</c>: <c>busy</c>, <c>idle</c>): open
     /// connections of the write-back pool (<see cref="IPoolGauge"/>).</item>
     /// <item><c>beryllium.ldap.pool.reconnects</c> (per account and <c>reason</c>: <c>connection-error</c>, <c>stale</c>):
     /// pooled connections found broken and replaced.</item>
-    /// <item><c>beryllium.writeback.records</c> (per filter, <c>change_type</c> and outcome: <c>applied</c>, <c>failed</c>):
+    /// <item><c>beryllium.writeback.records</c> (per driver, <c>change_type</c> and outcome: <c>applied</c>, <c>failed</c>):
     /// records a handler returned.</item>
-    /// <item><c>beryllium.writeback.refused</c> (per filter and <c>reason</c>: <c>no-password</c>):
+    /// <item><c>beryllium.writeback.refused</c> (per driver and <c>reason</c>: <c>no-password</c>):
     /// responses whose records were not applied at all.</item>
     /// </list>
     /// </summary>
@@ -66,7 +66,7 @@ namespace Beryllium.Diagnostics
 
         private volatile bool _connected;
         private volatile bool _handlersPaused;
-        private volatile IReadOnlyList<IQueueGauge>? _filters;
+        private volatile IReadOnlyList<IQueueGauge>? _drivers;
         private volatile SpoolSource? _spool;
         private long _lastActivity; // TimeProvider timestamp of the last event read, or of the stream opening
 
@@ -96,21 +96,21 @@ namespace Beryllium.Diagnostics
             this._failures = this._meter.CreateCounter<long>("beryllium.stream.failures", "{session}", "Sessions that ended with an error; each is followed by a reconnect.");
 
             _ = this._meter.CreateObservableUpDownCounter("beryllium.delivery.queue.depth", ObserveDeliveryQueues, "{event}",
-                "Events waiting in memory for delivery, per filter.");
+                "Events waiting in memory for delivery, per driver.");
             _ = this._meter.CreateObservableUpDownCounter("beryllium.spool.pending", () => ObserveSpool(poison: false), "{event}",
-                "Events kept in pending.db until delivered, per filter.");
+                "Events kept in pending.db until delivered, per driver.");
             _ = this._meter.CreateObservableUpDownCounter("beryllium.spool.poison", () => ObserveSpool(poison: true), "{event}",
-                "Events set aside in the poison_events table of pending.db, per filter.");
+                "Events set aside in the poison_events table of pending.db, per driver.");
 
             _ = this._meter.CreateObservableGauge("beryllium.handlers.paused", () => this._handlersPaused ? 1 : 0, "{pause}",
                 "1 while the handlers are paused (--pause) and changes are only queued, else 0.");
             this._handlerDuration = this._meter.CreateHistogram("beryllium.handler.duration", "s",
-                "Duration of one call of the filter's handler, per filter and outcome.", tags: null,
+                "Duration of one call of the driver's handler, per driver and outcome.", tags: null,
                 advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = DurationBuckets });
             this._retries = this._meter.CreateCounter<long>("beryllium.handler.retries", "{attempt}", "Handler calls made again after a transient failure.");
             this._dropped = this._meter.CreateCounter<long>("beryllium.handler.dropped", "{event}", "Events dropped because the handler failed for good.");
             this._lag = this._meter.CreateHistogram("beryllium.delivery.lag", "s",
-                "Time from reading an event to delivering it, per filter.", tags: null,
+                "Time from reading an event to delivering it, per driver.", tags: null,
                 advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = LagBuckets });
 
             _ = this._meter.CreateObservableUpDownCounter("beryllium.ldap.pool.connections", ObservePool, "{connection}",
@@ -118,19 +118,19 @@ namespace Beryllium.Diagnostics
             this._poolReconnects = this._meter.CreateCounter<long>("beryllium.ldap.pool.reconnects", "{connection}",
                 "Pooled LDAP connections found broken and replaced, per account and reason.");
             this._writeBackRecords = this._meter.CreateCounter<long>("beryllium.writeback.records", "{record}",
-                "Records from handlers, per filter, change type and outcome (applied, failed).");
+                "Records from handlers, per driver, change type and outcome (applied, failed).");
             this._writeBackRefused = this._meter.CreateCounter<long>("beryllium.writeback.refused", "{response}",
-                "Handler responses whose records were not applied at all, per filter and reason.");
+                "Handler responses whose records were not applied at all, per driver and reason.");
         }
 
         /// <summary>The meter the instruments belong to (tests listen to this one only).</summary>
         internal Meter Meter => this._meter;
 
-        /// <summary>The pending-events database and the filters to report (0 when they have no rows).</summary>
-        private sealed class SpoolSource(Func<Dictionary<string, (int Pending, int Poison)>?> readCounts, IReadOnlyList<string> filters)
+        /// <summary>The pending-events database and the drivers to report (0 when they have no rows).</summary>
+        private sealed class SpoolSource(Func<Dictionary<string, (int Pending, int Poison)>?> readCounts, IReadOnlyList<string> drivers)
         {
             public Func<Dictionary<string, (int Pending, int Poison)>?> ReadCounts { get; } = readCounts;
-            public IReadOnlyList<string> Filters { get; } = filters;
+            public IReadOnlyList<string> Drivers { get; } = drivers;
             public readonly Lock Gate = new();
             public long LastReadTimestamp;
             public bool HasCachedCounts; // LastReadTimestamp is set: Counts holds the counts, or null when the read failed
@@ -166,23 +166,23 @@ namespace Beryllium.Diagnostics
                 : [new Measurement<double>(this._time.GetElapsedTime(Volatile.Read(ref this._lastActivity)).TotalSeconds)];
         }
 
-        /// <summary>The filters' delivery queues, reported from startup to shutdown: the workers keep running across reconnects.</summary>
-        internal void TrackFilters(IReadOnlyList<IQueueGauge> filters) => this._filters = filters;
+        /// <summary>The drivers' delivery queues, reported from startup to shutdown: the workers keep running across reconnects.</summary>
+        internal void TrackDrivers(IReadOnlyList<IQueueGauge> drivers) => this._drivers = drivers;
 
-        internal void UntrackFilters() => this._filters = null;
+        internal void UntrackDrivers() => this._drivers = null;
 
         private IEnumerable<Measurement<int>> ObserveDeliveryQueues() =>
-            this._filters is { } filters ? [.. filters.Select(f => new Measurement<int>(f.Pending, FilterTag(f.Name)))] : [];
+            this._drivers is { } drivers ? [.. drivers.Select(f => new Measurement<int>(f.Pending, DriverTag(f.Name)))] : [];
 
         // ---- Pending-events database ----
 
         /// <summary>
-        /// Reports the counts of pending.db for these filters (and any other it holds). <paramref name="readCounts"/> reads
+        /// Reports the counts of pending.db for these drivers (and any other it holds). <paramref name="readCounts"/> reads
         /// them (null: no database yet), waiting at most <see cref="SpoolBusyTimeout"/> for a busy database; it is called at
         /// most every <see cref="SpoolCacheTime"/>.
         /// </summary>
-        internal void TrackSpool(Func<Dictionary<string, (int Pending, int Poison)>?> readCounts, IEnumerable<string> filters) =>
-            this._spool = new SpoolSource(readCounts, [.. filters]);
+        internal void TrackSpool(Func<Dictionary<string, (int Pending, int Poison)>?> readCounts, IEnumerable<string> drivers) =>
+            this._spool = new SpoolSource(readCounts, [.. drivers]);
 
         internal void UntrackSpool() => this._spool = null;
 
@@ -216,22 +216,22 @@ namespace Beryllium.Diagnostics
             }
             return counts is null
                 ? []
-                : [.. spool.Filters.Concat(counts.Keys).Distinct(StringComparer.Ordinal).Select(f => new Measurement<int>(poison ? counts.GetValueOrDefault(f).Poison : counts.GetValueOrDefault(f).Pending, FilterTag(f)))];
+                : [.. spool.Drivers.Concat(counts.Keys).Distinct(StringComparer.Ordinal).Select(f => new Measurement<int>(poison ? counts.GetValueOrDefault(f).Poison : counts.GetValueOrDefault(f).Pending, DriverTag(f)))];
         }
 
         // ---- Delivery to the handlers ----
 
-        /// <summary>One call of a filter's handler ended.</summary>
-        internal void HandlerEnded(string filterName, string outcome, TimeSpan duration) =>
-            this._handlerDuration.Record(duration.TotalSeconds, FilterTag(filterName), new KeyValuePair<string, object?>("outcome", outcome));
+        /// <summary>One call of a driver's handler ended.</summary>
+        internal void HandlerEnded(string driverName, string outcome, TimeSpan duration) =>
+            this._handlerDuration.Record(duration.TotalSeconds, DriverTag(driverName), new KeyValuePair<string, object?>("outcome", outcome));
 
-        internal void Retrying(string filterName) => this._retries.Add(1, FilterTag(filterName));
+        internal void Retrying(string driverName) => this._retries.Add(1, DriverTag(driverName));
 
-        internal void Dropped(string filterName) => this._dropped.Add(1, FilterTag(filterName));
+        internal void Dropped(string driverName) => this._dropped.Add(1, DriverTag(driverName));
 
         /// <summary>An event was delivered; <paramref name="detectedAt"/> is when the service read it.</summary>
-        internal void Delivered(string filterName, DateTimeOffset detectedAt) =>
-            this._lag.Record(Math.Max(0, (this._time.GetUtcNow() - detectedAt).TotalSeconds), FilterTag(filterName));
+        internal void Delivered(string driverName, DateTimeOffset detectedAt) =>
+            this._lag.Record(Math.Max(0, (this._time.GetUtcNow() - detectedAt).TotalSeconds), DriverTag(driverName));
 
         // ---- Write-back ----
 
@@ -255,18 +255,18 @@ namespace Beryllium.Diagnostics
         internal void PoolReconnected(string account, string reason) =>
             this._poolReconnects.Add(1, new KeyValuePair<string, object?>("account", account), new KeyValuePair<string, object?>("reason", reason));
 
-        internal void WriteBackRecords(string filterName, string changeType, string outcome, int count = 1)
+        internal void WriteBackRecords(string driverName, string changeType, string outcome, int count = 1)
         {
             if (count > 0)
             {
-                this._writeBackRecords.Add(count, FilterTag(filterName), new("change_type", changeType), new("outcome", outcome));
+                this._writeBackRecords.Add(count, DriverTag(driverName), new("change_type", changeType), new("outcome", outcome));
             }
         }
 
-        internal void WriteBackRefused(string filterName, string reason) =>
-            this._writeBackRefused.Add(1, FilterTag(filterName), new KeyValuePair<string, object?>("reason", reason));
+        internal void WriteBackRefused(string driverName, string reason) =>
+            this._writeBackRefused.Add(1, DriverTag(driverName), new KeyValuePair<string, object?>("reason", reason));
 
-        private static KeyValuePair<string, object?> FilterTag(string filterName) => new("filter", filterName);
+        private static KeyValuePair<string, object?> DriverTag(string driverName) => new("filter", driverName);
 
         public void Dispose()
         {

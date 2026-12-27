@@ -23,17 +23,17 @@ namespace Beryllium.Logging
         public static string ResolveDirectory(FileLoggingOptions options, string baseDirectory) =>
             Path.GetFullPath(Environment.ExpandEnvironmentVariables(options.Directory.Trim()), baseDirectory);
 
-        /// <summary>The log property that names the filter a line is about; every filter's lines carry it (<c>[{Filter}]</c>).</summary>
+        /// <summary>The log property that names the driver a line is about; every driver's lines carry it (<c>[{Filter}]</c>).</summary>
         public const string FilterProperty = "Filter";
 
         /// <summary>
         /// Creates the file logger, plus one trace file per entry of <paramref name="traces"/> that gets a copy of the lines
-        /// whose <see cref="FilterProperty"/> is that filter. Throws if the settings are invalid or a folder can't be
-        /// written, so the service fails to start instead of running without logs. Two filters writing one file, or a
-        /// filter writing the main log, would have two writers rolling the same file, so those are refused too.
+        /// whose <see cref="FilterProperty"/> is that driver. Throws if the settings are invalid or a folder can't be
+        /// written, so the service fails to start instead of running without logs. Two drivers writing one file, or a
+        /// driver writing the main log, would have two writers rolling the same file, so those are refused too.
         /// </summary>
         public static Logger CreateLogger(FileLoggingOptions options, string baseDirectory, bool writeToConsole,
-            IReadOnlyList<FilterTraceFile>? traces = null)
+            IReadOnlyList<DriverTraceFile>? traces = null)
         {
             List<string> problems = [.. options.Problems()];
             if (problems.Count > 0)
@@ -44,7 +44,7 @@ namespace Beryllium.Logging
             string directory = ResolveDirectory(options, baseDirectory);
             EnsureWritable(directory);
             string mainLog = Path.Combine(directory, FileName(options.RollingInterval));
-            List<(FilterTraceFile Trace, string Path)> traceFiles = ResolveTraces(traces ?? [], directory, mainLog);
+            List<(DriverTraceFile Trace, string Path)> traceFiles = ResolveTraces(traces ?? [], directory, mainLog);
 
             LoggerConfiguration config = new LoggerConfiguration()
                 .MinimumLevel.Is(options.MinimumLevel)
@@ -53,10 +53,10 @@ namespace Beryllium.Logging
                 .MinimumLevel.Override("Microsoft.Hosting.Lifetime", AtLeast(options.MinimumLevel, LogEventLevel.Information));
             _ = RollingFile(config.WriteTo, mainLog, options);
 
-            foreach ((FilterTraceFile trace, string path) in traceFiles)
+            foreach ((DriverTraceFile trace, string path) in traceFiles)
             {
-                string filterName = trace.FilterName;
-                _ = config.WriteTo.Logger(sub => RollingFile(sub.Filter.ByIncludingOnly(e => IsAbout(e, filterName)).WriteTo, path, options));
+                string driverName = trace.DriverName;
+                _ = config.WriteTo.Logger(sub => RollingFile(sub.Filter.ByIncludingOnly(e => IsAbout(e, driverName)).WriteTo, path, options));
             }
 
             if (writeToConsole)
@@ -77,16 +77,16 @@ namespace Beryllium.Logging
                 rollOnFileSizeLimit: true,
                 outputTemplate: OutputTemplate);
 
-        /// <summary>Filter names are unique ignoring case (the settings validation checks it), so they match that way here too.</summary>
-        private static bool IsAbout(LogEvent e, string filterName) =>
+        /// <summary>Driver names are unique ignoring case (the settings validation checks it), so they match that way here too.</summary>
+        private static bool IsAbout(LogEvent e, string driverName) =>
             e.Properties.TryGetValue(FilterProperty, out LogEventPropertyValue? value)
             && value is ScalarValue { Value: string name }
-            && string.Equals(name, filterName, StringComparison.OrdinalIgnoreCase);
+            && string.Equals(name, driverName, StringComparison.OrdinalIgnoreCase);
 
-        private static List<(FilterTraceFile Trace, string Path)> ResolveTraces(IReadOnlyList<FilterTraceFile> traces, string directory, string mainLog)
+        private static List<(DriverTraceFile Trace, string Path)> ResolveTraces(IReadOnlyList<DriverTraceFile> traces, string directory, string mainLog)
         {
-            List<(FilterTraceFile Trace, string Path)> resolved = [];
-            foreach (FilterTraceFile trace in traces)
+            List<(DriverTraceFile Trace, string Path)> resolved = [];
+            foreach (DriverTraceFile trace in traces)
             {
                 string path;
                 try
@@ -107,7 +107,7 @@ namespace Beryllium.Logging
                     || Directory.Exists(path))
                 {
                     throw new InvalidOperationException(
-                        $"{trace.Setting}: \"{trace.Path}\" ({path}) is not a file name; give a file, such as {trace.FilterName}.log.");
+                        $"{trace.Setting}: \"{trace.Path}\" ({path}) is not a file name; give a file, such as {trace.DriverName}.log.");
                 }
 
                 if (string.Equals(path, mainLog, StringComparison.OrdinalIgnoreCase))
@@ -118,7 +118,7 @@ namespace Beryllium.Logging
                 int sameFile = resolved.FindIndex(r => string.Equals(r.Path, path, StringComparison.OrdinalIgnoreCase));
                 if (sameFile >= 0)
                 {
-                    throw new InvalidOperationException($"{trace.Setting}: {path} is already the trace file of driver \"{resolved[sameFile].Trace.FilterName}\"; each driver needs a file of its own.");
+                    throw new InvalidOperationException($"{trace.Setting}: {path} is already the trace file of driver \"{resolved[sameFile].Trace.DriverName}\"; each driver needs a file of its own.");
                 }
 
                 try

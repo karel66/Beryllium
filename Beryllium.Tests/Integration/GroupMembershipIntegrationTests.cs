@@ -12,7 +12,7 @@ using Novell.Directory.Ldap;
 namespace Beryllium.Tests.Integration
 {
     /// <summary>
-    /// The users filter with <see cref="GroupMembershipResponder"/> as its handler, against a live eDirectory: the
+    /// The users driver with <see cref="GroupMembershipResponder"/> as its handler, against a live eDirectory: the
     /// monitor's account changes a user's <c>groupMembership</c>, the monitor reports it, the responder returns records, and Beryllium writes it back as the <c>WriterAccount</c>, so the groups' <c>member</c> follows.
     /// It CREATES objects, only inside a temporary container ou=beryllium-test-&lt;id&gt; under
     /// IntegrationTest:TempParentDn (default o=org), which it removes again. Needs Beryllium:WriterAccount with a User
@@ -55,7 +55,7 @@ namespace Beryllium.Tests.Integration
             using LdapConnectionPool pool = new(options, live.Factory, TimeProvider.System,
                 new TestOutputLogger<LdapConnectionPool>(output), metrics);
             GroupMembershipResponder responder = new();
-            PluginFilterHandler handler = new(driver, responder, options, new TestOutputLogger<PluginFilterHandler>(output), metrics, pool);
+            PluginDriverHandler handler = new(driver, responder, options, new TestOutputLogger<PluginDriverHandler>(output), metrics, pool);
             EventMonitor monitor = new(options, live.Factory, new DelegateHandlerFactory(handler), NullLogger<EventMonitor>.Instance);
 
             await live.CreateAsync(ct);

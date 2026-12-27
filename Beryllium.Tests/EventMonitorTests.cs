@@ -197,7 +197,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task The_filters_are_disposed_together_so_that_slow_ones_do_not_add_up()
+        public async Task The_drivers_are_disposed_together_so_that_slow_ones_do_not_add_up()
         {
             BerylliumOptions options = new()
             {
@@ -206,7 +206,7 @@ namespace Beryllium.Tests
                 Drivers = [new() { Name = "one", Filter = { BaseDn = "ou=a,o=x" } }, new() { Name = "two", Filter = { BaseDn = "ou=b,o=x" } }],
             };
             using CancellationTokenSource stop = new();
-            MeetingHandler handler = new(); // both filters': the first disposal ends only once the second has begun
+            MeetingHandler handler = new(); // both drivers': the first disposal ends only once the second has begun
             EventMonitor monitor = new(options, new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),
                 new DelegateHandlerFactory(handler), NullLogger<EventMonitor>.Instance)
             {
@@ -220,7 +220,7 @@ namespace Beryllium.Tests
             await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         }
 
-        private sealed class MeetingHandler : IFilterHandler
+        private sealed class MeetingHandler : IDriverHandler
         {
             private readonly TaskCompletionSource _both = new(TaskCreationOptions.RunContinuationsAsynchronously);
             private int _disposing;
@@ -238,7 +238,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task A_worker_stuck_at_shutdown_is_reported_in_its_filters_trace_file()
+        public async Task A_worker_stuck_at_shutdown_is_reported_in_its_drivers_trace_file()
         {
             BerylliumOptions options = new()
             {
@@ -285,7 +285,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task A_handler_that_ignores_cancellation_does_not_hold_up_the_reconnect_for_other_filters()
+        public async Task A_handler_that_ignores_cancellation_does_not_hold_up_the_reconnect_for_other_drivers()
         {
             BerylliumOptions options = new()
             {
@@ -348,7 +348,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task Changes_by_the_writer_account_reach_no_filter()
+        public async Task Changes_by_the_writer_account_reach_no_driver()
         {
             BerylliumOptions options = new()
             {
@@ -358,7 +358,7 @@ namespace Beryllium.Tests
                 WriterAccount = new Credentials { User = "cn=writer,o=x" },
                 Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" } }, new() { Name = "people", Filter = { BaseDn = "o=x" } }],
             };
-            List<(string Filter, string Dn)> handled = [];
+            List<(string Driver, string Dn)> handled = [];
             TaskCompletionSource bothDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
             DelegateHandler handler = new((change, _) =>
             {
@@ -380,7 +380,7 @@ namespace Beryllium.Tests
             {
                 StartStream = (writer, _) =>
                 {
-                    // One worker per filter: had the writer's change been queued, it would be handled before the admin's.
+                    // One worker per driver: had the writer's change been queued, it would be handled before the admin's.
                     writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData,
                         Perpetrator: "CN=Writer, O=x", Entry: "cn=written,ou=users,o=x"));
                     writer.TryWrite(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData,
@@ -488,7 +488,7 @@ namespace Beryllium.Tests
             await TaskWait.UntilAsync(() => capture.Sum("beryllium.stream.events") == 3
                 && capture.Value("beryllium.delivery.queue.depth", "filter", "users") == 1);
             Assert.Equal(1, capture.Value("beryllium.stream.connected"));
-            Assert.Equal(3, capture.Sum("beryllium.stream.events")); // read, whether or not a filter wants them
+            Assert.Equal(3, capture.Sum("beryllium.stream.events")); // read, whether or not a driver wants them
             Assert.Equal(1, capture.Sum("beryllium.stream.sessions"));
             Assert.Equal(1, capture.Value("beryllium.delivery.queue.depth", "filter", "users")); // the second waits behind the first
             await TaskWait.UntilAsync(() => capture.Value("beryllium.spool.pending", "filter", "users") == 2); // read every few seconds only
@@ -504,9 +504,9 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task A_value_removed_from_an_entry_created_again_is_reported_even_when_its_filter_takes_no_adds()
+        public async Task A_value_removed_from_an_entry_created_again_is_reported_even_when_its_driver_takes_no_adds()
         {
-            // The filter sees the delete and the mail removal, but not what shows the entry exists again: the create
+            // The driver sees the delete and the mail removal, but not what shows the entry exists again: the create
             // (no Add in ChangeTypes) and the values it was created with (not mail).
             const string jane = "cn=jane,ou=users,o=x";
             BerylliumOptions options = new()
@@ -743,7 +743,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task A_filter_with_object_classes_gets_only_events_that_name_one_of_them()
+        public async Task A_driver_with_object_classes_gets_only_events_that_name_one_of_them()
         {
             const string jane = "cn=jane,ou=users,o=x";
             const string after = "cn=after,ou=users,o=x";
@@ -845,11 +845,11 @@ namespace Beryllium.Tests
         }
 
         [Theory]
-        [InlineData("device", false, false)] // listed by no filter
-        [InlineData("GroupOfNames", false, true)] // listed by another filter
-        [InlineData("device", true, true)] // a filter takes every class
+        [InlineData("device", false, false)] // listed by no driver
+        [InlineData("GroupOfNames", false, true)] // listed by another driver
+        [InlineData("device", true, true)] // a driver takes every class
         [InlineData("", false, true)] // not named (yet)
-        public async Task An_event_of_a_class_no_filter_lists_is_skipped_before_anything_else(string objectClass, bool filterForEveryClass, bool looksAtIt)
+        public async Task An_event_of_a_class_no_driver_lists_is_skipped_before_anything_else(string objectClass, bool driverForEveryClass, bool looksAtIt)
         {
             const string after = "cn=after,ou=users,o=x";
             BerylliumOptions options = new()
@@ -859,7 +859,7 @@ namespace Beryllium.Tests
                 Drivers =
                 [
                     new() { Name = "users", Filter = { BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] } },
-                    new() { Name = "groups", Filter = { BaseDn = "ou=groups,o=x", ObjectClass = filterForEveryClass ? [] : ["groupOfNames"] } },
+                    new() { Name = "groups", Filter = { BaseDn = "ou=groups,o=x", ObjectClass = driverForEveryClass ? [] : ["groupOfNames"] } },
                 ],
             };
             RecordingLogger<EventMonitor> logger = new();
@@ -871,7 +871,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task An_event_of_a_class_no_filter_lists_still_ends_the_wait_for_a_new_entrys_class()
+        public async Task An_event_of_a_class_no_driver_lists_still_ends_the_wait_for_a_new_entrys_class()
         {
             const string printer = "cn=printer,ou=users,o=x";
             const string after = "cn=after,ou=users,o=x";
@@ -891,7 +891,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task A_filter_without_object_classes_does_not_wait_for_the_class()
+        public async Task A_driver_without_object_classes_does_not_wait_for_the_class()
         {
             const string jane = "cn=jane,ou=users,o=x";
             BerylliumOptions options = new()
@@ -1083,7 +1083,7 @@ namespace Beryllium.Tests
         [InlineData("cn=writer,o=x")]
         public async Task A_new_entry_renamed_before_its_class_is_named_keeps_its_events_in_order(string? renamedBy)
         {
-            // The filter does not take renames, nor any change of the writer account; what is held still follows the entry.
+            // The driver does not take renames, nor any change of the writer account; what is held still follows the entry.
             const string jane = "cn=jane,ou=users,o=x";
             const string janet = "cn=janet,ou=users,o=x";
             const string after = "cn=after,ou=users,o=x";

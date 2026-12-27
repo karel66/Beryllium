@@ -5,18 +5,18 @@ using Beryllium.Options;
 namespace Beryllium.Monitoring
 {
     /// <summary>
-    /// Decides which filters get an event. It maps each event to a change once (<see cref="EventClassifier"/>) and hands it
-    /// to every filter whose base DN, scope, object classes, attributes and change types match. All of these are matched on
+    /// Decides which drivers get an event. It maps each event to a change once (<see cref="EventClassifier"/>) and hands it
+    /// to every driver whose base DN, scope, object classes, attributes and change types match. All of these are matched on
     /// what the events themselves carry; the directory is not searched. The first events of a new entry do not name its
-    /// class, so for a filter with object classes they wait for one that does (<see cref="UnnamedClassHold"/>).
+    /// class, so for a driver with object classes they wait for one that does (<see cref="UnnamedClassHold"/>).
     /// One for as long as the monitor runs, called on the event reader; not thread-safe.
     /// </summary>
-    internal sealed class EventDispatcher(BerylliumOptions options, IReadOnlyList<FilterPipeline> pipelines, ILogger logger, TimeProvider time,
+    internal sealed class EventDispatcher(BerylliumOptions options, IReadOnlyList<DriverPipeline> pipelines, ILogger logger, TimeProvider time,
         BerylliumMetrics? metrics = null)
     {
         private readonly HashSet<string> _ignored = new(options.EffectiveIgnoredAttributes, StringComparer.OrdinalIgnoreCase);
 
-        /// <summary>The classes the filters list; null: a filter takes every class.</summary>
+        /// <summary>The classes the drivers list; null: a driver takes every class.</summary>
         private readonly HashSet<string>? _classes = options.Drivers.Any(static f => f.Filter.ObjectClass.Count == 0)
             ? null
             : new HashSet<string>(options.Drivers.SelectMany(static f => f.Filter.ObjectClass), StringComparer.OrdinalIgnoreCase);
@@ -50,13 +50,13 @@ namespace Beryllium.Monitoring
 
         /// <summary>
         /// True when the change was made by the writer account (<paramref name="writerDn"/>, normalized), so it is reported to
-        /// no filter: no handler reacts to a write-back, its own or another's (loopback prevention). DNs are compared
+        /// no driver: no handler reacts to a write-back, its own or another's (loopback prevention). DNs are compared
         /// case-insensitively, ignoring spaces around ',', '=' and '+'.
         /// </summary>
         internal static bool IsWriterChange(string? writerDn, string? perpetrator) =>
             writerDn is not null && !string.IsNullOrEmpty(perpetrator) && DN.Normalize(perpetrator) == writerDn;
 
-        /// <summary>Maps an event once and hands it to every filter it concerns.</summary>
+        /// <summary>Maps an event once and hands it to every driver it concerns.</summary>
         public void Dispatch(EdirEvent e)
         {
             metrics?.EventRead();
@@ -65,7 +65,7 @@ namespace Beryllium.Monitoring
 
             this._hold.Observe(e); // before any check: an event that is not reported may still name the entry's class
 
-            // Most events of a busy server are about entries no filter wants. One that names no class goes on: a new entry's
+            // Most events of a busy server are about entries no driver wants. One that names no class goes on: a new entry's
             // first events, or a password change.
             if (!string.IsNullOrEmpty(e.ClassId) && this._classes?.Contains(e.ClassId) == false)
             {
@@ -84,7 +84,7 @@ namespace Beryllium.Monitoring
                 return;
             }
 
-            // Every event counts here, also those no filter takes (or made by the writer): any of them may show that a
+            // Every event counts here, also those no driver takes (or made by the writer): any of them may show that a
             // deleted entry exists again. Those skipped above for their class do not matter: a CreateEntry names none, and
             // the later value removals of an entry of such a class are skipped too.
             DateTimeOffset receivedAt = time.GetUtcNow();
@@ -104,7 +104,7 @@ namespace Beryllium.Monitoring
                 return;
             }
 
-            foreach (FilterPipeline pipeline in pipelines)
+            foreach (DriverPipeline pipeline in pipelines)
             {
                 if (pipeline.MatchesOnClass && UnnamedClassHold.IsUnnamed(e))
                 {

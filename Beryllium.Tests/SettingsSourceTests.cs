@@ -133,7 +133,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void Reordered_filters_are_no_difference()
+        public void Reordered_drivers_are_no_difference()
         {
             Dictionary<string, string?> reordered = Started().ToDictionary(
                 static s => s.Key.Replace("Drivers:0", "Drivers:x").Replace("Drivers:1", "Drivers:0").Replace("Drivers:x", "Drivers:1"), static s => s.Value);
@@ -142,7 +142,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void A_setting_a_moved_filter_lost_is_named_where_the_filter_is_now()
+        public void A_setting_a_moved_driver_lost_is_named_where_the_driver_is_now()
         {
             Dictionary<string, string?> settings = Started().ToDictionary(
                 static s => s.Key.Replace("Drivers:1", "Drivers:2").Replace("Drivers:0", "Drivers:1"), static s => s.Value);
@@ -155,7 +155,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void An_added_filter_is_named()
+        public void An_added_driver_is_named()
         {
             Dictionary<string, string?> settings = Started();
             settings["Beryllium:Drivers:2:Name"] = "devices";

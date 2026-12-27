@@ -18,7 +18,7 @@ namespace Beryllium.Handlers
     /// eDirectory applies it whole or not at all, so when another caller (a worker, or a second service) was first, the
     /// value to delete is gone, the modify fails, and the policy is read again. A replace would succeed for both. For
     /// the first ID there is nothing to delete, and the add fails when there is a value, as the attribute takes one.
-    /// There is no lock in the service: it would add nothing, and would let one filter hold up another.
+    /// There is no lock in the service: it would add nothing, and would let one driver hold up another.
     /// </para>
     /// <para>
     /// A server with the option <c>ldapPermissiveModify</c> on does not refuse such an update: it takes deleting a value that

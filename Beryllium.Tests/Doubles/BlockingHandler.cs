@@ -4,7 +4,7 @@ using Beryllium.Handlers;
 namespace Beryllium.Tests.Doubles
 {
     /// <summary>Holds every change until its token is cancelled.</summary>
-    internal sealed class BlockingHandler : IFilterHandler
+    internal sealed class BlockingHandler : IDriverHandler
     {
         public ManualResetEventSlim Entered { get; } = new();
 

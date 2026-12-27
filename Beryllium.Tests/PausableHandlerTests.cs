@@ -10,11 +10,11 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Beryllium.Tests
 {
-    /// <summary>A filter's handler can be taken away and replaced while its workers run, without losing or reordering an event.</summary>
+    /// <summary>A driver's handler can be taken away and replaced while its workers run, without losing or reordering an event.</summary>
     public sealed class PausableHandlerTests : IDisposable
     {
         private static readonly TimeSpan Soon = TimeSpan.FromSeconds(10);
-        private static readonly DriverOptions Filter = new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" } };
+        private static readonly DriverOptions Driver = new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" } };
 
         private readonly string _dir = Path.Combine(Path.GetTempPath(), "beryllium-pause-" + Guid.NewGuid().ToString("N"));
 
@@ -35,7 +35,7 @@ namespace Beryllium.Tests
             PendingEvent.From(new EdirEvent((int)EdirEventType.CreateEntry, 1, EdirEventDataType.EntryEventData, Entry: $"cn={cn},ou=users,o=x"),
                 new ClassifiedEvent(DirectoryChangeType.Add, $"cn={cn},ou=users,o=x", null, null), DateTimeOffset.UtcNow);
 
-        private static PausableHandler Pausable(IFilterHandler handler, ILogger? logger = null) => new("users", handler, logger ?? NullLogger.Instance);
+        private static PausableHandler Pausable(IDriverHandler handler, ILogger? logger = null) => new("users", handler, logger ?? NullLogger.Instance);
 
         [Fact]
         public async Task A_call_during_a_pause_waits_for_the_new_handler()
@@ -74,7 +74,7 @@ namespace Beryllium.Tests
         [Fact]
         public async Task The_old_handler_is_disposed_and_one_that_fails_at_it_does_not_stop_the_pause()
         {
-            DisposableFilterHandler old = new();
+            DisposableDriverHandler old = new();
             Assert.True(await Pausable(old).PauseAsync(Soon));
             Assert.True(old.Disposed);
 
@@ -101,7 +101,7 @@ namespace Beryllium.Tests
                 return null;
             });
             CapturingHandler now = new();
-            PausableHandler handler = Pausable(new PluginFilterHandler(Filter, plugin, new BerylliumOptions(), NullLogger<PluginFilterHandler>.Instance));
+            PausableHandler handler = Pausable(new PluginDriverHandler(Driver, plugin, new BerylliumOptions(), NullLogger<PluginDriverHandler>.Instance));
             Task call = handler.HandleAsync(Change(), Ct);
             await entered.Task.WaitAsync(Soon, Ct);
 
@@ -175,7 +175,7 @@ namespace Beryllium.Tests
             EventSpool spool = store.For("users");
             using CancellationTokenSource stop = new();
             PausableHandler handler = Pausable(new BlockingHandler());
-            using FilterWorker worker = new(Filter, handler, NullLogger.Instance, stop, spool);
+            using DriverWorker worker = new(Driver, handler, NullLogger.Instance, stop, spool);
             worker.Start();
             Assert.True(await handler.PauseAsync(Soon));
             worker.Post(Event("a"));
@@ -194,7 +194,7 @@ namespace Beryllium.Tests
             BlockingHandler old = new();
             CapturingHandler now = new();
             PausableHandler handler = Pausable(old);
-            using FilterWorker worker = new(Filter, handler, NullLogger.Instance, stop); // no spool: in memory only
+            using DriverWorker worker = new(Driver, handler, NullLogger.Instance, stop); // no spool: in memory only
             worker.Start();
             worker.Post(Event("a"));
             Assert.True(old.Entered.Wait(Soon, Ct));
@@ -213,8 +213,8 @@ namespace Beryllium.Tests
         [Fact]
         public async Task Resuming_after_disposal_disposes_the_new_handler()
         {
-            DisposableFilterHandler old = new();
-            DisposableFilterHandler now = new();
+            DisposableDriverHandler old = new();
+            DisposableDriverHandler now = new();
             PausableHandler handler = Pausable(old);
 
             await handler.DisposeAsync();
@@ -229,7 +229,7 @@ namespace Beryllium.Tests
         {
             TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
             RecordingLogger<PausableHandler> log = new();
-            DisposableFilterHandler now = new();
+            DisposableDriverHandler now = new();
             PausableHandler handler = new("users", new HangingDisposeHandler(release.Task), log) { EarlierTimeout = TimeSpan.FromMilliseconds(100) };
             Assert.False(await handler.PauseAsync(TimeSpan.FromMilliseconds(100)));
             await handler.ResumeAsync(now);
@@ -339,7 +339,7 @@ namespace Beryllium.Tests
         }
 
         /// <summary>Its call ends when it is cancelled, its disposal only with <paramref name="release"/>.</summary>
-        private sealed class HangingDisposeHandler(Task release) : IFilterHandler
+        private sealed class HangingDisposeHandler(Task release) : IDriverHandler
         {
             public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -357,7 +357,7 @@ namespace Beryllium.Tests
         }
 
         /// <summary>Does not look at its token.</summary>
-        private sealed class StubbornHandler : IFilterHandler
+        private sealed class StubbornHandler : IDriverHandler
         {
             public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 

@@ -34,7 +34,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void A_handler_gets_its_filters_section_and_services()
+        public void A_handler_gets_its_drivers_section_and_services()
         {
             using ServiceProvider services = Services();
 
@@ -75,7 +75,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void The_validator_names_the_filter_whose_handler_cannot_be_constructed()
+        public void The_validator_names_the_driver_whose_handler_cannot_be_constructed()
         {
             BerylliumOptions options = new()
             {
@@ -96,11 +96,11 @@ namespace Beryllium.Tests
         [Fact]
         public void The_plugin_names_the_handler_in_the_log()
         {
-            PluginFilterHandler handler = new(new DriverOptions { Name = "users", Filter = { BaseDn = "o=org" }, HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class },
-                new WithSection(this._section), new BerylliumOptions(), Microsoft.Extensions.Logging.Abstractions.NullLogger<PluginFilterHandler>.Instance);
+            PluginDriverHandler handler = new(new DriverOptions { Name = "users", Filter = { BaseDn = "o=org" }, HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class },
+                new WithSection(this._section), new BerylliumOptions(), Microsoft.Extensions.Logging.Abstractions.NullLogger<PluginDriverHandler>.Instance);
 
-            Assert.Equal(typeof(WithSection).FullName, ((IFilterHandler)handler).Name);
-            Assert.Equal(nameof(Other), ((IFilterHandler)new Other()).Name);
+            Assert.Equal(typeof(WithSection).FullName, ((IDriverHandler)handler).Name);
+            Assert.Equal(nameof(Other), ((IDriverHandler)new Other()).Name);
         }
 
         [Fact]
@@ -166,7 +166,7 @@ namespace Beryllium.Tests
         }
 
         /// <summary>
-        /// A class whose constructor takes a type from an assembly that is not there, next to one that takes the filter's
+        /// A class whose constructor takes a type from an assembly that is not there, next to one that takes the driver's
         /// section when <paramref name="hasAnother"/>.
         /// </summary>
         private static Type HandlerWithMissingParameterType(bool hasAnother)
@@ -235,7 +235,7 @@ namespace Beryllium.Tests
             public Unknown Unknown => unknown;
         }
 
-        private sealed class Other : IFilterHandler
+        private sealed class Other : IDriverHandler
         {
             public Task HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken) => Task.CompletedTask;
         }

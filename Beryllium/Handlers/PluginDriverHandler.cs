@@ -7,19 +7,19 @@ using Beryllium.Options;
 namespace Beryllium.Handlers
 {
     /// <summary>
-    /// Delivers a filter's changes to its handler (the <see cref="IDirectoryChangeHandler"/> of its assembly): logs each
+    /// Delivers a driver's changes to its handler (the <see cref="IDirectoryChangeHandler"/> of its assembly): logs each
     /// change, then calls the handler.
     /// <list type="bullet">
     /// <item>It returns: delivered. The change records it returned are written back to eDirectory as the WriterAccount
     /// (<see cref="WriteBack"/>, see <see cref="WriteBackAsync"/>).</item>
     /// <item>It throws <see cref="TransientHandlerException"/>: tried again, waiting 1 second, then twice as long each
     /// time up to <see cref="HandlersOptions.MaxRetryDelaySeconds"/> (or at least the exception's
-    /// <see cref="TransientHandlerException.RetryAfter"/>), randomized by ±25 %, for as long as it takes. The filter's
+    /// <see cref="TransientHandlerException.RetryAfter"/>), randomized by ±25 %, for as long as it takes. The driver's
     /// later events wait meanwhile, so the order is kept; they are kept in the pending-events store. One instance serves
-    /// all workers of a filter, and the wait holds them all (<see cref="RetryGate"/>): when it is over, one worker
+    /// all workers of a driver, and the wait holds them all (<see cref="RetryGate"/>): when it is over, one worker
     /// tries its event as a probe and the others go on once it gets through.</item>
     /// <item>It throws anything else: logged as an error, and the event is dropped, so one event the handler cannot take
-    /// does not stop the filter.</item>
+    /// does not stop the driver.</item>
     /// </list>
     /// When the service stops, or the handlers are paused, during a call or a wait, the event stays pending and is handed over again later, so a
     /// handler may get an event twice; <see cref="DirectoryChangeEvent.DeliveryId"/> lets it recognise repeats. Once the
@@ -27,7 +27,7 @@ namespace Beryllium.Handlers
     /// (<see cref="IWriteBackCheckpoint"/>), so a stop during the write-back finishes it after the restart without calling
     /// the handler again; records that set a password attribute are not saved, since password values never go to disk.
     /// </summary>
-    public sealed class PluginFilterHandler : IFilterHandler
+    public sealed class PluginDriverHandler : IDriverHandler
     {
         private readonly string _driverName;
         private readonly IDirectoryChangeHandler _handler;
@@ -41,8 +41,8 @@ namespace Beryllium.Handlers
         /// <summary>The plugin's class, which the log names (this class only wraps it).</summary>
         public string Name => this._handler.GetType().FullName ?? this._handler.GetType().Name;
 
-        public PluginFilterHandler(DriverOptions driver, IDirectoryChangeHandler handler, BerylliumOptions options,
-            ILogger<PluginFilterHandler> logger, BerylliumMetrics? metrics = null, LdapConnectionPool? pool = null,
+        public PluginDriverHandler(DriverOptions driver, IDirectoryChangeHandler handler, BerylliumOptions options,
+            ILogger<PluginDriverHandler> logger, BerylliumMetrics? metrics = null, LdapConnectionPool? pool = null,
             TimeProvider? time = null)
         {
             this._driverName = driver.Name;
@@ -60,7 +60,7 @@ namespace Beryllium.Handlers
             }
         }
 
-        /// <summary>The filter's own handler.</summary>
+        /// <summary>The driver's own handler.</summary>
         public IDirectoryChangeHandler Handler => this._handler;
 
         /// <summary>The write-back, or null when the WriterAccount has no password (tests set its randomness).</summary>
@@ -69,7 +69,7 @@ namespace Beryllium.Handlers
         /// <summary>Waits between attempts; the tests replace it so they need not wait.</summary>
         internal Func<TimeSpan, CancellationToken, Task> Delay { get; set; }
 
-        /// <summary>The filter's circuit breaker, shared by its workers (tests set its clock and randomness).</summary>
+        /// <summary>The driver's circuit breaker, shared by its workers (tests set its clock and randomness).</summary>
         internal RetryGate Gate => this._gate;
 
         public Task HandleAsync(DirectoryChangeEvent change, CancellationToken cancellationToken) =>
@@ -77,8 +77,8 @@ namespace Beryllium.Handlers
 
         public async Task HandleAsync(DirectoryChangeEvent change, IWriteBackCheckpoint? checkpoint, CancellationToken cancellationToken)
         {
-            // Everything logged while the change is handled, the handler's own lines included, names the filter, so the
-            // filter's trace file (DriverOptions.TraceFile) gets it. The handler's lines carry no filter name otherwise.
+            // Everything logged while the change is handled, the handler's own lines included, names the driver, so the
+            // driver's trace file (DriverOptions.TraceFile) gets it. The handler's lines carry no driver name otherwise.
             using IDisposable? scope = this._logger.BeginScope(new Dictionary<string, object> { [FileLogging.FilterProperty] = this._driverName });
             if (checkpoint?.Records is { } saved)
             {
@@ -169,7 +169,7 @@ namespace Beryllium.Handlers
             }
         }
 
-        /// <summary>The handler answered with something other than a transient failure, so the filter's workers go on.</summary>
+        /// <summary>The handler answered with something other than a transient failure, so the driver's workers go on.</summary>
         private void CloseGate()
         {
             if (this._gate.Succeeded())
@@ -266,7 +266,7 @@ namespace Beryllium.Handlers
                 this._driverName, change.ChangeType, change.Dn, change.DeliveryId, why);
         }
 
-        /// <summary>Disposes the filter's handler, if it is disposable.</summary>
+        /// <summary>Disposes the driver's handler, if it is disposable.</summary>
         public async ValueTask DisposeAsync()
         {
             if (this._handler is IAsyncDisposable asyncDisposable)

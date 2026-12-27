@@ -54,8 +54,8 @@ namespace Beryllium.Tests.Integration
                 new TestOutputLogger<LdapConnectionPool>(output), metrics);
             Queue<HandlerResponse> responses = new();
             ScriptedHandler scripted = new((_, _) => Task.FromResult<HandlerResponse?>(responses.Dequeue()));
-            RecordingLogger<PluginFilterHandler> log = new(new TestOutputLogger<PluginFilterHandler>(output));
-            PluginFilterHandler handler = new(driver, scripted, options, log, metrics, pool);
+            RecordingLogger<PluginDriverHandler> log = new(new TestOutputLogger<PluginDriverHandler>(output));
+            PluginDriverHandler handler = new(driver, scripted, options, log, metrics, pool);
 
             await live.CreateAsync(ct);
             LdapConnection admin = live.Admin;

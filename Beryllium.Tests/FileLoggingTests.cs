@@ -150,7 +150,7 @@ namespace Beryllium.Tests
             Assert.Contains("can't be written", ex.Message);
         }
 
-        private Logger WithTraces(params FilterTraceFile[] traces) =>
+        private Logger WithTraces(params DriverTraceFile[] traces) =>
             FileLogging.CreateLogger(new FileLoggingOptions { Directory = this._root, RollingInterval = Serilog.RollingInterval.Infinite },
                 this._root, writeToConsole: false, traces);
 
@@ -163,9 +163,9 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void A_filter_trace_file_gets_that_filters_lines_and_the_main_log_keeps_them_too()
+        public void A_driver_trace_file_gets_that_drivers_lines_and_the_main_log_keeps_them_too()
         {
-            using (Logger logger = this.WithTraces(new FilterTraceFile(0, "users", "users.log"), new FilterTraceFile(1, "groups", @"traces\groups.log")))
+            using (Logger logger = this.WithTraces(new DriverTraceFile(0, "users", "users.log"), new DriverTraceFile(1, "groups", @"traces\groups.log")))
             {
                 logger.Information("[{Filter}] user line", "users");
                 logger.Information("[{Filter}] group line", "groups");
@@ -189,9 +189,9 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void A_filter_name_matches_its_trace_file_whatever_the_case()
+        public void A_driver_name_matches_its_trace_file_whatever_the_case()
         {
-            using (Logger logger = this.WithTraces(new FilterTraceFile(0, "Users", "users.log")))
+            using (Logger logger = this.WithTraces(new DriverTraceFile(0, "Users", "users.log")))
             {
                 logger.Information("[{Filter}] user line", "users");
             }
@@ -200,9 +200,9 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public async Task The_handlers_own_lines_and_the_change_line_go_to_the_filters_trace_file()
+        public async Task The_handlers_own_lines_and_the_change_line_go_to_the_drivers_trace_file()
         {
-            using (Logger logger = this.WithTraces(new FilterTraceFile(0, "users", "users.log")))
+            using (Logger logger = this.WithTraces(new DriverTraceFile(0, "users", "users.log")))
             using (SerilogLoggerFactory factory = new(logger))
             {
                 DriverOptions driver = new() { Name = "users", Filter = { BaseDn = "ou=users,o=org" } };
@@ -212,8 +212,8 @@ namespace Beryllium.Tests
                     own.LogInformation("the handler's own line");
                     return Task.FromResult<HandlerResponse?>(null);
                 });
-                await using PluginFilterHandler handler = new(driver, plugin, new BerylliumOptions { Drivers = [driver] },
-                    factory.CreateLogger<PluginFilterHandler>());
+                await using PluginDriverHandler handler = new(driver, plugin, new BerylliumOptions { Drivers = [driver] },
+                    factory.CreateLogger<PluginDriverHandler>());
                 DirectoryChangeEvent change = new("users", DirectoryChangeType.Modify, "cn=jane,ou=users,o=org", null, DateTimeOffset.UnixEpoch, [])
                 {
                     EventType = "ModifyEntry",
@@ -222,20 +222,20 @@ namespace Beryllium.Tests
                 };
 
                 await handler.HandleAsync(change, TestContext.Current.CancellationToken);
-                factory.CreateLogger("Elsewhere").LogInformation("not in a filter");
+                factory.CreateLogger("Elsewhere").LogInformation("not in a driver");
             }
 
             string users = Read(Path.Combine(this._root, "users.log"));
             Assert.Contains("cn=jane,ou=users,o=org", users);
             Assert.Contains("the handler's own line", users);
-            Assert.DoesNotContain("not in a filter", users);
+            Assert.DoesNotContain("not in a driver", users);
         }
 
         [Fact]
-        public void Two_filters_cannot_share_a_trace_file()
+        public void Two_drivers_cannot_share_a_trace_file()
         {
             InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
-                this.WithTraces(new FilterTraceFile(0, "users", "trace.log"), new FilterTraceFile(1, "groups", Path.Combine(this._root, "TRACE.log"))));
+                this.WithTraces(new DriverTraceFile(0, "users", "trace.log"), new DriverTraceFile(1, "groups", Path.Combine(this._root, "TRACE.log"))));
 
             Assert.Contains("Beryllium:Drivers:1:TraceFile (driver \"groups\")", ex.Message);
             Assert.Contains("driver \"users\"", ex.Message);
@@ -245,7 +245,7 @@ namespace Beryllium.Tests
         public void A_trace_file_cannot_be_the_main_log()
         {
             InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
-                this.WithTraces(new FilterTraceFile(2, "users", "beryllium.log")));
+                this.WithTraces(new DriverTraceFile(2, "users", "beryllium.log")));
 
             Assert.Contains("Beryllium:Drivers:2:TraceFile (driver \"users\")", ex.Message);
             Assert.Contains("main log", ex.Message);
@@ -260,25 +260,25 @@ namespace Beryllium.Tests
         [InlineData("traces/")]
         [InlineData(".")]
         [InlineData("existing")]
-        public void A_trace_file_that_is_not_a_file_name_names_the_filter(string value)
+        public void A_trace_file_that_is_not_a_file_name_names_the_driver(string value)
         {
             // Serilog would swallow the error of opening it, and the service would start without the trace file.
             Directory.CreateDirectory(Path.Combine(this._root, "existing"));
 
             InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
-                this.WithTraces(new FilterTraceFile(3, "users", value)));
+                this.WithTraces(new DriverTraceFile(3, "users", value)));
 
             Assert.Contains("Beryllium:Drivers:3:TraceFile (driver \"users\")", ex.Message);
         }
 
         [Fact]
-        public void A_trace_file_in_a_folder_that_cannot_be_written_names_the_filter()
+        public void A_trace_file_in_a_folder_that_cannot_be_written_names_the_driver()
         {
             Directory.CreateDirectory(this._root);
             File.WriteAllText(Path.Combine(this._root, "blocked"), "");
 
             InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
-                this.WithTraces(new FilterTraceFile(0, "users", @"blocked\users.log")));
+                this.WithTraces(new DriverTraceFile(0, "users", @"blocked\users.log")));
 
             Assert.Contains("Beryllium:Drivers:0:TraceFile (driver \"users\")", ex.Message);
             Assert.Contains("can't be written", ex.Message);
@@ -310,7 +310,7 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void Trace_files_are_read_from_the_filter_settings()
+        public void Trace_files_are_read_from_the_driver_settings()
         {
             IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -321,8 +321,8 @@ namespace Beryllium.Tests
                 ["Beryllium:Drivers:2:TraceFile"] = " roles.log ",
             }).Build();
 
-            Assert.Equal([new FilterTraceFile(0, "users", "users.log"), new FilterTraceFile(2, "roles", "roles.log")],
-                FilterTraceFile.From(configuration));
+            Assert.Equal([new DriverTraceFile(0, "users", "users.log"), new DriverTraceFile(2, "roles", "roles.log")],
+                DriverTraceFile.From(configuration));
         }
     }
 }

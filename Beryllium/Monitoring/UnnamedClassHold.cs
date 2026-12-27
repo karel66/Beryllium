@@ -3,10 +3,10 @@ using Beryllium.Ldap;
 namespace Beryllium.Monitoring
 {
     /// <summary>
-    /// Holds the events of an entry whose class eDirectory has not named yet, for the filters that match on
+    /// Holds the events of an entry whose class eDirectory has not named yet, for the drivers that match on
     /// <see cref="Beryllium.Options.FilterOptions.ObjectClass"/>. The CreateEntry of a new entry and the AddValue events
     /// of the values it was created with carry an empty class; the events that follow at once (cn is removed and added
-    /// again, GUID is added) name it. Held events are then delivered in event order to the filters that take the class, and
+    /// again, GUID is added) name it. Held events are then delivered in event order to the drivers that take the class, and
     /// dropped for the others. An entry whose class is never named is delivered anyway, with a warning, rather than lose a
     /// creation. Held events are in memory only, so a crash meanwhile loses them. Times are monotonic, so a change of the
     /// system clock neither ends nor prolongs a wait. One per session, on the event reader; not thread-safe.
@@ -26,12 +26,12 @@ namespace Beryllium.Monitoring
         private const string UnknownClass = "Unknown";
 
         private readonly Dictionary<string, HeldEntry> _entries = new(DN.Comparer);
-        private int _eventCount; // held for all entries and filters together
+        private int _eventCount; // held for all entries and drivers together
         private long _lastNumber; // of the events held so far, in the order they arrived
         private long _oldest; // the earliest HeldAt; may be earlier than any left, since each event held for an entry renews its time
 
         /// <summary>
-        /// Most events held at once, each counted once per filter. Beyond it, the entries waiting longest are delivered
+        /// Most events held at once, each counted once per driver. Beyond it, the entries waiting longest are delivered
         /// early, until half of it is left: a stream that names no classes must not fill the memory.
         /// </summary>
         internal int MaxEvents { get; init; } = 10_000;
@@ -63,7 +63,7 @@ namespace Beryllium.Monitoring
         /// <summary>
         /// Notes any event of the stream, before it is dispatched: one that names its entry's class releases what is held
         /// for the entry, ahead of itself. A rename or move joins what is held under the old DN and the new one, and one
-        /// that names no class leaves it held under the new DN, where the class will be named. Also those no filter takes
+        /// that names no class leaves it held under the new DN, where the class will be named. Also those no driver takes
         /// and those made by the writer account.
         /// </summary>
         public void Observe(EdirEvent e)
@@ -91,8 +91,8 @@ namespace Beryllium.Monitoring
             }
         }
 
-        /// <summary>Holds an event for a filter that takes it if the entry turns out to have one of the filter's classes.</summary>
-        public void Add(FilterPipeline pipeline, PendingEvent e)
+        /// <summary>Holds an event for a driver that takes it if the entry turns out to have one of the driver's classes.</summary>
+        public void Add(DriverPipeline pipeline, PendingEvent e)
         {
             if (!this._entries.TryGetValue(e.Change.Dn, out HeldEntry? entry))
             {
@@ -194,8 +194,8 @@ namespace Beryllium.Monitoring
         /// <param name="until">What the class was not named before, for the warning.</param>
         private void ReleaseUnnamed(string dn, HeldEntry entry, string until)
         {
-            // One warning per filter, tagged with its name, so that it reaches the filter's trace file.
-            foreach (IGrouping<string, (FilterPipeline, PendingEvent, long)> held in entry.Events.GroupBy(static h => h.Pipeline.Name))
+            // One warning per driver, tagged with its name, so that it reaches the driver's trace file.
+            foreach (IGrouping<string, (DriverPipeline, PendingEvent, long)> held in entry.Events.GroupBy(static h => h.Pipeline.Name))
             {
                 logger.LogWarning("[{Filter}] eDirectory did not name the class of {Dn} {Until}; its {Count} held event(s) are delivered without matching ObjectClass",
                     held.Key, dn, until, held.Count());
@@ -205,7 +205,7 @@ namespace Beryllium.Monitoring
 
         private static void Release(HeldEntry entry, string? objectClass)
         {
-            foreach ((FilterPipeline pipeline, PendingEvent e, _) in entry.Events)
+            foreach ((DriverPipeline pipeline, PendingEvent e, _) in entry.Events)
             {
                 if (objectClass is null)
                 {
@@ -220,7 +220,7 @@ namespace Beryllium.Monitoring
 
         private sealed class HeldEntry
         {
-            public List<(FilterPipeline Pipeline, PendingEvent Event, long Number)> Events { get; } = [];
+            public List<(DriverPipeline Pipeline, PendingEvent Event, long Number)> Events { get; } = [];
 
             /// <summary>TimeProvider.GetTimestamp of the last event held.</summary>
             public long HeldAt { get; set; }

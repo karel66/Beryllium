@@ -40,12 +40,12 @@ namespace Beryllium.Tests
 
         public static JsonObject Driver(string name, string assembly, string handlerClass, params (string Key, string Value)[] settings)
         {
-            JsonObject filter = new() { ["Name"] = name, ["Filter"] = new JsonObject { ["BaseDn"] = $"ou={name},o=x" }, ["HandlerAssembly"] = assembly, ["HandlerClass"] = handlerClass };
+            JsonObject driver = new() { ["Name"] = name, ["Filter"] = new JsonObject { ["BaseDn"] = $"ou={name},o=x" }, ["HandlerAssembly"] = assembly, ["HandlerClass"] = handlerClass };
             foreach ((string key, string value) in settings)
             {
-                filter[key] = value;
+                driver[key] = value;
             }
-            return filter;
+            return driver;
         }
 
         public void Save() => System.IO.File.WriteAllText(Path.Combine(this._root, "config", "appsettings.json"),

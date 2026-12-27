@@ -76,7 +76,7 @@ namespace Beryllium.Tests.Integration
                 }
                 return null;
             });
-            PluginFilterHandler handler = new(driver, scripted, options, new TestOutputLogger<PluginFilterHandler>(output), metrics, pool);
+            PluginDriverHandler handler = new(driver, scripted, options, new TestOutputLogger<PluginDriverHandler>(output), metrics, pool);
             EventMonitor monitor = new(options, live.Factory, new DelegateHandlerFactory(handler), new TestOutputLogger<EventMonitor>(output));
 
             await live.CreateAsync(ct);

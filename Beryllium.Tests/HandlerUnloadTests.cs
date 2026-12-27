@@ -38,15 +38,15 @@ namespace Beryllium.Tests
             this._plugin.Dispose();
         }
 
-        private IFilterHandler Create(string? handlerClass = null, params IEnumerable<KeyValuePair<string, string?>> settings) =>
-            new FilterHandlerFactory(this._services, this._loader).Create(Filter(handlerClass), new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
+        private IDriverHandler Create(string? handlerClass = null, params IEnumerable<KeyValuePair<string, string?>> settings) =>
+            new DriverHandlerFactory(this._services, this._loader).Create(Driver(handlerClass), new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
 
-        private DriverOptions Filter(string? handlerClass = null) => new() { Name = "users", Filter = { BaseDn = "o=x" }, HandlerAssembly = this._plugin.Assembly, HandlerClass = handlerClass ?? TestPlugin.Class };
+        private DriverOptions Driver(string? handlerClass = null) => new() { Name = "users", Filter = { BaseDn = "o=x" }, HandlerAssembly = this._plugin.Assembly, HandlerClass = handlerClass ?? TestPlugin.Class };
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private void CreateAndCall(string? handlerClass = null)
         {
-            IFilterHandler handler = Create(handlerClass);
+            IDriverHandler handler = Create(handlerClass);
             handler.HandleAsync(new DirectoryChangeEvent("users", DirectoryChangeType.Add, "cn=a,o=x", null, DateTimeOffset.UtcNow, []) { DeliveryId = Guid.NewGuid() },
                 CancellationToken.None).GetAwaiter().GetResult();
         }
@@ -99,7 +99,7 @@ namespace Beryllium.Tests
         [MethodImpl(MethodImplOptions.NoInlining)]
         private HandlerResponse? ResponseOf(string handlerClass, params IEnumerable<KeyValuePair<string, string?>> settings)
         {
-            PluginFilterHandler handler = Assert.IsType<PluginFilterHandler>(Create(handlerClass, settings));
+            PluginDriverHandler handler = Assert.IsType<PluginDriverHandler>(Create(handlerClass, settings));
             HandlerResponse? response = handler.Handler.HandleAsync(new DirectoryChangeEvent("users", DirectoryChangeType.Add, "cn=a,o=x", null, DateTimeOffset.UtcNow, []) { DeliveryId = Guid.NewGuid() },
                 CancellationToken.None).GetAwaiter().GetResult();
             handler.DisposeAsync().AsTask().GetAwaiter().GetResult();
@@ -207,7 +207,7 @@ namespace Beryllium.Tests
         [Fact]
         public async Task An_assembly_still_referenced_is_reported_as_loaded()
         {
-            IFilterHandler handler = Create();
+            IDriverHandler handler = Create();
 
             IReadOnlyList<UnloadingAssembly> unloading = this._loader.Unload();
             await UnloadingAssembly.WaitAsync(unloading, TimeSpan.FromMilliseconds(200));
@@ -254,7 +254,7 @@ namespace Beryllium.Tests
             using ServiceProvider services = new ServiceCollection().AddLogging().AddSingleton(new BerylliumOptions())
                 .AddSingleton<IConfiguration>(new ConfigurationBuilder().Build()).BuildServiceProvider();
 
-            PluginFilterHandler handler = Assert.IsType<PluginFilterHandler>(new FilterHandlerFactory(services, this._loader).Create(driver, given));
+            PluginDriverHandler handler = Assert.IsType<PluginDriverHandler>(new DriverHandlerFactory(services, this._loader).Create(driver, given));
 
             // The class is this one, loaded a second time in its own context, so its properties are read by name.
             Assert.Same(given, handler.Handler.GetType().GetProperty(nameof(TakesSettings.All))!.GetValue(handler.Handler));
