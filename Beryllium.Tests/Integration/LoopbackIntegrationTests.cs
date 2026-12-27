@@ -94,8 +94,7 @@ namespace Beryllium.Tests.Integration
         private static DriverOptions Driver(string name, string root) => new()
         {
             Name = name,
-            Filter = { BaseDn = root },
-            Scope = SearchScope.Subtree,
+            Filter = { BaseDn = root, Scope = SearchScope.Subtree },
         };
 
         private static Task SetDescriptionAsync(LdapConnection connection, string dn, string value, CancellationToken ct) =>

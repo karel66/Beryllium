@@ -41,8 +41,7 @@ namespace Beryllium.Tests.Integration
                 new DriverOptions
                 {
                     Name = "rename-move-test",
-                    Filter = { BaseDn = root, ObjectClass = ["organizationalRole"] },
-                    Scope = SearchScope.Subtree,
+                    Filter = { BaseDn = root, Scope = SearchScope.Subtree, ObjectClass = ["organizationalRole"] },
                 },
             ];
 

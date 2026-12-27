@@ -74,7 +74,7 @@ namespace Beryllium.Tests
             using SpoolStore store = new(this._dir, NullLogger.Instance);
             _ = store.Insert("users", "{}");
 
-            Assert.Equal(0, RunWith(new() { ["Beryllium:Port"] = "many", ["Beryllium:Drivers:0:Scope"] = "Everywhere" }));
+            Assert.Equal(0, RunWith(new() { ["Beryllium:Port"] = "many", ["Beryllium:Drivers:0:Filter:Scope"] = "Everywhere" }));
             Assert.Contains("users", this._output.ToString());
         }
 

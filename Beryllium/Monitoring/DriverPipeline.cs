@@ -66,8 +66,8 @@ namespace Beryllium.Monitoring
 
         /// <summary>Whether the driver reports a change if the entry's class is right: base DN and scope, change type and attribute.</summary>
         public bool AcceptsAnyClass(ClassifiedEvent change) =>
-            (DN.IsInScope(change.Dn, this._driver.Filter.BaseDn, this._driver.Scope)
-             || (change.PreviousDn is not null && DN.IsInScope(change.PreviousDn, this._driver.Filter.BaseDn, this._driver.Scope)))
+            (DN.IsInScope(change.Dn, this._driver.Filter.BaseDn, this._driver.Filter.Scope)
+             || (change.PreviousDn is not null && DN.IsInScope(change.PreviousDn, this._driver.Filter.BaseDn, this._driver.Filter.Scope)))
             && this._driver.ChangeTypes.HasFlag(ToFlag(change.ChangeType))
             && (change.Attribute is null || this._monitored is null || this._monitored.Contains(change.Attribute.Attribute));
 

@@ -4,8 +4,8 @@ using Beryllium.Ldap;
 namespace Beryllium.Options
 {
     /// <summary>
-    /// One driver, an entry in Beryllium:Drivers: the changes to report (<see cref="Filter"/>, <see cref="Scope"/>,
-    /// <see cref="ChangeTypes"/>) and the handler that gets them. eDirectory events are server-wide; only those the driver
+    /// One driver, an entry in Beryllium:Drivers: the changes to report (<see cref="Filter"/>, <see cref="ChangeTypes"/>)
+    /// and the handler that gets them. eDirectory events are server-wide; only those the driver
     /// takes are reported to it.
     /// </summary>
     public sealed class DriverOptions
@@ -18,9 +18,6 @@ namespace Beryllium.Options
 
         /// <summary>Which entries and attributes the driver reports on.</summary>
         public FilterOptions Filter { get; set; } = new();
-
-        /// <summary>How far below <see cref="FilterOptions.BaseDn"/> the entries may be.</summary>
-        public SearchScope Scope { get; set; } = SearchScope.Subtree;
 
         public ChangeTypes ChangeTypes { get; set; } = ChangeTypes.All;
 
@@ -104,10 +101,6 @@ namespace Beryllium.Options
                 }
             }
 
-            if (!Enum.IsDefined(this.Scope))
-            {
-                yield return (nameof(this.Scope), $"{this.Scope} is not one of {string.Join(", ", Enum.GetNames<SearchScope>())}.");
-            }
             if (this.ChangeTypes == 0 || (this.ChangeTypes & ~ChangeTypes.All) != 0)
             {
                 yield return (nameof(this.ChangeTypes), $"{this.ChangeTypes} is not one or more of {string.Join(", ", Enum.GetNames<ChangeTypes>())}.");

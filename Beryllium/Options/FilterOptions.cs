@@ -7,8 +7,11 @@ namespace Beryllium.Options
     /// </summary>
     public sealed class FilterOptions
     {
-        /// <summary>The top of the subtree to report on, an LDAP DN (see also <see cref="DriverOptions.Scope"/>). Required.</summary>
+        /// <summary>The top of the subtree to report on, an LDAP DN (see also <see cref="Scope"/>). Required.</summary>
         public string BaseDn { get; set; } = "";
+
+        /// <summary>How far below <see cref="BaseDn"/> the entries may be.</summary>
+        public SearchScope Scope { get; set; } = SearchScope.Subtree;
 
         /// <summary>
         /// Object classes to report on, as the event names the entry's class: one LDAP class name, its own structural class
@@ -28,6 +31,10 @@ namespace Beryllium.Options
             if (!string.IsNullOrWhiteSpace(this.BaseDn) && !DN.LooksLikeLdapDn(this.BaseDn))
             {
                 yield return (nameof(this.BaseDn), $"\"{this.BaseDn}\" is not an LDAP DN (ou=unit,o=org).");
+            }
+            if (!Enum.IsDefined(this.Scope))
+            {
+                yield return (nameof(this.Scope), $"{this.Scope} is not one of {string.Join(", ", Enum.GetNames<SearchScope>())}.");
             }
             if (this.Attributes.Any(static a => string.IsNullOrWhiteSpace(a) || a.Trim() != a))
             {

@@ -45,12 +45,12 @@ namespace Beryllium.Tests
             {
                 ["Beryllium:Drivers:0:Name"] = "users",
                 ["Beryllium:Drivers:0:Filter:BaseDn"] = "ou=users,o=xiam",
-                ["Beryllium:Drivers:0:Scope"] = "OneLevel",
+                ["Beryllium:Drivers:0:Filter:Scope"] = "OneLevel",
                 ["Beryllium:Drivers:0:ChangeTypes"] = "Add, Modify, PasswordChange",
             });
 
             DriverOptions driver = Assert.Single(options.Drivers);
-            Assert.Equal(SearchScope.OneLevel, driver.Scope);
+            Assert.Equal(SearchScope.OneLevel, driver.Filter.Scope);
             Assert.Equal(ChangeTypes.Add | ChangeTypes.Modify | ChangeTypes.PasswordChange, driver.ChangeTypes);
             Assert.Empty(driver.Filter.ObjectClass);
         }

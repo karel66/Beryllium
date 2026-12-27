@@ -43,8 +43,7 @@ namespace Beryllium.Tests.Integration
             DriverOptions driver = new()
             {
                 Name = "users",
-                Filter = { BaseDn = root, ObjectClass = ["inetOrgPerson"], Attributes = [GroupMembershipResponder.Attribute] },
-                Scope = SearchScope.Subtree,
+                Filter = { BaseDn = root, Scope = SearchScope.Subtree, ObjectClass = ["inetOrgPerson"], Attributes = [GroupMembershipResponder.Attribute] },
                 HandlerAssembly = TestPlugin.Assembly,
                 HandlerClass = TestPlugin.Class,
             };

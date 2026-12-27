@@ -42,8 +42,7 @@ namespace Beryllium.Tests.Integration
                 new DriverOptions
                 {
                     Name = "password-test",
-                    Filter = { BaseDn = root },
-                    Scope = SearchScope.Subtree,
+                    Filter = { BaseDn = root, Scope = SearchScope.Subtree },
                 },
             ];
 

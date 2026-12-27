@@ -175,7 +175,7 @@ namespace Beryllium.Tests
         [InlineData("TrustedCertificateThumbprint:0", "TrustedCertificateThumbprint is a list or a section; it is one value.")]
         [InlineData("Port:Value", "Port is a list or a section; it is one value.")]
         [InlineData("WriterAccount:User:0", "WriterAccount:User is a list or a section; it is one value.")]
-        [InlineData("Drivers:0:Scope:0", "Drivers:0:Scope is a list or a section; it is one value.")]
+        [InlineData("Drivers:0:Filter:Scope:0", "Drivers:0:Filter:Scope is a list or a section; it is one value.")]
         [InlineData("PasswordAttributes:0:Name", "PasswordAttributes:0 is a list or a section; it is one value.")]
         [InlineData("EventTypes:0:0", "EventTypes:0 is a list or a section; it is one value.")]
         [InlineData("Encryption:Certificates:0:Name", "Encryption:Certificates:0 is a list or a section; it is one value.")]
@@ -215,10 +215,11 @@ namespace Beryllium.Tests
         }
 
         [Theory]
-        [InlineData("Filter:Scope", "Beryllium:Drivers:0:Filter:Scope is not a setting; the section has only BaseDn, ObjectClass, Attributes.")]
-        [InlineData("Filter:ObjectClasses:0", "Beryllium:Drivers:0:Filter:ObjectClasses is not a setting; the section has only BaseDn, ObjectClass, Attributes.")]
-        [InlineData("Filter", "Beryllium:Drivers:0:Filter is a value; it is a section with BaseDn, ObjectClass, Attributes.")]
+        [InlineData("Filter:Scop", "Beryllium:Drivers:0:Filter:Scop is not a setting; the section has only BaseDn, Scope, ObjectClass, Attributes.")]
+        [InlineData("Filter:ObjectClasses:0", "Beryllium:Drivers:0:Filter:ObjectClasses is not a setting; the section has only BaseDn, Scope, ObjectClass, Attributes.")]
+        [InlineData("Filter", "Beryllium:Drivers:0:Filter is a value; it is a section with BaseDn, Scope, ObjectClass, Attributes.")]
         [InlineData("BaseDn", "Beryllium:Drivers:0:BaseDn belongs in the driver's Filter section: Beryllium:Drivers:0:Filter:BaseDn.")]
+        [InlineData("Scope", "Beryllium:Drivers:0:Scope belongs in the driver's Filter section: Beryllium:Drivers:0:Filter:Scope.")]
         [InlineData("ObjectClass:0", "Beryllium:Drivers:0:ObjectClass belongs in the driver's Filter section: Beryllium:Drivers:0:Filter:ObjectClass.")]
         [InlineData("Attributes:0", "Beryllium:Drivers:0:Attributes belongs in the driver's Filter section: Beryllium:Drivers:0:Filter:Attributes.")]
         public void Filter_settings_that_would_bind_to_nothing_are_refused(string key, string problem)
@@ -273,8 +274,8 @@ namespace Beryllium.Tests
         public void Unknown_enum_values_are_refused()
         {
             DriverOptions driver = Users();
-            driver.Scope = (SearchScope)7;
-            Assert.StartsWith("Beryllium:Drivers:0:Scope (driver \"users\"): 7 is not one of Base, OneLevel, Subtree", Assert.Single(Failures(Valid(driver))));
+            driver.Filter.Scope = (SearchScope)7;
+            Assert.StartsWith("Beryllium:Drivers:0:Filter:Scope (driver \"users\"): 7 is not one of Base, OneLevel, Subtree", Assert.Single(Failures(Valid(driver))));
 
             Assert.Empty(new FileLoggingOptions().Problems());
             Assert.StartsWith("FileLogging:MinimumLevel: 9", Assert.Single(new FileLoggingOptions { MinimumLevel = (Serilog.Events.LogEventLevel)9 }.Problems()));

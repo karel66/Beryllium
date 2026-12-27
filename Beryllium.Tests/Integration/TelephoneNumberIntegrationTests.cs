@@ -112,7 +112,7 @@ namespace Beryllium.Tests.Integration
 
             BerylliumOptions options = LiveDirectory.ServiceOptions(config);
 
-            DriverOptions? driver = options.Drivers.FirstOrDefault(f => DN.IsInScope(entryDn, f.Filter.BaseDn, f.Scope)
+            DriverOptions? driver = options.Drivers.FirstOrDefault(f => DN.IsInScope(entryDn, f.Filter.BaseDn, f.Filter.Scope)
                 && (f.Filter.Attributes.Count == 0 || f.Filter.Attributes.Contains(attribute, StringComparer.OrdinalIgnoreCase)));
             Assert.True(driver is not null, $"No entry in Beryllium:Drivers covers {entryDn} and monitors {attribute}.");
             options.Drivers = [driver]; // a second one that covers the entry would report each change twice
