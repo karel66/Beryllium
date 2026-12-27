@@ -152,7 +152,7 @@ namespace Beryllium.Tests
 
         /// <summary>
         /// A handler folder without a .deps.json (so the folder is its dependencies) holding the test plugin and copies of
-        /// <paramref name="libraries"/> from the service's folder; the path of the plugin.
+        /// <paramref name="libraries"/> the service has, from its folder or the .NET framework's; the path of the plugin.
         /// </summary>
         private string Bring(params string[] libraries)
         {
@@ -160,7 +160,7 @@ namespace Beryllium.Tests
             File.Copy(TestPlugin.Assembly, plugin);
             foreach (string library in libraries)
             {
-                File.Copy(Path.Combine(AppContext.BaseDirectory, library + ".dll"), Path.Combine(this._folder, library + ".dll"));
+                File.Copy(Assembly.Load(library).Location, Path.Combine(this._folder, library + ".dll"));
             }
             return plugin;
         }

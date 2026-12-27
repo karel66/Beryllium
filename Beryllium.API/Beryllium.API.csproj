@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- The contract of handler assemblies: the change types and the handler interface. Plain net10.0, no other dependencies. -->
+  <!-- The contract of handler assemblies: the change types and the handler interface. No other dependencies. -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Beryllium.API</RootNamespace>

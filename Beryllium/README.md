@@ -203,7 +203,8 @@ settings:
 }
 ```
 
-The assembly references `Beryllium.API` (plain `net10.0`, no Windows dependency). The class is public, not abstract, and
+The assembly targets `net10.0-windows`, as `Beryllium.API`, which it references, does; its `Microsoft.Extensions.*`
+packages are of the 10.0 line, like the service's. The class is public, not abstract, and
 implements `Beryllium.API.IDirectoryChangeHandler`, itself or by deriving from `Beryllium.Drivers.NullDriverBase` (see *NullDriverBase* below). An assembly may have several handler classes, and drivers may share
 one:
 
