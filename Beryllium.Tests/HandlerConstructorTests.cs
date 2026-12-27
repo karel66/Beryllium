@@ -21,8 +21,8 @@ namespace Beryllium.Tests
         public HandlerConstructorTests()
         {
             this._settings = new ConfigurationBuilder()
-                .AddInMemoryCollection(new Dictionary<string, string?> { ["Beryllium:Filters:0:Target"] = "x" }).Build();
-            this._section = this._settings.GetSection("Beryllium:Filters:0");
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["Beryllium:Drivers:0:Target"] = "x" }).Build();
+            this._section = this._settings.GetSection("Beryllium:Drivers:0");
         }
 
         private static ServiceProvider Services()
@@ -80,14 +80,14 @@ namespace Beryllium.Tests
             BerylliumOptions options = new()
             {
                 Host = "ldap.test",
-                Filters = [new FilterOptions { Name = "users", BaseDn = "o=org", HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class }],
+                Drivers = [new DriverOptions { Name = "users", Filter = { BaseDn = "o=org" }, HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class }],
             };
 
             // EchoHandler takes ILogger<EchoHandler>, which this service provider lacks.
             using ServiceProvider bare = new ServiceCollection().BuildServiceProvider();
             string failure = Assert.Single(new SettingsValidator(null, bare.GetRequiredService<IServiceProviderIsService>()).Validate(null, options).Failures!);
 
-            Assert.StartsWith("Beryllium:Filters:0:HandlerClass (filter \"users\"): ", failure);
+            Assert.StartsWith("Beryllium:Drivers:0:HandlerClass (driver \"users\"): ", failure);
             Assert.Contains("ILogger", failure);
             using ServiceProvider services = Services();
             Assert.True(new SettingsValidator(null, services.GetRequiredService<IServiceProviderIsService>()).Validate(null, options).Succeeded);
@@ -96,7 +96,7 @@ namespace Beryllium.Tests
         [Fact]
         public void The_plugin_names_the_handler_in_the_log()
         {
-            PluginFilterHandler handler = new(new FilterOptions { Name = "users", BaseDn = "o=org", HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class },
+            PluginFilterHandler handler = new(new DriverOptions { Name = "users", Filter = { BaseDn = "o=org" }, HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class },
                 new WithSection(this._section), new BerylliumOptions(), Microsoft.Extensions.Logging.Abstractions.NullLogger<PluginFilterHandler>.Instance);
 
             Assert.Equal(typeof(WithSection).FullName, ((IFilterHandler)handler).Name);

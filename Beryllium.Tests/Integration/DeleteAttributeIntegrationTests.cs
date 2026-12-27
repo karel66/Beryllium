@@ -31,11 +31,11 @@ namespace Beryllium.Tests.Integration
             ITestOutputHelper? output = TestContext.Current.TestOutputHelper;
             string item = $"cn=item,{live.Root}";
             BerylliumOptions options = live.Options;
-            FilterOptions filter = new() { Name = "delete-attribute-test", BaseDn = live.Root, HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class };
+            DriverOptions driver = new() { Name = "delete-attribute-test", Filter = { BaseDn = live.Root }, HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class };
             options.WriterAccount = live.Settings.GetSection("WriteBackAccount").Get<Credentials>() is { Dn: not null } configured
                 ? configured
                 : options.Credentials ?? throw new InvalidOperationException("Needs Beryllium:Credentials or IntegrationTest:WriteBackAccount.");
-            options.Filters = [filter];
+            options.Drivers = [driver];
 
             using BerylliumMetrics metrics = new();
             using MetricCapture capture = new(metrics);
@@ -76,8 +76,8 @@ namespace Beryllium.Tests.Integration
 
             async Task HandleAsync(Action<SourceChanges> script)
             {
-                PluginFilterHandler handler = new(filter, ScriptedBaseHandler.Runs(script), options, new TestOutputLogger<PluginFilterHandler>(output), metrics, pool);
-                await handler.HandleAsync(new DirectoryChangeEvent(filter.Name, DirectoryChangeType.Modify, item, null, DateTimeOffset.UtcNow, []) { DeliveryId = Guid.NewGuid() }, ct);
+                PluginFilterHandler handler = new(driver, ScriptedBaseHandler.Runs(script), options, new TestOutputLogger<PluginFilterHandler>(output), metrics, pool);
+                await handler.HandleAsync(new DirectoryChangeEvent(driver.Name, DirectoryChangeType.Modify, item, null, DateTimeOffset.UtcNow, []) { DeliveryId = Guid.NewGuid() }, ct);
             }
 
             async Task<(string? Missing, string? Description)> ReadAsync()

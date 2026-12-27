@@ -8,12 +8,12 @@ namespace Beryllium.Tests
 {
     public sealed class SettingsValidatorTests
     {
-        private static FilterOptions Users(string? assembly = null, string name = "users") => new() { Name = name, BaseDn = "ou=users,o=xiam", HandlerAssembly = assembly ?? TestPlugin.Assembly, HandlerClass = TestPlugin.Class };
+        private static DriverOptions Users(string? assembly = null, string name = "users") => new() { Name = name, Filter = { BaseDn = "ou=users,o=xiam" }, HandlerAssembly = assembly ?? TestPlugin.Assembly, HandlerClass = TestPlugin.Class };
 
         [Fact]
         public void The_validator_reports_every_filter()
         {
-            BerylliumOptions options = new() { Host = "ldap.test", Filters = [Users(assembly: "Missing.One"), Users(name: "staff", assembly: "Missing.Two")] };
+            BerylliumOptions options = new() { Host = "ldap.test", Drivers = [Users(assembly: "Missing.One"), Users(name: "staff", assembly: "Missing.Two")] };
             ValidateOptionsResult result = new SettingsValidator().Validate(null, options);
             Assert.True(result.Failed);
             Assert.Equal(2, result.Failures!.Count());
@@ -22,23 +22,23 @@ namespace Beryllium.Tests
         [Theory]
         [InlineData("users")]
         [InlineData("Users")] // the trace files and pending.db tell filters apart by name
-        public void Filters_with_the_same_name_are_refused(string second)
+        public void Drivers_with_the_same_name_are_refused(string second)
         {
-            BerylliumOptions options = new() { Host = "ldap.test", Filters = [Users(), Users(name: second)] };
+            BerylliumOptions options = new() { Host = "ldap.test", Drivers = [Users(), Users(name: second)] };
 
-            Assert.Equal("Names in Beryllium:Filters must be unique.", Assert.Single(new SettingsValidator().Validate(null, options).Failures!));
+            Assert.Equal("Names in Beryllium:Drivers must be unique.", Assert.Single(new SettingsValidator().Validate(null, options).Failures!));
         }
 
         [Theory]
         [InlineData(0)]
-        [InlineData(FilterOptions.MaxWorkers + 1)]
+        [InlineData(DriverOptions.MaxWorkers + 1)]
         public void A_number_of_workers_out_of_range_is_refused(int workers)
         {
-            FilterOptions filter = Users();
-            filter.Workers = workers;
-            BerylliumOptions options = new() { Host = "ldap.test", Filters = [filter] };
+            DriverOptions driver = Users();
+            driver.Workers = workers;
+            BerylliumOptions options = new() { Host = "ldap.test", Drivers = [driver] };
 
-            Assert.Equal($"Beryllium:Filters:0:Workers (filter \"users\"): {workers} is not between 1 and 32.",
+            Assert.Equal($"Beryllium:Drivers:0:Workers (driver \"users\"): {workers} is not between 1 and 32.",
                 Assert.Single(new SettingsValidator().Validate(null, options).Failures!));
         }
 
@@ -48,7 +48,7 @@ namespace Beryllium.Tests
         [InlineData("ids.Beryllium", false)]
         public void The_container_of_the_id_policies_must_be_an_LDAP_DN(string container, bool accepted)
         {
-            BerylliumOptions options = new() { Host = "ldap.test", Filters = [Users()], IdPolicies = { ContainerDn = container } };
+            BerylliumOptions options = new() { Host = "ldap.test", Drivers = [Users()], IdPolicies = { ContainerDn = container } };
 
             ValidateOptionsResult result = new SettingsValidator().Validate(null, options);
 
@@ -59,9 +59,9 @@ namespace Beryllium.Tests
         [Fact]
         public void A_handler_that_takes_the_generator_stops_the_service_without_a_container()
         {
-            FilterOptions filter = Users();
-            filter.HandlerAssembly = typeof(IdGeneratorTests).Assembly.Location;
-            filter.HandlerClass = typeof(IdGeneratorTests.WithGenerator).FullName;
+            DriverOptions driver = Users();
+            driver.HandlerAssembly = typeof(IdGeneratorTests).Assembly.Location;
+            driver.HandlerClass = typeof(IdGeneratorTests.WithGenerator).FullName;
             ServiceCollection services = new();
             new Startup(new ConfigurationBuilder().Build(), new Microsoft.Extensions.Hosting.Internal.HostingEnvironment(), AppContext.BaseDirectory)
                 .ConfigureBeryllium(services);
@@ -69,7 +69,7 @@ namespace Beryllium.Tests
             BerylliumOptions options = new()
             {
                 Host = "ldap.test",
-                Filters = [filter],
+                Drivers = [driver],
                 WriterAccount = new Credentials { User = "cn=a1,o=sys", Password = ProtectedPassword.Protect("pw", [TestCertificates.Default]) },
             };
             SettingsValidator validator = new(null, provider.GetRequiredService<IServiceProviderIsService>());
@@ -78,7 +78,7 @@ namespace Beryllium.Tests
             options.IdPolicies.ContainerDn = "";
             string problem = Assert.Single(validator.Validate(null, options).Failures!);
 
-            Assert.StartsWith("Beryllium:Filters:0:HandlerClass (filter \"users\")", problem);
+            Assert.StartsWith("Beryllium:Drivers:0:HandlerClass (driver \"users\")", problem);
             Assert.Contains("Beryllium:IdPolicies:ContainerDn", problem);
         }
 
@@ -89,7 +89,7 @@ namespace Beryllium.Tests
             {
                 Host = "ldap.test",
                 Credentials = new Credentials { User = "cn=admin,ou=users,o=sys", Password = "plain" },
-                Filters = [Users()],
+                Drivers = [Users()],
             };
             string problem = Assert.Single(new SettingsValidator().Validate(null, options).Failures!);
             Assert.StartsWith("Beryllium:Credentials (monitor account): Password cannot be decrypted", problem);
@@ -107,11 +107,11 @@ namespace Beryllium.Tests
         [InlineData("inetOrgPerson ")]
         public void An_object_class_that_matches_no_entry_is_refused(string objectClass)
         {
-            FilterOptions filter = Users();
-            filter.ObjectClass = ["Person", objectClass];
-            BerylliumOptions options = new() { Host = "ldap.test", Filters = [filter] };
+            DriverOptions driver = Users();
+            driver.Filter.ObjectClass = ["Person", objectClass];
+            BerylliumOptions options = new() { Host = "ldap.test", Drivers = [driver] };
 
-            Assert.StartsWith("Beryllium:Filters:0:ObjectClass (filter \"users\"): names must not be blank",
+            Assert.StartsWith("Beryllium:Drivers:0:Filter:ObjectClass (driver \"users\"): names must not be blank",
                 Assert.Single(new SettingsValidator().Validate(null, options).Failures!));
         }
 
@@ -119,15 +119,15 @@ namespace Beryllium.Tests
         public void Object_classes_on_a_filter_for_password_changes_only_are_refused()
         {
             // A ChangePassword event names no class, so the filter would never report anything.
-            FilterOptions filter = Users();
-            filter.ObjectClass = ["inetOrgPerson"];
-            filter.ChangeTypes = ChangeTypes.PasswordChange;
-            BerylliumOptions options = new() { Host = "ldap.test", Filters = [filter] };
+            DriverOptions driver = Users();
+            driver.Filter.ObjectClass = ["inetOrgPerson"];
+            driver.ChangeTypes = ChangeTypes.PasswordChange;
+            BerylliumOptions options = new() { Host = "ldap.test", Drivers = [driver] };
 
-            Assert.StartsWith("Beryllium:Filters:0:ObjectClass (filter \"users\"): a filter for password changes only",
+            Assert.StartsWith("Beryllium:Drivers:0:Filter:ObjectClass (driver \"users\"): a driver for password changes only",
                 Assert.Single(new SettingsValidator().Validate(null, options).Failures!));
 
-            filter.ChangeTypes = ChangeTypes.PasswordChange | ChangeTypes.Add;
+            driver.ChangeTypes = ChangeTypes.PasswordChange | ChangeTypes.Add;
             Assert.True(new SettingsValidator().Validate(null, options).Succeeded);
         }
 
@@ -137,25 +137,25 @@ namespace Beryllium.Tests
             IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Beryllium:Host"] = "ldap.test",
-                ["Beryllium:Filters:0:Name"] = "users",
-                ["Beryllium:Filters:0:BaseDn"] = "ou=users,o=x",
-                ["Beryllium:Filters:0:HandlerAssembly"] = TestPlugin.Assembly,
-                ["Beryllium:Filters:0:HandlerClass"] = TestPlugin.Class,
-                ["Beryllium:Filters:0:ObjectClass"] = "inetOrgPerson",
+                ["Beryllium:Drivers:0:Name"] = "users",
+                ["Beryllium:Drivers:0:Filter:BaseDn"] = "ou=users,o=x",
+                ["Beryllium:Drivers:0:HandlerAssembly"] = TestPlugin.Assembly,
+                ["Beryllium:Drivers:0:HandlerClass"] = TestPlugin.Class,
+                ["Beryllium:Drivers:0:Filter:ObjectClass"] = "inetOrgPerson",
             }).Build();
             BerylliumOptions options = configuration.GetSection(BerylliumOptions.SectionName).Get<BerylliumOptions>()!;
 
-            Assert.Equal("Beryllium:Filters:0:ObjectClass is a value; it is a list of class names, e.g. [ \"inetOrgPerson\" ].",
+            Assert.Equal("Beryllium:Drivers:0:Filter:ObjectClass is a value; it is a list of class names, e.g. [ \"inetOrgPerson\" ].",
                 Assert.Single(new SettingsValidator(configuration: configuration).Validate(null, options).Failures!));
         }
 
         private static IEnumerable<string> Failures(BerylliumOptions options, IConfiguration? configuration = null) =>
             new SettingsValidator(configuration: configuration).Validate(null, options).Failures ?? [];
 
-        private static BerylliumOptions Valid(FilterOptions? filter = null) => new() { Host = "ldap.test", Filters = [filter ?? Users()] };
+        private static BerylliumOptions Valid(DriverOptions? driver = null) => new() { Host = "ldap.test", Drivers = [driver ?? Users()] };
 
         [Theory]
-        [InlineData("Filters:0:Attributes", "mail", "attribute names")]
+        [InlineData("Drivers:0:Filter:Attributes", "mail", "attribute names")]
         [InlineData("IgnoredAttributes", "loginTime", "attribute names")]
         [InlineData("PasswordAttributes", "userPassword", "attribute names")]
         [InlineData("EventTypes", "AddValue", "event types")]
@@ -163,7 +163,7 @@ namespace Beryllium.Tests
         {
             IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["Beryllium:Filters:0:Name"] = "users",
+                ["Beryllium:Drivers:0:Name"] = "users",
                 [$"Beryllium:{key}"] = value,
             }).Build();
 
@@ -175,23 +175,54 @@ namespace Beryllium.Tests
         [InlineData("1", false)]
         [InlineData("0,2", false)]
         [InlineData("users", false)]
-        public void Filters_must_be_numbered_from_0_without_gaps(string keys, bool valid)
+        public void Drivers_must_be_numbered_from_0_without_gaps(string keys, bool valid)
         {
             IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(
-                keys.Split(',').Select(static k => KeyValuePair.Create<string, string?>($"Beryllium:Filters:{k}:Name", "f" + k))).Build();
+                keys.Split(',').Select(static k => KeyValuePair.Create<string, string?>($"Beryllium:Drivers:{k}:Name", "f" + k))).Build();
 
             Assert.Equal(valid, !Failures(Valid(), configuration).Any());
+        }
+
+        [Theory]
+        [InlineData("Filter:Scope", "Beryllium:Drivers:0:Filter:Scope is not a setting; the section has only BaseDn and ObjectClass and Attributes.")]
+        [InlineData("Filter:ObjectClasses:0", "Beryllium:Drivers:0:Filter:ObjectClasses is not a setting; the section has only BaseDn and ObjectClass and Attributes.")]
+        [InlineData("Filter", "Beryllium:Drivers:0:Filter is a value; it is a section with BaseDn and ObjectClass and Attributes.")]
+        [InlineData("BaseDn", "Beryllium:Drivers:0:BaseDn belongs in the driver's Filter section: Beryllium:Drivers:0:Filter:BaseDn.")]
+        [InlineData("ObjectClass:0", "Beryllium:Drivers:0:ObjectClass belongs in the driver's Filter section: Beryllium:Drivers:0:Filter:ObjectClass.")]
+        [InlineData("Attributes:0", "Beryllium:Drivers:0:Attributes belongs in the driver's Filter section: Beryllium:Drivers:0:Filter:Attributes.")]
+        public void Filter_settings_that_would_bind_to_nothing_are_refused(string key, string problem)
+        {
+            IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Beryllium:Drivers:0:Name"] = "users",
+                [$"Beryllium:Drivers:0:{key}"] = "x",
+            }).Build();
+
+            Assert.Equal(problem, Assert.Single(Failures(Valid(), configuration)));
+        }
+
+        [Fact]
+        public void A_drivers_own_settings_are_not_checked()
+        {
+            IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Beryllium:Drivers:0:Name"] = "users",
+                ["Beryllium:Drivers:0:Filter:BaseDn"] = "o=x",
+                ["Beryllium:Drivers:0:Target"] = "https://idm.example/users",
+            }).Build();
+
+            Assert.Empty(Failures(Valid(), configuration));
         }
 
         [Fact]
         public void Attribute_names_that_match_nothing_are_refused()
         {
-            FilterOptions filter = Users();
-            filter.Attributes = ["mail", " title"];
-            BerylliumOptions options = Valid(filter);
-            Assert.StartsWith("Beryllium:Filters:0:Attributes (filter \"users\"): names must not be blank", Assert.Single(Failures(options)));
+            DriverOptions driver = Users();
+            driver.Filter.Attributes = ["mail", " title"];
+            BerylliumOptions options = Valid(driver);
+            Assert.StartsWith("Beryllium:Drivers:0:Filter:Attributes (driver \"users\"): names must not be blank", Assert.Single(Failures(options)));
 
-            filter.Attributes = ["*"];
+            driver.Filter.Attributes = ["*"];
             options.IgnoredAttributes = [""];
             Assert.StartsWith("Beryllium:IgnoredAttributes: names must not be blank", Assert.Single(Failures(options)));
         }
@@ -202,17 +233,17 @@ namespace Beryllium.Tests
         [InlineData(65)]
         public void Change_types_that_are_none_or_unknown_are_refused(int changeTypes)
         {
-            FilterOptions filter = Users();
-            filter.ChangeTypes = (ChangeTypes)changeTypes;
-            Assert.StartsWith("Beryllium:Filters:0:ChangeTypes (filter \"users\")", Assert.Single(Failures(Valid(filter))));
+            DriverOptions driver = Users();
+            driver.ChangeTypes = (ChangeTypes)changeTypes;
+            Assert.StartsWith("Beryllium:Drivers:0:ChangeTypes (driver \"users\")", Assert.Single(Failures(Valid(driver))));
         }
 
         [Fact]
         public void Unknown_enum_values_are_refused()
         {
-            FilterOptions filter = Users();
-            filter.Scope = (SearchScope)7;
-            Assert.StartsWith("Beryllium:Filters:0:Scope (filter \"users\"): 7 is not one of Base, OneLevel, Subtree", Assert.Single(Failures(Valid(filter))));
+            DriverOptions driver = Users();
+            driver.Scope = (SearchScope)7;
+            Assert.StartsWith("Beryllium:Drivers:0:Scope (driver \"users\"): 7 is not one of Base, OneLevel, Subtree", Assert.Single(Failures(Valid(driver))));
 
             Assert.Empty(new FileLoggingOptions().Problems());
             Assert.StartsWith("FileLogging:MinimumLevel: 9", Assert.Single(new FileLoggingOptions { MinimumLevel = (Serilog.Events.LogEventLevel)9 }.Problems()));

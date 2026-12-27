@@ -45,13 +45,13 @@ namespace Beryllium.Tests.Integration
                 && !DN.Comparer.Equals(writerAccount.Dn, monitorAccount),
                 "Needs Beryllium:Credentials:User (the monitor's account) and Beryllium:WriterAccount with another User and a Password.");
 
-            options.Filters = [Filter("users", root), Filter("people", root)];
+            options.Drivers = [Filter("users", root), Filter("people", root)];
             output?.WriteLine($"monitor = {monitorAccount}, writer = {options.WriterDn}");
 
             CapturingHandler usersHandler = new();
             CapturingHandler peopleHandler = new();
             EventMonitor monitor = new(options, live.Factory,
-                new DelegateHandlerFactory(filter => filter.Name == "users" ? usersHandler : peopleHandler),
+                new DelegateHandlerFactory(driver => driver.Name == "users" ? usersHandler : peopleHandler),
                 NullLogger<EventMonitor>.Instance);
 
             await live.CreateAsync(ct);
@@ -91,10 +91,10 @@ namespace Beryllium.Tests.Integration
             }
         }
 
-        private static FilterOptions Filter(string name, string root) => new()
+        private static DriverOptions Filter(string name, string root) => new()
         {
             Name = name,
-            BaseDn = root,
+            Filter = { BaseDn = root },
             Scope = SearchScope.Subtree,
         };
 

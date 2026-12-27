@@ -8,6 +8,6 @@ namespace Beryllium.Handlers
     /// </summary>
     public interface IFilterHandlerFactory
     {
-        PausableHandler Create(FilterOptions filter);
+        PausableHandler Create(DriverOptions driver);
     }
 }

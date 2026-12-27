@@ -23,7 +23,7 @@ namespace Beryllium.Tests
             CancellationToken ct = TestContext.Current.CancellationToken;
             using PluginCopy plugin = new();
             string notes = Path.Combine(plugin.Folder, "notes.txt");
-            using ServiceFolder folder = new(ServiceFolder.Filter("users", plugin.Assembly, "Beryllium.Tests.Plugin.NotingHandler", ("Notes", notes), ("Tag", "old")));
+            using ServiceFolder folder = new(ServiceFolder.Driver("users", plugin.Assembly, "Beryllium.Tests.Plugin.NotingHandler", ("Notes", notes), ("Tag", "old")));
             using IHost host = folder.Build();
             ChannelWriter<EdirEvent>? stream = null;
             int streams = 0;
@@ -57,7 +57,7 @@ namespace Beryllium.Tests
             Assert.Equal(3, Pending(folder));
             Assert.Equal(["old cn=a,ou=users,o=x"], Lines(notes));
 
-            folder.Filters[0]!["Tag"] = "new";
+            folder.Drivers[0]!["Tag"] = "new";
             folder.Save();
             Assert.Equal((0, ""), await CommandAsync(ControlCommand.ResumeName, folder));
             await TaskWait.UntilAsync(() => Pending(folder) == 0);

@@ -6,10 +6,10 @@ namespace Beryllium.Tests
 {
     public sealed class WriterAccountTests
     {
-        private static FilterOptions Filter(string name) => new()
+        private static DriverOptions Filter(string name) => new()
         {
             Name = name,
-            BaseDn = "o=org",
+            Filter = { BaseDn = "o=org" },
             HandlerAssembly = TestPlugin.Assembly,
             HandlerClass = TestPlugin.Class,
         };
@@ -20,7 +20,7 @@ namespace Beryllium.Tests
         {
             Host = "ldap.test",
             WriterAccount = user is null && password is null ? null : new Credentials { User = user, Password = password },
-            Filters = [Filter("users")],
+            Drivers = [Filter("users")],
         };
 
         private static List<string> Problems(BerylliumOptions options) =>
@@ -127,7 +127,7 @@ namespace Beryllium.Tests
             {
                 ["Beryllium:WriterAccount:User"] = "cn=a1,o=sys",
                 ["Beryllium:WriterAccount:Password"] = "cms:x",
-                ["Beryllium:Filters:0:Name"] = "users",
+                ["Beryllium:Drivers:0:Name"] = "users",
                 ["Beryllium:Pool:IdleTimeoutSeconds"] = "120",
             });
             BerylliumOptions options = new();

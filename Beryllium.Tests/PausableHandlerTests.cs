@@ -14,7 +14,7 @@ namespace Beryllium.Tests
     public sealed class PausableHandlerTests : IDisposable
     {
         private static readonly TimeSpan Soon = TimeSpan.FromSeconds(10);
-        private static readonly FilterOptions Filter = new() { Name = "users", BaseDn = "ou=users,o=x" };
+        private static readonly DriverOptions Filter = new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" } };
 
         private readonly string _dir = Path.Combine(Path.GetTempPath(), "beryllium-pause-" + Guid.NewGuid().ToString("N"));
 

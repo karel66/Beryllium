@@ -37,12 +37,12 @@ namespace Beryllium.Tests.Integration
             string firstPassword = NewPassword(), secondPassword = NewPassword();
 
             BerylliumOptions options = live.Options;
-            options.Filters =
+            options.Drivers =
             [
-                new FilterOptions
+                new DriverOptions
                 {
                     Name = "password-test",
-                    BaseDn = root,
+                    Filter = { BaseDn = root },
                     Scope = SearchScope.Subtree,
                 },
             ];

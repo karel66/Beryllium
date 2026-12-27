@@ -93,21 +93,22 @@ namespace Beryllium.Tests
             ["Beryllium:Host"] = "ldap",
             ["Beryllium:WriterAccount:Password"] = "old",
             ["FileLogging:Directory"] = "logs",
-            ["Beryllium:Filters:0:Name"] = "users",
-            ["Beryllium:Filters:0:BaseDn"] = "ou=users,o=x",
-            ["Beryllium:Filters:0:ObjectClass:0"] = "inetOrgPerson",
-            ["Beryllium:Filters:0:HandlerAssembly"] = "C:\\a.dll",
-            ["Beryllium:Filters:0:HandlerClass"] = "A",
-            ["Beryllium:Filters:0:Target"] = "one",
-            ["Beryllium:Filters:1:Name"] = "groups",
-            ["Beryllium:Filters:1:BaseDn"] = "ou=groups,o=x",
+            ["Beryllium:Drivers:0:Name"] = "users",
+            ["Beryllium:Drivers:0:Filter:BaseDn"] = "ou=users,o=x",
+            ["Beryllium:Drivers:0:Filter:ObjectClass:0"] = "inetOrgPerson",
+            ["Beryllium:Drivers:0:HandlerAssembly"] = "C:\\a.dll",
+            ["Beryllium:Drivers:0:HandlerClass"] = "A",
+            ["Beryllium:Drivers:0:Target"] = "one",
+            ["Beryllium:Drivers:1:Name"] = "groups",
+            ["Beryllium:Drivers:1:Filter:BaseDn"] = "ou=groups,o=x",
         };
 
         [Theory]
-        [InlineData("Beryllium:Filters:0:HandlerAssembly")]
-        [InlineData("Beryllium:Filters:0:HandlerClass")]
-        [InlineData("Beryllium:Filters:0:Target")]
-        [InlineData("Beryllium:Filters:0:Mapping:mail")]
+        [InlineData("Beryllium:Drivers:0:HandlerAssembly")]
+        [InlineData("Beryllium:Drivers:0:HandlerClass")]
+        [InlineData("Beryllium:Drivers:0:Target")]
+        [InlineData("Beryllium:Drivers:0:Mapping:mail")]
+        [InlineData("Beryllium:Drivers:0:Rest:Target")]
         [InlineData("Acme:Url")]
         [InlineData("Beryllium:Encryption:Certificates:0")] // only --protect reads it
         public void Handler_settings_need_no_restart(string key) => Assert.Empty(Compare(key, "new"));
@@ -117,9 +118,9 @@ namespace Beryllium.Tests
         [InlineData("Beryllium:WriterAccount:Password")]
         [InlineData("Beryllium:Handlers:MaxRetryDelaySeconds")]
         [InlineData("FileLogging:Directory")]
-        [InlineData("Beryllium:Filters:0:BaseDn")]
-        [InlineData("Beryllium:Filters:0:ObjectClass:0")]
-        [InlineData("Beryllium:Filters:1:Workers")]
+        [InlineData("Beryllium:Drivers:0:Filter:BaseDn")]
+        [InlineData("Beryllium:Drivers:0:Filter:ObjectClass:0")]
+        [InlineData("Beryllium:Drivers:1:Workers")]
         public void Other_changed_settings_are_named_without_their_values(string key) => Assert.Equal([key], Compare(key, "77"));
 
         [Fact]
@@ -135,7 +136,7 @@ namespace Beryllium.Tests
         public void Reordered_filters_are_no_difference()
         {
             Dictionary<string, string?> reordered = Started().ToDictionary(
-                static s => s.Key.Replace("Filters:0", "Filters:x").Replace("Filters:1", "Filters:0").Replace("Filters:x", "Filters:1"), static s => s.Value);
+                static s => s.Key.Replace("Drivers:0", "Drivers:x").Replace("Drivers:1", "Drivers:0").Replace("Drivers:x", "Drivers:1"), static s => s.Value);
 
             Assert.Empty(SettingsDifference.NeedingRestart(From(Started()), From(reordered)));
         }
@@ -144,12 +145,12 @@ namespace Beryllium.Tests
         public void A_setting_a_moved_filter_lost_is_named_where_the_filter_is_now()
         {
             Dictionary<string, string?> settings = Started().ToDictionary(
-                static s => s.Key.Replace("Filters:1", "Filters:2").Replace("Filters:0", "Filters:1"), static s => s.Value);
-            _ = settings.Remove("Beryllium:Filters:1:ObjectClass:0");
-            settings["Beryllium:Filters:0:Name"] = "audit";
-            settings["Beryllium:Filters:0:BaseDn"] = "ou=audit,o=x";
+                static s => s.Key.Replace("Drivers:1", "Drivers:2").Replace("Drivers:0", "Drivers:1"), static s => s.Value);
+            _ = settings.Remove("Beryllium:Drivers:1:Filter:ObjectClass:0");
+            settings["Beryllium:Drivers:0:Name"] = "audit";
+            settings["Beryllium:Drivers:0:Filter:BaseDn"] = "ou=audit,o=x";
 
-            Assert.Equal(["Beryllium:Filters:0 (new filter \"audit\")", "Beryllium:Filters:1:ObjectClass:0"],
+            Assert.Equal(["Beryllium:Drivers:0 (new driver \"audit\")", "Beryllium:Drivers:1:Filter:ObjectClass:0"],
                 SettingsDifference.NeedingRestart(From(Started()), From(settings)));
         }
 
@@ -157,10 +158,10 @@ namespace Beryllium.Tests
         public void An_added_filter_is_named()
         {
             Dictionary<string, string?> settings = Started();
-            settings["Beryllium:Filters:2:Name"] = "devices";
-            settings["Beryllium:Filters:2:BaseDn"] = "ou=devices,o=x";
+            settings["Beryllium:Drivers:2:Name"] = "devices";
+            settings["Beryllium:Drivers:2:Filter:BaseDn"] = "ou=devices,o=x";
 
-            Assert.Equal(["Beryllium:Filters:2 (new filter \"devices\")"], SettingsDifference.NeedingRestart(From(Started()), From(settings)));
+            Assert.Equal(["Beryllium:Drivers:2 (new driver \"devices\")"], SettingsDifference.NeedingRestart(From(Started()), From(settings)));
         }
     }
 }

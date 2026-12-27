@@ -22,7 +22,7 @@ namespace Beryllium.Tests
         private readonly BerylliumOptions _options = new()
         {
             WriterAccount = new Credentials { User = "cn=a1,ou=accounts,o=sys", Password = "cms:pw" },
-            Filters = [new FilterOptions { Name = "users", BaseDn = "o=org", HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class, Workers = 8 }],
+            Drivers = [new DriverOptions { Name = "users", Filter = { BaseDn = "o=org" }, HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class, Workers = 8 }],
         };
 
         private readonly LdapConnectionPool _pool;
@@ -299,7 +299,7 @@ namespace Beryllium.Tests
             ServiceCollection fake = new();
             fake.AddSingleton<IIdGenerator>(this._ids);
             using ServiceProvider provider = fake.BuildServiceProvider();
-            IConfigurationSection section = new ConfigurationBuilder().Build().GetSection("Beryllium:Filters:0");
+            IConfigurationSection section = new ConfigurationBuilder().Build().GetSection("Beryllium:Drivers:0");
 
             WithGenerator handler = Assert.IsType<WithGenerator>(HandlerConstructor.Create(typeof(WithGenerator), provider, new ConfigurationBuilder().Build(), section));
 

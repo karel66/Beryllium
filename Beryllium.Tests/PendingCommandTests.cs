@@ -29,8 +29,8 @@ namespace Beryllium.Tests
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Beryllium:PendingEventsDirectory"] = this._dir,
-                ["Beryllium:Filters:0:Name"] = "users",
-                ["Beryllium:Filters:1:Name"] = "groups",
+                ["Beryllium:Drivers:0:Name"] = "users",
+                ["Beryllium:Drivers:1:Name"] = "groups",
             }).AddInMemoryCollection(more).Build());
 
         [Theory]
@@ -74,7 +74,7 @@ namespace Beryllium.Tests
             using SpoolStore store = new(this._dir, NullLogger.Instance);
             _ = store.Insert("users", "{}");
 
-            Assert.Equal(0, RunWith(new() { ["Beryllium:Port"] = "many", ["Beryllium:Filters:0:Scope"] = "Everywhere" }));
+            Assert.Equal(0, RunWith(new() { ["Beryllium:Port"] = "many", ["Beryllium:Drivers:0:Scope"] = "Everywhere" }));
             Assert.Contains("users", this._output.ToString());
         }
 

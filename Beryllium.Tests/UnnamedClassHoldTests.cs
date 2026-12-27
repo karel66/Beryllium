@@ -23,8 +23,8 @@ namespace Beryllium.Tests
         /// <summary>A filter whose worker is not started, so what it was given stays counted in Pending.</summary>
         private FilterPipeline Pipeline(string name, DelegateHandler? handler = null)
         {
-            FilterOptions filter = new() { Name = name, BaseDn = "o=x", ObjectClass = ["inetOrgPerson"] };
-            return new FilterPipeline(filter, new PausableHandler(name, handler ?? new DelegateHandler(), NullLogger.Instance), NullLogger.Instance, this._stop);
+            DriverOptions driver = new() { Name = name, Filter = { BaseDn = "o=x", ObjectClass = ["inetOrgPerson"] } };
+            return new FilterPipeline(driver, new PausableHandler(name, handler ?? new DelegateHandler(), NullLogger.Instance), NullLogger.Instance, this._stop);
         }
 
         private static EdirEvent Event(EdirEventType type, string dn, string objectClass = "", string? newDn = null) =>

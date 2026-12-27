@@ -28,9 +28,9 @@ namespace Beryllium.Tests.Integration
             BerylliumOptions options = live.Options;
             Assert.True(options.CanWriteBack, "Needs Beryllium:WriterAccount with a Password.");
             options.IdPolicies.ContainerDn = live.Root;
-            options.Filters =
+            options.Drivers =
             [
-                new FilterOptions { Name = "users", BaseDn = live.Root, HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class, Workers = 4 },
+                new DriverOptions { Name = "users", Filter = { BaseDn = live.Root }, HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class, Workers = 4 },
             ];
 
             await live.CreateAsync(ct);

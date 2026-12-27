@@ -18,9 +18,9 @@ namespace Beryllium.Monitoring
         private readonly HashSet<string> _passwordAttributes = options.PasswordAttributeSet();
 
         /// <summary>The classes the filters list; null: a filter takes every class.</summary>
-        private readonly HashSet<string>? _classes = options.Filters.Any(static f => f.ObjectClass.Count == 0)
+        private readonly HashSet<string>? _classes = options.Drivers.Any(static f => f.Filter.ObjectClass.Count == 0)
             ? null
-            : new HashSet<string>(options.Filters.SelectMany(static f => f.ObjectClass), StringComparer.OrdinalIgnoreCase);
+            : new HashSet<string>(options.Drivers.SelectMany(static f => f.Filter.ObjectClass), StringComparer.OrdinalIgnoreCase);
 
         private readonly string? _writerDn = options.WriterDn is { } writerDn ? DN.Normalize(writerDn) : null;
         private DeleteTracker _deletes = new(time);

@@ -222,7 +222,7 @@ namespace Beryllium.Options
             return new BerylliumOptions { PendingEventsDirectory = setting ?? "" }.EffectivePendingEventsDirectory;
         }
 
-        /// <summary>The parts of the tree to report on (config key Beryllium:Filters).</summary>
-        public List<FilterOptions> Filters { get; set; } = [];
+        /// <summary>The parts of the tree to report on, each with its handler (config key Beryllium:Drivers).</summary>
+        public List<DriverOptions> Drivers { get; set; } = [];
     }
 }

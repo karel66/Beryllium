@@ -9,7 +9,7 @@ namespace Beryllium.Tests
 {
     public sealed class FilterWorkerTests
     {
-        private static readonly FilterOptions AllUsers = new() { Name = "users", BaseDn = "ou=users,o=x" };
+        private static readonly DriverOptions AllUsers = new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" } };
 
         private static ClassifiedEvent Change(DirectoryChangeType type) =>
             new(type, "cn=a,ou=users,o=x", null,

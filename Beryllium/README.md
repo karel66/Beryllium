@@ -6,21 +6,21 @@ A .NET 10 Windows service that watches NetIQ/OpenText eDirectory and reports obj
 
 - **eDirectory LDAP Event Services**: the service sends the Monitor Events extended operation (`2.16.840.1.113719.1.27.100.79`). eDirectory then streams every create, delete, rename, move, add-value, delete-value, remove-attribute and password-change event as intermediate responses (`…100.81`).
 - **LDAP library**: all LDAP traffic uses the managed `Novell.Directory.Ldap.NETStandard` library. `System.DirectoryServices.Protocols` (wldap32) is not used, because it cannot receive the stream of intermediate responses that Monitor Events produces. Connections, TLS, certificate checks and binding are in `Ldap/LdapConnectionFactory.cs`; the event stream is in `Ldap/EdirEventStream.cs` and its notification decoder in `Ldap/EdirEvents.cs`. This departs from assumption A-06 in the PROVEN spec, which names `System.DirectoryServices.Protocols`.
-- **Scoping**: events are server-wide. Each entry in `Beryllium:Filters` keeps only events for entries under its `BaseDn` (per `Scope`; for a rename or move, the old or the new DN), of the classes in `ObjectClass`, on the attributes in `Attributes`, of the types in `ChangeTypes`. All of these are matched on what the event itself carries, by the event reader; the directory is not searched. When every filter has an `ObjectClass`, an event that names a class none of them lists is skipped first, before anything else is matched (it is still in the `Debug` log); one filter without `ObjectClass` turns this off, since it takes every class.
-- **Object classes**: `"ObjectClass": [ "inetOrgPerson" ]` keeps events of entries with one of these classes; empty or left out keeps every class. An event names one class, the entry's own (structural) class by its LDAP name, compared case-insensitively. Superclasses do not match: a user of class `inetOrgPerson` is not matched by `Person`, so list every class wanted. **New entries**: eDirectory leaves the class empty in an entry's `CreateEntry` and in the `AddValue` events of the values it was created with, and names it in the events that follow at once. For a filter with `ObjectClass` these first events are held in memory until an event of the entry names its class, then delivered in order (with that class) or dropped. They follow the entry through a rename or move in between, even one the filter does not report. If no event names the class within 5 seconds of the last one held, or the event stream closes first (also when the service stops), they are delivered whatever the class is, with a warning in the log for each filter, rather than lose a creation. The same happens early to the entries waiting longest when more than 10,000 events are held. A crash during the hold loses them. Filters without `ObjectClass` get them at once. **Password changes name no class**: a `ChangePassword` event does not carry one, so a filter with `ObjectClass` reports no password changes; to get them, use a filter without `ObjectClass` (e.g. with `"ChangeTypes": "PasswordChange"`), which gets those of every entry under its `BaseDn`. The same goes for any other event that has no class field. The service refuses to start if `ObjectClass` is one value instead of a list, if a name in it is blank or begins or ends with spaces, or if the filter's `ChangeTypes` is `PasswordChange` alone, since the filter would then report every class, or nothing. `Attributes` is checked the same way: one value instead of a list would report every attribute.
-- **Values removed by a delete or move**: a delete sends `DeleteEntry` followed by a `DeleteValue` for every value; those are not reported as separate `Modify` changes. A move sends the same on the old DN after its `MoveSourceEntry`, although the entry keeps its values, and those are skipped the same way. Once the event reader has seen an entry's `DeleteEntry`, a `DeleteValue` on it is taken as part of the delete when it is received within 2 seconds of the delete or of the last such `DeleteValue`, unless something shows the entry exists again first (a create, a rename or move onto the DN, a value added). The reader sees every event of the stream, also those no filter takes, so a filter that takes no adds (or watches other attributes) still notices the entry was created again. `DeleteAttribute` (a modify that removes all values of a live entry) is always reported. Every other event is reported as it came, also when the entry has been deleted, renamed or moved since.
+- **Scoping**: events are server-wide. Each entry in `Beryllium:Drivers` keeps only events for entries under its `Filter:BaseDn` (per `Scope`; for a rename or move, the old or the new DN), of the classes in `Filter:ObjectClass`, on the attributes in `Filter:Attributes`, of the types in `ChangeTypes`. All of these are matched on what the event itself carries, by the event reader; the directory is not searched. When every driver has an `ObjectClass`, an event that names a class none of them lists is skipped first, before anything else is matched (it is still in the `Debug` log); one driver without `ObjectClass` turns this off, since it takes every class.
+- **Object classes**: `"ObjectClass": [ "inetOrgPerson" ]` in a driver's `Filter` keeps events of entries with one of these classes; empty or left out keeps every class. An event names one class, the entry's own (structural) class by its LDAP name, compared case-insensitively. Superclasses do not match: a user of class `inetOrgPerson` is not matched by `Person`, so list every class wanted. **New entries**: eDirectory leaves the class empty in an entry's `CreateEntry` and in the `AddValue` events of the values it was created with, and names it in the events that follow at once. For a driver with `ObjectClass` these first events are held in memory until an event of the entry names its class, then delivered in order (with that class) or dropped. They follow the entry through a rename or move in between, even one the driver does not report. If no event names the class within 5 seconds of the last one held, or the event stream closes first (also when the service stops), they are delivered whatever the class is, with a warning in the log for each driver, rather than lose a creation. The same happens early to the entries waiting longest when more than 10,000 events are held. A crash during the hold loses them. Drivers without `ObjectClass` get them at once. **Password changes name no class**: a `ChangePassword` event does not carry one, so a driver with `ObjectClass` reports no password changes; to get them, use a driver without `ObjectClass` (e.g. with `"ChangeTypes": "PasswordChange"`), which gets those of every entry under its `BaseDn`. The same goes for any other event that has no class field. The service refuses to start if `ObjectClass` is one value instead of a list, if a name in it is blank or begins or ends with spaces, or if the driver's `ChangeTypes` is `PasswordChange` alone, since the driver would then report every class, or nothing. `Attributes` is checked the same way: one value instead of a list would report every attribute.
+- **Values removed by a delete or move**: a delete sends `DeleteEntry` followed by a `DeleteValue` for every value; those are not reported as separate `Modify` changes. A move sends the same on the old DN after its `MoveSourceEntry`, although the entry keeps its values, and those are skipped the same way. Once the event reader has seen an entry's `DeleteEntry`, a `DeleteValue` on it is taken as part of the delete when it is received within 2 seconds of the delete or of the last such `DeleteValue`, unless something shows the entry exists again first (a create, a rename or move onto the DN, a value added). The reader sees every event of the stream, also those no driver takes, so a driver that takes no adds (or watches other attributes) still notices the entry was created again. `DeleteAttribute` (a modify that removes all values of a live entry) is always reported. Every other event is reported as it came, also when the entry has been deleted, renamed or moved since.
 - **One change per event**: every eDirectory event is reported as it arrives, as one `DirectoryChangeEvent`. Nothing is grouped or held back; the only state kept is the queue of events not handled yet (see *Pending events*).
   - `ChangeType`: `CreateEntry` → `Add`, `DeleteEntry` → `Delete`, `RenameEntry` and `MoveSourceEntry` → `ModDn` (with `PreviousDn`), `AddValue`/`DeleteValue`/`DeleteAttribute` → `Modify`, `ChangePassword` → `PasswordChange`, any other configured type → `Other`. `MoveDestEntry` is skipped, because the `MoveSourceEntry` that follows names both DNs.
   - `AttributeChanges` holds at most one entry: the attribute and the single value the event carries (`Added` or `Removed`; `Removed` with no value means the whole attribute was removed). There are no old values: one LDAP operation produces several changes, for example a replace gives `Removed` per old value, `Removed` for the attribute and `Added` per new value.
-  - The change also carries `FilterName` (the `Name` of the filter that reports it; called `SearchName` before, so handlers built against the older `Beryllium.API` must be rebuilt), `DeliveryId` (unique per filter, kept across replays), `EventType`, `EventId` (DS timestamp `seconds.replica.event`, not unique), `EventTime`, `Perpetrator`, `ObjectClass`, `Syntax` and `Replayed`. `DetectedAt` is when the service received the event, not when the handler runs.
+  - The change also carries `FilterName` (the `Name` of the driver that reports it, in `Beryllium:Drivers`; called `SearchName` before, so handlers built against the older `Beryllium.API` must be rebuilt), `DeliveryId` (unique per driver, kept across replays), `EventType`, `EventId` (DS timestamp `seconds.replica.event`, not unique), `EventTime`, `Perpetrator`, `ObjectClass`, `Syntax` and `Replayed`. `DetectedAt` is when the service received the event, not when the handler runs.
 - **Password changes**: reported from the `ChangePassword` event as `PasswordChange`, without values. Value events on `PasswordAttributes` are never reported. The defaults include `privateKey` and `publicKey`, because that is where an LDAP password change shows up on eDirectory. Everywhere (stream events, records a handler returns, entries it reads, and `PasswordAttributes` itself), a name matches case-insensitively, with or without options (`userPassword;binary`, also with spaces before the `;`), and `userPassword` also by its OID, `2.5.4.35`. A name in `PasswordAttributes` that is blank (or only an option such as `;binary`) or begins or ends with spaces stops the service at startup, since it would match nothing.
-- **Pending events**: with `PersistPendingEvents` (on by default), every event a filter takes is committed to disk before it is queued for delivery, and deleted once the handler has returned; other events are never written. Events still queued when the service stops or crashes are therefore handled after the next start, before any new event and without waiting for eDirectory to be reachable, with `Replayed = true` (also set when a pause of the handlers interrupted the event's handling, see *Updating handlers without a restart*; a crash loses those read in the last moments and not committed yet). A reconnect does not touch the delivery workers: they run from startup to shutdown, so a handler call under way, a retry wait or a write-back retry goes on while the stream reconnects, and the events queued behind it are handled once, in order. Delivery is **at least once**: if the service stops while a handler is running, that event is handled again, so handlers should cope with repeats (`DeliveryId` identifies an event; `EventId` is not unique). A stop during the write-back of the records a handler returned does not call the handler again (see *Write-back*). A handler that throws does not get the event again. A handler whose system was down for hours still gets changes to entries deleted or renamed since. Events are kept in one SQLite database, `pending.db` in `PendingEventsDirectory` (default `%ProgramData%\Beryllium\PendingEvents`; environment variables are expanded), in WAL mode with full sync: table `events` holds each filter's queued events in order, `poison_events` the ones set aside, and `progress` how many of an event's write-back records are done. One writer thread commits whatever is queued in one transaction, so a burst costs one flush rather than one per event; an event is queued for delivery only once its batch is committed (the event reader goes on meanwhile), while deleting a handled event is not waited for (if the deletion is lost in a crash, the event is handled again). The database holds DNs and attribute values (never password attributes), so when the service creates the folder, only SYSTEM, Administrators and the account that created it can open it. An existing folder keeps its permissions: if it was created by a console run under another account, the service can't write it and refuses to start, naming the folder and the `icacls` command to fix it (see the install steps). The folder is locked while in use, so a second Beryllium process (a console run next to the service) refuses to start instead of replaying or deleting the service's events; give it its own `PendingEventsDirectory`. Filter names must be unique, since events are stored under them. An event that cannot be read back is moved to `poison_events` and logged; events of a filter that is no longer configured stay in the database, are logged at startup and are not handled. A database that cannot be opened (damaged) stops the service with a message; move it aside to start with an empty one. `Beryllium.exe --pending` lists the pending and set-aside events per filter, also while the service runs; it opens `pending.db` read-only, so it changes none of the service's files. It takes no arguments and refuses any. If the disk cannot be written, events are kept in memory only and an error is logged until writing works again.
+- **Pending events**: with `PersistPendingEvents` (on by default), every event a driver takes is committed to disk before it is queued for delivery, and deleted once the handler has returned; other events are never written. Events still queued when the service stops or crashes are therefore handled after the next start, before any new event and without waiting for eDirectory to be reachable, with `Replayed = true` (also set when a pause of the handlers interrupted the event's handling, see *Updating handlers without a restart*; a crash loses those read in the last moments and not committed yet). A reconnect does not touch the delivery workers: they run from startup to shutdown, so a handler call under way, a retry wait or a write-back retry goes on while the stream reconnects, and the events queued behind it are handled once, in order. Delivery is **at least once**: if the service stops while a handler is running, that event is handled again, so handlers should cope with repeats (`DeliveryId` identifies an event; `EventId` is not unique). A stop during the write-back of the records a handler returned does not call the handler again (see *Write-back*). A handler that throws does not get the event again. A handler whose system was down for hours still gets changes to entries deleted or renamed since. Events are kept in one SQLite database, `pending.db` in `PendingEventsDirectory` (default `%ProgramData%\Beryllium\PendingEvents`; environment variables are expanded), in WAL mode with full sync: table `events` holds each driver's queued events in order, `poison_events` the ones set aside, and `progress` how many of an event's write-back records are done. One writer thread commits whatever is queued in one transaction, so a burst costs one flush rather than one per event; an event is queued for delivery only once its batch is committed (the event reader goes on meanwhile), while deleting a handled event is not waited for (if the deletion is lost in a crash, the event is handled again). The database holds DNs and attribute values (never password attributes), so when the service creates the folder, only SYSTEM, Administrators and the account that created it can open it. An existing folder keeps its permissions: if it was created by a console run under another account, the service can't write it and refuses to start, naming the folder and the `icacls` command to fix it (see the install steps). The folder is locked while in use, so a second Beryllium process (a console run next to the service) refuses to start instead of replaying or deleting the service's events; give it its own `PendingEventsDirectory`. Driver names must be unique, since events are stored under them. An event that cannot be read back is moved to `poison_events` and logged; events of a driver that is no longer configured stay in the database, are logged at startup and are not handled. A database that cannot be opened (damaged) stops the service with a message; move it aside to start with an empty one. `Beryllium.exe --pending` lists the pending and set-aside events per driver, also while the service runs; it opens `pending.db` read-only, so it changes none of the service's files. It takes no arguments and refuses any. If the disk cannot be written, events are kept in memory only and an error is logged until writing works again.
 - **Gaps**: eDirectory cannot replay events, so changes made while no stream is open (service stopped, connection lost, reconnect back-off) are **not reported**. After a reconnect the service logs a warning with the period that was missed. There is no baseline or resync.
-- **Worker threads and one handler per filter**: the event reader maps each event once and hands it to the delivery worker of every filter that takes it. Each filter has one worker by default; a worker is an asynchronous loop on the thread pool (named `Filter <name>` in logs) with its own queue and no LDAP connection, so filters run in parallel and a slow handler only delays its own filter. With one worker, a filter's changes are handled one at a time in event order; across filters there is no ordering.
-- **More workers per filter**: set a filter's `"Workers": 4` (1 to 32) to handle different entries in parallel. Each event goes to a worker (`Filter <name> #2`, ...) chosen by its entry's DN, so changes to one entry are still handled one at a time and in event order; changes to different entries are not ordered against each other. A rename or move goes to the worker of the new DN, where the entry's later changes go too; changes still queued under the old DN may be sent alongside it. Events replayed after a restart go to the same worker as before. The filter's handler is shared, so with `Workers` above 1 it gets up to that many calls at once (never two for the same entry). When the handler reports a transient failure, the workers of a filter wait together: after a failure none of them calls the handler until the wait is over, then one hands over a probe, and the others go on once it gets through (see **Retries**). The service refuses to start if `Workers` is outside 1 to 32. When a session ends on its own, the delivery workers are not stopped. Stopping the service cancels them at once, without waiting on retries, and leaves in-flight and queued events on disk (with `PersistPendingEvents` off they are dropped, with a warning naming how many); if a handler ignores cancellation, shutdown waits up to 10 seconds for it, and 5 more for its disposal, which waits for the call to end (the host allows 25 seconds in all). A handler that ignores cancellation never holds up a reconnect, for its filter or any other. Should a worker itself fail (not its handler, whose errors are logged per event), it logs the error and goes on with its next event after a pause (1 s, doubling up to a minute while failures repeat); the event it failed on stays on disk and is handed over again at the next start.
-- **Loopback prevention**: `Beryllium:WriterAccount` (`{ "User": "<dn>", "Password": "…" }`) is the one account Beryllium writes back as (see *Write-back*). Changes whose perpetrator is that DN are reported to no filter (compared case-insensitively, ignoring spaces around `,` and `=`), so no handler reacts to writes made on any handler's behalf. They are dropped on the reader side, before they are queued or saved, and logged at `Debug`. Without a `Password` the account only marks changes to skip; without a `WriterAccount` nothing is skipped and nothing is written back. Changes made by other tools under that account are not reported either, so give Beryllium an account of its own. The service refuses to start if its user is not an LDAP DN. Verified live by the loopback integration test: two filters watch a temporary container; a change by the monitor's account (`Beryllium:Credentials`) reaches both, a change by the `WriterAccount` reaches neither.
-- **Handlers**: every filter names the .NET class that handles its changes: `HandlerAssembly` is the full path of its `.dll` file and `HandlerClass` its full name (see *Handler assemblies*). Both are required; the service refuses to start without them, or if the file or the class cannot be used. Each filter gets its own handler object, created when the service starts and kept until it stops, across reconnects, or until the handlers are paused (see *Updating handlers without a restart*). Every change is written to the log file (and to the console in a console run) before the handler gets it, as a `DirectoryChangeEvent`, and to the filter's own trace file if it has one (`TraceFile`, see *Logging*).
-- **Retries**: a handler that throws `Beryllium.API.TransientHandlerException` (the system it talks to is down or busy) gets the same event again after 1 s, doubling up to `Handlers:MaxRetryDelaySeconds` (300), each wait randomized by ±25 % so filters sharing a system do not retry in step, or after the exception's `RetryAfter` (plus up to 25 %, never earlier), until it succeeds. Calls already under way when the wait starts do not double it, but a longer `RetryAfter` from one of them makes it longer. The wait is per filter, not per worker: while it runs none of the filter's workers calls the handler, so a system that is coming back is not hit by every worker at once. When the wait is over, one worker hands its event over as a probe: another transient failure starts a wait twice as long, while any other outcome (success, or any other exception) lets all workers go on and resets the wait to 1 s; the filter's later events wait (with more than one worker, only those on the same worker), keeping the order, and stay in `pending.db`. Any other exception is logged as an error and the event is dropped: it is not handed over again, unless the call was being cancelled (a stop of the service, a pause of the handlers); then it counts as interrupted. Since delivery is at least once (a stop or crash during a retry hands the event over again later), a handler should ignore a `DeliveryId` it has seen.
+- **Worker threads and one handler per driver**: the event reader maps each event once and hands it to the delivery worker of every driver that takes it. Each driver has one worker by default; a worker is an asynchronous loop on the thread pool (named after its driver in logs) with its own queue and no LDAP connection, so drivers run in parallel and a slow handler only delays its own driver. With one worker, a driver's changes are handled one at a time in event order; across drivers there is no ordering.
+- **More workers per driver**: set a driver's `"Workers": 4` (1 to 32) to handle different entries in parallel. Each event goes to a worker (`<name> #2`, ...) chosen by its entry's DN, so changes to one entry are still handled one at a time and in event order; changes to different entries are not ordered against each other. A rename or move goes to the worker of the new DN, where the entry's later changes go too; changes still queued under the old DN may be sent alongside it. Events replayed after a restart go to the same worker as before. The driver's handler is shared, so with `Workers` above 1 it gets up to that many calls at once (never two for the same entry). When the handler reports a transient failure, the workers of a driver wait together: after a failure none of them calls the handler until the wait is over, then one hands over a probe, and the others go on once it gets through (see **Retries**). The service refuses to start if `Workers` is outside 1 to 32. When a session ends on its own, the delivery workers are not stopped. Stopping the service cancels them at once, without waiting on retries, and leaves in-flight and queued events on disk (with `PersistPendingEvents` off they are dropped, with a warning naming how many); if a handler ignores cancellation, shutdown waits up to 10 seconds for it, and 5 more for its disposal, which waits for the call to end (the host allows 25 seconds in all). A handler that ignores cancellation never holds up a reconnect, for its driver or any other. Should a worker itself fail (not its handler, whose errors are logged per event), it logs the error and goes on with its next event after a pause (1 s, doubling up to a minute while failures repeat); the event it failed on stays on disk and is handed over again at the next start.
+- **Loopback prevention**: `Beryllium:WriterAccount` (`{ "User": "<dn>", "Password": "…" }`) is the one account Beryllium writes back as (see *Write-back*). Changes whose perpetrator is that DN are reported to no driver (compared case-insensitively, ignoring spaces around `,` and `=`), so no handler reacts to writes made on any handler's behalf. They are dropped on the reader side, before they are queued or saved, and logged at `Debug`. Without a `Password` the account only marks changes to skip; without a `WriterAccount` nothing is skipped and nothing is written back. Changes made by other tools under that account are not reported either, so give Beryllium an account of its own. The service refuses to start if its user is not an LDAP DN. Verified live by the loopback integration test: two drivers watch a temporary container; a change by the monitor's account (`Beryllium:Credentials`) reaches both, a change by the `WriterAccount` reaches neither.
+- **Handlers**: every driver names the .NET class that handles its changes: `HandlerAssembly` is the full path of its `.dll` file and `HandlerClass` its full name (see *Handler assemblies*). Both are required; the service refuses to start without them, or if the file or the class cannot be used. Each driver gets its own handler object, created when the service starts and kept until it stops, across reconnects, or until the handlers are paused (see *Updating handlers without a restart*). Every change is written to the log file (and to the console in a console run) before the handler gets it, as a `DirectoryChangeEvent`, and to the driver's own trace file if it has one (`TraceFile`, see *Logging*).
+- **Retries**: a handler that throws `Beryllium.API.TransientHandlerException` (the system it talks to is down or busy) gets the same event again after 1 s, doubling up to `Handlers:MaxRetryDelaySeconds` (300), each wait randomized by ±25 % so drivers sharing a system do not retry in step, or after the exception's `RetryAfter` (plus up to 25 %, never earlier), until it succeeds. Calls already under way when the wait starts do not double it, but a longer `RetryAfter` from one of them makes it longer. The wait is per driver, not per worker: while it runs none of the driver's workers calls the handler, so a system that is coming back is not hit by every worker at once. When the wait is over, one worker hands its event over as a probe: another transient failure starts a wait twice as long, while any other outcome (success, or any other exception) lets all workers go on and resets the wait to 1 s; the driver's later events wait (with more than one worker, only those on the same worker), keeping the order, and stay in `pending.db`. Any other exception is logged as an error and the event is dropped: it is not handed over again, unless the call was being cancelled (a stop of the service, a pause of the handlers); then it counts as interrupted. Since delivery is at least once (a stop or crash during a retry hands the event over again later), a handler should ignore a `DeliveryId` it has seen.
 
 ## eDirectory prerequisites
 
@@ -33,8 +33,8 @@ A .NET 10 Windows service that watches NetIQ/OpenText eDirectory and reports obj
 
 - **Notification layout**: the data element is a constructed `[APPLICATION n]` element (`0x60|n`) that holds the fields directly. It is not an OCTET STRING, as Novell's source suggests.
 - **Value events**: two undocumented fields follow the verb, an INTEGER and a 6-byte OCTET STRING. They are ignored.
-- **Names and types**: DNs are LDAP DNs, the class is the LDAP class name (`Person`, `inetOrgPerson`; one name, which a filter's `ObjectClass` is matched on; empty, not missing, in the first events of a new entry), and the syntax is the LDAP syntax OID.
-- **A creation** (verified 2026-12-22 with an `organizationalRole`, a `groupOfNames` and an `inetOrgPerson`): `CreateEntry`, then an `AddValue` for each value the entry was created with, all with an empty class; then `DeleteValue` and `AddValue` on `cn` and `AddValue` on `GUID`, which name the class, as do later events. `RenameEntry`, `MoveSourceEntry`, `MoveDestEntry` and `DeleteEntry` name it too. In the middle of a move, one `AddValue` on `cn` of the new DN named the class `Unknown`; a filter with `ObjectClass` does not take that event, and it does not count as naming a new entry's class.
+- **Names and types**: DNs are LDAP DNs, the class is the LDAP class name (`Person`, `inetOrgPerson`; one name, which a driver's `ObjectClass` is matched on; empty, not missing, in the first events of a new entry), and the syntax is the LDAP syntax OID.
+- **A creation** (verified 2026-12-22 with an `organizationalRole`, a `groupOfNames` and an `inetOrgPerson`): `CreateEntry`, then an `AddValue` for each value the entry was created with, all with an empty class; then `DeleteValue` and `AddValue` on `cn` and `AddValue` on `GUID`, which name the class, as do later events. `RenameEntry`, `MoveSourceEntry`, `MoveDestEntry` and `DeleteEntry` name it too. In the middle of a move, one `AddValue` on `cn` of the new DN named the class `Unknown`; a driver with `ObjectClass` does not take that event, and it does not count as naming a new entry's class.
 - **Values (OI-01)**: values are LDAP string representations. Seen so far for Generalized Time (`20261206214631Z`) and Telephone Number (`+372 0000 0000`).
 - **An LDAP replace** arrives as `DeleteValue` for each old value, then `DeleteAttribute` (no value), then `AddValue` for each new value. On an empty attribute there is no `DeleteValue`. A delete arrives as `DeleteValue` plus `DeleteAttribute`. Each is reported as its own change.
 - **Removing an attribute the entry does not have** (verified by the delete-attribute integration test, 2026-12-27): an LDAP delete is refused with 16 (`noSuchAttribute`). An LDAP replace without values is accepted, alone and together with other changes in one modify, and it also removes an attribute that has values. That is why `DeleteAttribute` of `NullDriverBase`'s `SourceChanges` is written as a replace.
@@ -60,33 +60,37 @@ The rename/move, password, loopback, write-back, group-membership, directory-rea
 Settings are read from two files, in this order:
 
 1. `appsettings.json` next to `Beryllium.exe`: the shipped defaults, replaced by each new release.
-2. `..\config\appsettings.json`, the **server settings file**: one folder up from `Beryllium.exe`, then `config`. With the install folder below that is `C:\Services\config\appsettings.json`. It is not part of the published package, so a new release never overwrites it. Put each server's own values here (`Host`, `Credentials`, `WriterAccount`, certificate settings, filters' `HandlerAssembly`, ...). It is optional; the log says at startup whether it was found.
+2. `..\config\appsettings.json`, the **server settings file**: one folder up from `Beryllium.exe`, then `config`. With the install folder below that is `C:\Services\config\appsettings.json`. It is not part of the published package, so a new release never overwrites it. Put each server's own values here (`Host`, `Credentials`, `WriterAccount`, certificate settings, drivers' `HandlerAssembly`, ...). It is optional; the log says at startup whether it was found.
 
-A setting in the server file overrides the same setting in `appsettings.json`; settings it leaves out keep their shipped value. User secrets (in Development), environment variables (`Beryllium__Host`) and command-line arguments (`--Beryllium:Host=...`) override both. Changes take effect when the service is restarted; those of a filter's handler also with `--resume` (see *Updating handlers without a restart*). During development `dotnet run` looks for the same file in a `config` folder at the root of the repository; none is there by default, and one you create must not be committed.
+A setting in the server file overrides the same setting in `appsettings.json`; settings it leaves out keep their shipped value. User secrets (in Development), environment variables (`Beryllium__Host`) and command-line arguments (`--Beryllium:Host=...`) override both. Changes take effect when the service is restarted; those of a driver's handler also with `--resume` (see *Updating handlers without a restart*). During development `dotnet run` looks for the same file in a `config` folder at the root of the repository; none is there by default, and one you create must not be committed.
 
-Lists merge by position, not by name, and a file cannot remove items of the one before it. So every list in the shipped `appsettings.json` is empty (`Filters`, `EventTypes`, `PasswordAttributes`, `IgnoredAttributes`), and a list in the server file is used as it stands. Keep `Filters` in that one file; environment variables can still override single values by index, like the passwords below. Filters are numbered 0, 1, 2 and so on; a gap or a name instead of a number stops the service.
+Lists merge by position, not by name, and a file cannot remove items of the one before it. So every list in the shipped `appsettings.json` is empty (`Drivers`, `EventTypes`, `PasswordAttributes`, `IgnoredAttributes`), and a list in the server file is used as it stands. Keep `Drivers` in that one file; environment variables can still override single values by index, like the passwords below. Drivers are numbered 0, 1, 2 and so on; a gap or a name instead of a number stops the service.
 
-The filters go in the server settings file, for example:
+The drivers go in the server settings file, for example:
 
 ```json
 "Beryllium": {
   "Host": "ldap.example.com",
-  "Filters": [
+  "Drivers": [
     {
       "Name": "users",
-      "BaseDn": "ou=users,o=org",
+      "Filter": {
+        "BaseDn": "ou=users,o=org",
+        "ObjectClass": [ "inetOrgPerson" ],
+        "Attributes": [ "cn", "givenName", "sn", "mail", "telephoneNumber", "groupMembership", "loginDisabled" ]
+      },
       "Scope": "Subtree",
-      "ObjectClass": [ "inetOrgPerson" ],
-      "Attributes": [ "cn", "givenName", "sn", "mail", "telephoneNumber", "groupMembership", "loginDisabled" ],
       "ChangeTypes": "Add, Delete, Modify, ModDn",
       "HandlerAssembly": "C:\\Services\\Beryllium\\Handlers\\Acme.Handlers\\Acme.Handlers.dll",
       "HandlerClass": "Acme.Handlers.UserHandler"
     },
     {
       "Name": "groups",
-      "BaseDn": "ou=groups,o=org",
-      "ObjectClass": [ "groupOfNames" ],
-      "Attributes": [ "cn", "member" ],
+      "Filter": {
+        "BaseDn": "ou=groups,o=org",
+        "ObjectClass": [ "groupOfNames" ],
+        "Attributes": [ "cn", "member" ]
+      },
       "HandlerAssembly": "C:\\Services\\Beryllium\\Handlers\\Acme.Handlers\\Acme.Handlers.dll",
       "HandlerClass": "Acme.Handlers.GroupHandler"
     }
@@ -94,7 +98,7 @@ The filters go in the server settings file, for example:
 }
 ```
 
-`Name`, `BaseDn`, `HandlerAssembly` and `HandlerClass` are required. `Scope` is `Base`, `OneLevel` or `Subtree` (default), `ChangeTypes` one or more of `Add`, `Delete`, `Modify`, `ModDn`, `PasswordChange`, `Other` and `All` (default), and an empty or missing `ObjectClass` or `Attributes` takes every class or attribute.
+`Name`, `Filter:BaseDn`, `HandlerAssembly` and `HandlerClass` are required. `Filter` takes only `BaseDn`, `ObjectClass` and `Attributes`: any other key in it, or one of these three beside it, stops the service, since it would bind nothing and the driver would report more than meant. `Scope` is `Base`, `OneLevel` or `Subtree` (default), `ChangeTypes` one or more of `Add`, `Delete`, `Modify`, `ModDn`, `PasswordChange`, `Other` and `All` (default), and an empty or missing `ObjectClass` or `Attributes` takes every class or attribute. `Rest` names the web service the driver's handler calls, if it calls one, and its certificates (see *Calling a REST service*).
 
 If another service installed in `C:\Services` (Rubidium, for example) also reads `C:\Services\config\appsettings.json`, both read the same file; their sections don't overlap, but each service account can read the other's settings.
 
@@ -118,17 +122,17 @@ The connection settings are checked at startup, and a value out of range stops t
 
 `TrustedCertificateThumbprint`, when set, must be a SHA-1 thumbprint: 40 hex digits, with or without spaces, `:` or `-`. With `UseSsl` and `UseStartTls` both off, an account with a password is refused, since it would be sent unencrypted (`AllowCleartextBind` allows it, for a lab only).
 
-A filter's `BaseDn`, like an account's `User`, must be an LDAP DN (`ou=users,o=org`), not a dotted eDirectory name (`.OU=users.O=org`).
+A driver's `Filter:BaseDn`, like an account's `User`, must be an LDAP DN (`ou=users,o=org`), not a dotted eDirectory name (`.OU=users.O=org`).
 
 ### Credentials
 
-The account the monitor binds with (it needs administrative rights to monitor events) is `Beryllium:Credentials`. `Beryllium:WriterAccount` has the same form; it is the one account Beryllium writes back as (see *Write-back*), for all filters, and its changes are reported to no filter (see *Loopback prevention*). Its `Password` is optional: without one the account only marks changes to skip. An account section takes only `User` and `Password`; any other key (a typo such as `"Dn"` or `"Pasword"`) stops the service, since it would bind nothing and leave the account anonymous, the writer account without its password (no write-back) or without its DN (no loopback prevention). So does an account given as one value instead of a section (`"WriterAccount": "cn=a1,o=sys"`). The form is:
+The account the monitor binds with (it needs administrative rights to monitor events) is `Beryllium:Credentials`. `Beryllium:WriterAccount` has the same form; it is the one account Beryllium writes back as (see *Write-back*), for all drivers, and its changes are reported to no driver (see *Loopback prevention*). Its `Password` is optional: without one the account only marks changes to skip. An account section takes only `User` and `Password`; any other key (a typo such as `"Dn"` or `"Pasword"`) stops the service, since it would bind nothing and leave the account anonymous, the writer account without its password (no write-back) or without its DN (no loopback prevention). So does an account given as one value instead of a section (`"WriterAccount": "cn=a1,o=sys"`). The form is:
 
 ```json
 "Beryllium": {
   "Credentials": { "User": "cn=admin,ou=users,ou=administration,o=sys", "Password": "<output of Beryllium.exe --protect>" },
   "WriterAccount": { "User": "cn=a1,ou=accounts,ou=administration,o=sys", "Password": "<output of Beryllium.exe --protect>" },
-  "Filters": [
+  "Drivers": [
     { "Name": "users", ..., "Workers": 1 }
   ]
 }
@@ -164,13 +168,13 @@ type the password twice (it is not shown), and put the printed value (`cms:…`)
 
 To replace the certificate, list both thumbprints in `Certificates` (a value made then decrypts with either, also where one of them is installed without a usable key), run `--protect` again for each password, and remove the old certificate once every value is new. `--protect` refuses an expired certificate. A value decrypts only where its certificate and private key are installed, so copying the settings file to another server does not give the passwords away; run `--protect` there for that server's certificate.
 
-The values can also be set as environment variables, e.g. `Beryllium__Credentials__Password` or `Beryllium__WriterAccount__Password`, and a filter's settings by its position in `Filters` (0 = first), e.g. `Beryllium__Filters__0__HandlerAssembly`. Without `Beryllium:Credentials` the monitor binds anonymously, which eDirectory refuses for event monitoring.
+The values can also be set as environment variables, e.g. `Beryllium__Credentials__Password` or `Beryllium__WriterAccount__Password`, and a driver's settings by its position in `Drivers` (0 = first), e.g. `Beryllium__Drivers__0__HandlerAssembly`. Without `Beryllium:Credentials` the monitor binds anonymously, which eDirectory refuses for event monitoring.
 
 For development, `appsettings.Development.json` holds the lab host, credentials and a certificate thumbprint in `CurrentUser\My` (no elevation needed to make one: use `-CertStoreLocation Cert:\CurrentUser\My` and skip the icacls step), and `--protect` reads it when `DOTNET_ENVIRONMENT=Development`. Those encrypted credentials decrypt only on the computer that has that certificate.
 
 ### Handler assemblies
 
-A handler is a class in a .NET assembly (a `.dll`) that Beryllium loads at startup. A filter names it with two required
+A handler is a class in a .NET assembly (a `.dll`) that Beryllium loads at startup. A driver names it with two required
 settings:
 
 - `HandlerAssembly`: the full path of the `.dll` file, with drive (or `\\server\share`), folder and file name. A relative path is refused;
@@ -181,11 +185,13 @@ settings:
 ```json
 "Beryllium": {
   "Handlers": { "MaxRetryDelaySeconds": 300 },
-  "Filters": [
+  "Drivers": [
     {
       "Name": "users",
-      "BaseDn": "ou=users,o=org",
-      "ObjectClass": [ "inetOrgPerson" ],
+      "Filter": {
+        "BaseDn": "ou=users,o=org",
+        "ObjectClass": [ "inetOrgPerson" ]
+      },
       "HandlerAssembly": "C:\\Services\\Beryllium\\Handlers\\Acme.Handlers\\Acme.Handlers.dll",
       "HandlerClass": "Acme.Handlers.UserHandler",
       "Workers": 1,
@@ -196,7 +202,7 @@ settings:
 ```
 
 The assembly references `Beryllium.API` (plain `net10.0`, no Windows dependency). The class is public, not abstract, and
-implements `Beryllium.API.IDirectoryChangeHandler`, itself or by deriving from `Beryllium.Drivers.NullDriverBase` (see *NullDriverBase* below). An assembly may have several handler classes, and filters may share
+implements `Beryllium.API.IDirectoryChangeHandler`, itself or by deriving from `Beryllium.Drivers.NullDriverBase` (see *NullDriverBase* below). An assembly may have several handler classes, and drivers may share
 one:
 
 ```csharp
@@ -212,9 +218,9 @@ public sealed class UserHandler(IConfigurationSection settings, ILogger<UserHand
 }
 ```
 
-- **Constructor**: Beryllium creates one instance per filter. Its constructor may take `ILogger<T>`, `ILoggerFactory`, `TimeProvider`,
-  `IConfiguration` (all settings), `IDirectoryReader` (see *Reading entries*), `IIdGenerator` (see *Issuing IDs*) and `IConfigurationSection`: the filter's
-  own section, `Beryllium:Filters:<n>`, so a handler reads its own settings (like `Target` above) from the filter that
+- **Constructor**: Beryllium creates one instance per driver. Its constructor may take `ILogger<T>`, `ILoggerFactory`, `TimeProvider`,
+  `IConfiguration` (all settings), `IDirectoryReader` (see *Reading entries*), `IIdGenerator` (see *Issuing IDs*) and `IConfigurationSection`: the driver's
+  own section, `Beryllium:Drivers:<n>`, so a handler reads its own settings (like `Target` above) from the driver that
   uses it. Of the public constructors whose
   parameters the service can all give (or that have default values), the one with the most parameters is used, or the
   one marked `[ActivatorUtilitiesConstructor]`; other constructors, such as one for the handler's own tests, are
@@ -244,8 +250,8 @@ public sealed class UserHandler(IConfigurationSection settings, ILogger<UserHand
   and a handler built against a newer version of one than the service has does not load (two copies would split
   `ILogger<T>` and `IConfiguration` into types that are not the service's). Loading runs the assembly's code with the service
   account's rights, so only name trusted assemblies and let only administrators write to their folders.
-- **Checked at startup**: a filter without `HandlerAssembly` or `HandlerClass`, a path that is not a full path, an assembly that is missing or does
-  not load, a class that is not in it, does not load (also one built against a newer `Beryllium.API` or `Microsoft.Extensions.*` than the service's) or is no handler, or a handler class with no constructor the service can call (it asks for something the service does not have, or two constructors tie) stops the service with a message naming the filter.
+- **Checked at startup**: a driver without `HandlerAssembly` or `HandlerClass`, a path that is not a full path, an assembly that is missing or does
+  not load, a class that is not in it, does not load (also one built against a newer `Beryllium.API` or `Microsoft.Extensions.*` than the service's) or is no handler, or a handler class with no constructor the service can call (it asks for something the service does not have, or two constructors tie) stops the service with a message naming the driver.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -286,7 +292,7 @@ public sealed class StaffHandler(IDirectoryReader reader) : NullDriverBase
 | `OnDelete` | was deleted |
 | `OnModDn` | was renamed or moved |
 | `OnPasswordChange` | got another password |
-| `OnOther` | had any other event of the filter's |
+| `OnOther` | had any other event of the driver's |
 
 A method that is not overridden does nothing. `source` is the event's entry, `source.Entry(dn)` another one. Both have:
 
@@ -346,14 +352,20 @@ public sealed class HrHandler(IConfigurationSection settings) : NullDriverBase(R
 }
 ```
 
-`RestSettings.Read` takes the service's address and the certificates from the section `Rest` of the filter:
+The service's address and the certificates are in the section `Rest` of the driver, which `RestSettings.Read` takes them from:
 
 ```json
-"Rest": {
-  "Target": "https://hr.example/api/",
-  "ClientCertificateThumbprint": "<thumbprint>",
-  "TrustedCertificateThumbprint": ""
-}
+"Drivers": [
+  {
+    "Name": "users",
+    ...,
+    "Rest": {
+      "Target": "https://hr.example/api/",
+      "ClientCertificateThumbprint": "<thumbprint>",
+      "TrustedCertificateThumbprint": ""
+    }
+  }
+]
 ```
 
 | Setting | Meaning |
@@ -367,8 +379,8 @@ public sealed class HrHandler(IConfigurationSection settings) : NullDriverBase(R
   authentication, and the service must trust its issuer. A renewed certificate has another thumbprint: change the setting, and pause and resume the handlers.
 - **Whole addresses**: a call can also name a whole address instead, such as a link from an answer. With a certificate set, an `http://` one is
   refused and nothing is sent, since no certificate would be shown or checked; unless the handler catches the `InvalidOperationException`, the event is dropped.
-- **Checked at startup**: a missing or wrong address, a thumbprint that is not one, a client certificate that is not installed or whose private key the account cannot
-  use, and an unknown name in `Rest` stop the service with a message naming the setting.
+- **Checked at startup** and by a resume: a missing or wrong address, a thumbprint that is not one and an unknown name in `Rest` stop the service with a message
+  naming the setting, whatever the handler does with the section. So does `RestSettings.Read` for a client certificate that is not installed or whose private key the account cannot use.
 - **A refused certificate**, the service's or Beryllium's, also an expired one, counts as a service that cannot be reached: the event is tried again until it
   works, and the log has the reason. But some services accept the connection and then answer 400 or 403, which drops the event like any such status.
 
@@ -380,7 +392,7 @@ public sealed class HrHandler(IConfigurationSection settings) : NullDriverBase(R
 - **Any other status** that is not a success throws `HttpRequestException` with the `StatusCode`, which a handler can catch (a 404 for something
   already deleted, say); otherwise the event is logged and dropped. This includes redirects, which are not followed, since a POST would arrive
   as a GET without its body and seem to succeed: give the address the service really has. It also includes 500: many services give it for a request that they
-  fail on every time, which would hold up the filter for good. For one that answers 500 during outages, catch it and throw `TransientHandlerException`.
+  fail on every time, which would hold up the driver for good. For one that answers 500 during outages, catch it and throw `TransientHandlerException`.
 - **Logged** are the method, the address without its user name, password and query, and the status, never the bodies.
 - **More settings**, such as the `Timeout` or another login, go on the client in an override of `CreateHttpClient`. Read them in the constructor: `CreateHttpClient` runs only at the first call, where a wrong one would
   drop every event, while one refused by the constructor stops the start of the service.
@@ -412,9 +424,9 @@ C:\Services\Beryllium\Beryllium.exe --resume
   handler. With `PersistPendingEvents` off nothing is lost either, unless the service stops.
 - **Resume**: reads all settings again and checks them as at startup. If anything is wrong, or a handler's constructor throws,
   the command lists the problems, and the service stays paused. What the attempt loaded is unloaded again, and any file still locked is named. Correct it and run `--resume` again.
-- **What a resume applies**: `HandlerAssembly`, `HandlerClass`, the handler's own settings in the filter's section, and
-  settings outside the `Beryllium` and `FileLogging` sections, which a handler may read through `IConfiguration`. Filters are
-  found by `Name`, so their order may change; a filter that is running but no longer in the settings refuses the resume. Every
+- **What a resume applies**: `HandlerAssembly`, `HandlerClass`, `Rest`, the handler's own settings in the driver's section, and
+  settings outside the `Beryllium` and `FileLogging` sections, which a handler may read through `IConfiguration`. Drivers are
+  found by `Name`, so their order may change; a driver that is running but no longer in the settings refuses the resume. Every
   other changed setting is named and waits for a restart of the service (not `Encryption`, which only `--protect` reads).
 - **Still loaded**: .NET unloads an assembly only when nothing uses it any more. A handler that leaves a timer, a thread, a call
   or a subscription to a static event behind keeps its files locked, so end those in `Dispose`. Caches of .NET and of
@@ -423,12 +435,12 @@ C:\Services\Beryllium\Beryllium.exe --resume
   enum property (`section.Get<MySettings>()`). Read such a setting as a string and use `Enum.Parse`. Run `--pause` again after a moment; if the assembly is still loaded, publish the new version to
   another folder and set `HandlerAssembly` to it. The old copy stays in memory until the service is restarted, and every pause until then names it and exits with 1.
 - **A restart ends the pause**: it is not remembered, so the service then loads the handlers its settings name.
-- **New filters**: a filter added to the settings does not run until a restart, but a resume checks its handler too, which
+- **New drivers**: a driver added to the settings does not run until a restart, but a resume checks its handler too, which
   locks that file until the next pause.
 - **Never unloaded**: a handler with a mixed (C++/CLI) library in its folder. .NET refuses to load such a library in a way that
   can be unloaded, so the pause names the library, and a new version always needs another folder.
 - **Handlers that hang**: the constructors of the new handlers have 30 seconds together. If one takes longer the resume is
-  refused and names its filter.
+  refused and names its driver.
 - **Who may**: administrators, SYSTEM and the account the service runs as. The commands reach the service over a named pipe
   whose name comes from `PendingEventsDirectory`, which they read from the settings files like `--pending`: they do not see one
   given on the service's own command line, nor find a service started with another folder. If another process has taken the
@@ -497,7 +509,7 @@ Let nothing else update a policy. To take over from NetIQ's driver, stop it, the
 is handed over again and gets another ID. So check first whether the entry has one, as above, and ask for the ID last.
 
 **Errors**: a directory that is down or busy, a refused bind and a policy without numbers left throw `TransientHandlerException`. The change, and the
-filter's others with it, waits until an ID can be issued: for a used-up policy, until someone raises `beryl-idPolMax`. `ldapPermissiveModify` does the same until it is turned off. So does losing the number to other callers 50 times in a row. A policy that is missing, that the account has
+driver's others with it, waits until an ID can be issued: for a used-up policy, until someone raises `beryl-idPolMax`. `ldapPermissiveModify` does the same until it is turned off. So does losing the number to other callers 50 times in a row. A policy that is missing, that the account has
 no rights to, or that has unusable values throws `IdPolicyException`, which drops the change if the handler lets it go.
 
 | Setting | Default | Meaning |
@@ -508,8 +520,8 @@ no rights to, or that has unusable values throws `IdPolicyException`, which drop
 
 A handler can return changes for Beryllium to make in eDirectory: a `HandlerResponse` of change records, which
 `HandleAsync` returns (a `SourceChanges` builds them, see *NullDriverBase*). Beryllium applies them in order, bound as `Beryllium:WriterAccount`, which
-therefore needs a `Password`; it is the same account for every filter. Changes it makes are reported to no filter
-(*Loopback prevention*), not even to other filters: one filter's write-back does not reach another filter's handler.
+therefore needs a `Password`; it is the same account for every driver. Changes it makes are reported to no driver
+(*Loopback prevention*), not even to other drivers: one driver's write-back does not reach another driver's handler.
 
 ```csharp
 return new HandlerResponse(
@@ -538,7 +550,7 @@ return new HandlerResponse(
 - **Server down**: when eDirectory is unreachable or busy, or does not answer an operation within
   `Pool:OperationTimeoutSeconds`, Beryllium tries again from the first record not yet applied,
   waiting 1 s, doubling up to `Handlers:MaxRetryDelaySeconds`, randomized by ±25 %, for as long as it takes; the event stays
-  pending and the filter's later events (on the same worker) wait, so order is kept. A record whose answer was lost
+  pending and the driver's later events (on the same worker) wait, so order is kept. A record whose answer was lost
   with the connection may already be applied; tried again, "already exists" for an add, "no such object" for a delete,
   and for a rename the old DN gone with the new one present, count as done. For a modify, "value exists" or "no such
   attribute" counts as done only when the entry is found as the whole modify leaves it, compared by eDirectory: a modify
@@ -563,7 +575,7 @@ return new HandlerResponse(
   nothing that happens while writing back makes Beryllium call the handler again.
 - **Bind refused**: when eDirectory refuses the bind as the `WriterAccount` (wrong or expired password, account
   locked), it is not tried again: the records not yet applied count as failed, an error names the account, and the
-  event is done. For `Pool:BindPauseSeconds` after that, write-back does not bind at all (responses of every filter
+  event is done. For `Pool:BindPauseSeconds` after that, write-back does not bind at all (responses of every driver
   fail at once with the same error), so retries from every worker cannot trip intruder detection and lock the account.
   Until a bind has worked (at startup, again after a refusal, and once every connection has been closed as idle, since
   the password may have expired meanwhile), write-backs bind one at a time, so when the first
@@ -573,8 +585,8 @@ return new HandlerResponse(
   are still applied, each on its own, so a record that depends on a failed one (a change to an entry whose add failed)
   fails as well and is logged too. The event is done when every record is applied or failed.
 
-Connections of the `WriterAccount` are kept in one pool shared by all filters, so a write-back does not open, secure
-and bind a connection each time. Handlers' reads (`IDirectoryReader`) and IDs (`IIdGenerator`) use the same connections. The pool has at most as many connections as all filters together have `Workers`, up
+Connections of the `WriterAccount` are kept in one pool shared by all drivers, so a write-back does not open, secure
+and bind a connection each time. Handlers' reads (`IDirectoryReader`) and IDs (`IIdGenerator`) use the same connections. The pool has at most as many connections as all drivers together have `Workers`, up
 to `MaxConnections`. eDirectory, firewalls and load balancers
 drop idle connections without telling the client, so a connection idle for `ValidateAfterSeconds` is checked with a root
 DSE read before it is used, and one idle for `IdleTimeoutSeconds` is closed. A connection that breaks during a write is
@@ -613,7 +625,7 @@ Beryllium writes its log, including every reported change, to rolling text files
 
 Files are named `beryllium-20261209.log` (with `_001`, `_002`, … when the size limit splits a day). Each line is `yyyy-MM-dd HH:mm:ss.fff zzz [LVL] message`.
 
-**Filter trace files.** A filter can also have a file of its own: `"TraceFile": "users-.log"` in its entry in `Filters`. It gets a copy of every line about that filter: each change before the handler gets it, the handler's own log lines while it handles a change, retries, dropped events, write-back results, and the filter's worker messages (of all its workers, including those still running at shutdown). Lines are matched to the filter by its `Name`, so a name may not begin or end with spaces (the service refuses it). The main log keeps all of them too. A relative path is taken from `FileLogging:Directory` (`"traces\\users-.log"` puts it in a subfolder, created if missing); environment variables are expanded. The file uses the main log's `MinimumLevel`, `RollingInterval`, `RetainedFileCount` and `FileSizeLimitMB`, and the date goes before the extension (`users-20261209.log`). Leave `TraceFile` out, or empty, for no trace file. The service doesn't start if a trace file is not a file name (a folder, a path ending in `\`, characters Windows doesn't allow in names, such as `?`, `:` or `*`), if its folder can't be written, if two filters name the same file, or if a filter names the main log file; the error names the filter. A trace file holds DNs and attribute values like the main log, so keep its folder just as closed.
+**Driver trace files.** A driver can also have a file of its own: `"TraceFile": "users-.log"` in its entry in `Drivers`. It gets a copy of every line about that driver: each change before the handler gets it, the handler's own log lines while it handles a change, retries, dropped events, write-back results, and the driver's worker messages (of all its workers, including those still running at shutdown). Lines are matched to the driver by its `Name`, so a name may not begin or end with spaces (the service refuses it). The main log keeps all of them too. A relative path is taken from `FileLogging:Directory` (`"traces\\users-.log"` puts it in a subfolder, created if missing); environment variables are expanded. The file uses the main log's `MinimumLevel`, `RollingInterval`, `RetainedFileCount` and `FileSizeLimitMB`, and the date goes before the extension (`users-20261209.log`). Leave `TraceFile` out, or empty, for no trace file. The service doesn't start if a trace file is not a file name (a folder, a path ending in `\`, characters Windows doesn't allow in names, such as `?`, `:` or `*`), if its folder can't be written, if two drivers name the same file, or if a driver names the main log file; the error names the driver. A trace file holds DNs and attribute values like the main log, so keep its folder just as closed.
 
 The log holds DNs and attribute values, so keep the folder readable only by administrators and the service account. In a logged value, CR and LF are written as `\r` and `\n`, other line breaks and control characters (but tab) as `\uXXXX`, and a backslash as `\\`, so a value cannot start a log line of its own. When run in a console (not as a service), lines also go to the console. If the `FileLogging` settings are invalid or the folder can't be written, the service doesn't start; that error happens before there is a log file, so it shows only on the console or in the Service Control Manager's error. Configuration errors found later (in `Beryllium`) are written to the log file, and so is a bad `TraceFile`: the main log is then opened on its own to report it.
 
@@ -642,7 +654,7 @@ watched and alerted on without reading the log or running `--pending`:
 | `beryllium.writeback.records` | counter | `filter`, `change_type`, `outcome` | Records from handlers: `applied` or `failed` |
 | `beryllium.writeback.refused` | counter | `filter`, `reason` | responses none of whose records were applied: `no-password` |
 
-With `PersistPendingEvents` on (the default), every filter configured gets a `spool.pending` and `spool.poison` value,
+With `PersistPendingEvents` on (the default), every driver configured gets a `spool.pending` and `spool.poison` value,
 0 when it has none, so an alert sees 0 rather than no data; with it off there is no spool and these two are not reported
 at all. When `pending.db` cannot be read (busy for over a second, or damaged) they are left out of that collection
 rather than reported as 0. Gauges for queues and the stream are reported only while the monitor runs.
@@ -667,7 +679,7 @@ with the other settings problems. A push that fails (collector unreachable, expo
 metrics; use dotnet-counters on the server, or the collector's backend for charts and alerts.
 
 Alerts worth setting: `stream.connected` = 0 for more than a few minutes; `handlers.paused` = 1 for longer than an update takes (a forgotten `--resume`); `stream.idle` above what is normal for the
-directory; `spool.pending` growing for a filter (its handler or the system it talks to is down or slow); `spool.poison`, `handler.dropped`, `writeback.refused` or `writeback.records` with outcome `failed` above 0;
+directory; `spool.pending` growing for a driver (its handler or the system it talks to is down or slow); `spool.poison`, `handler.dropped`, `writeback.refused` or `writeback.records` with outcome `failed` above 0;
 the `delivery.lag` 95th percentile above what the handlers' systems expect.
 
 ## Install as a Windows service (elevated PowerShell)
@@ -681,7 +693,7 @@ New-Service -Name Beryllium -BinaryPathName "C:\Services\Beryllium\Beryllium.exe
 Don't start it yet: it refuses to start without the settings and handlers below.
 
 Publish each handler assembly into its own folder, for example under `C:\Services\Beryllium\Handlers`:
-`dotnet publish -c Release -o C:\Services\Beryllium\Handlers\Acme.Handlers` in the handler's project. The filters give
+`dotnet publish -c Release -o C:\Services\Beryllium\Handlers\Acme.Handlers` in the handler's project. The drivers give
 the full path of the `.dll` there (see *Handler assemblies*). A new
 release of Beryllium leaves that folder alone, since `dotnet publish` only adds and replaces files.
 

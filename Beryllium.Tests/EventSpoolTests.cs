@@ -12,7 +12,7 @@ namespace Beryllium.Tests
 {
     public sealed class EventSpoolTests : IDisposable
     {
-        private static readonly FilterOptions AllUsers = new() { Name = "users", BaseDn = "ou=users,o=x" };
+        private static readonly DriverOptions AllUsers = new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" } };
 
         private readonly string _dir = Path.Combine(Path.GetTempPath(), "beryllium-spool-" + Guid.NewGuid().ToString("N"));
 

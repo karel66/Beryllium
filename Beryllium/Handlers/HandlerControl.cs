@@ -21,7 +21,7 @@ namespace Beryllium.Handlers
         TimeProvider? time = null) : IFilterHandlerFactory
     {
         private readonly TimeProvider _time = time ?? TimeProvider.System;
-        private readonly List<(FilterOptions Filter, PausableHandler Handler)> _filters = [];
+        private readonly List<(DriverOptions Driver, PausableHandler Handler)> _drivers = [];
         private readonly SemaphoreSlim _oneAtATime = new(1, 1);
         private List<UnloadingAssembly> _unloading = []; // of this pause, and any older one that is still loaded
         private bool _paused;
@@ -38,22 +38,22 @@ namespace Beryllium.Handlers
         /// <summary>How long to wait for .NET to unload the assemblies (tests).</summary>
         internal TimeSpan UnloadTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
-        public PausableHandler Create(FilterOptions filter)
+        public PausableHandler Create(DriverOptions driver)
         {
-            PausableHandler handler = new(filter.Name, factory.Create(filter, started), logger, this._time);
-            lock (this._filters)
+            PausableHandler handler = new(driver.Name, factory.Create(driver, started), logger, this._time);
+            lock (this._drivers)
             {
-                this._filters.Add((filter, handler));
+                this._drivers.Add((driver, handler));
             }
             return handler;
         }
 
         /// <summary>Every filter's, or null while the monitor is still creating them.</summary>
-        private List<(FilterOptions Filter, PausableHandler Handler)>? Filters()
+        private List<(DriverOptions Driver, PausableHandler Handler)>? Drivers()
         {
-            lock (this._filters)
+            lock (this._drivers)
             {
-                return this._filters.Count < options.Filters.Count ? null : [.. this._filters];
+                return this._drivers.Count < options.Drivers.Count ? null : [.. this._drivers];
             }
         }
 
@@ -66,7 +66,7 @@ namespace Beryllium.Handlers
             await this._oneAtATime.WaitAsync();
             try
             {
-                if (Filters() is not { } filters)
+                if (Drivers() is not { } drivers)
                 {
                     return Refuse("The service is still starting; try again in a moment.");
                 }
@@ -77,12 +77,12 @@ namespace Beryllium.Handlers
                     logger.LogWarning("Pausing the handlers");
                 }
 
-                bool[] ended = await Task.WhenAll(filters.Select(f => f.Handler.PauseAsync(this.CallTimeout)));
+                bool[] ended = await Task.WhenAll(drivers.Select(f => f.Handler.PauseAsync(this.CallTimeout)));
                 await UnloadAsync();
 
                 List<string> lines = ["The handlers are paused. Changes are queued until Beryllium.exe --resume."];
-                lines.AddRange(filters.Where((_, i) => !ended[i]).Select(f =>
-                    $"Filter \"{f.Filter.Name}\": a call of {f.Handler.Name}, or its disposal, goes on, although it was cancelled."));
+                lines.AddRange(drivers.Where((_, i) => !ended[i]).Select(f =>
+                    $"Driver \"{f.Driver.Name}\": a call of {f.Handler.Name}, or its disposal, goes on, although it was cancelled."));
                 List<(string Line, bool IsLoaded)> files = Files();
                 lines.AddRange(files.Select(static f => f.Line));
                 bool done = !files.Exists(static f => f.IsLoaded) && ended.All(static e => e);
@@ -104,12 +104,12 @@ namespace Beryllium.Handlers
             await this._oneAtATime.WaitAsync();
             try
             {
-                if (Filters() is not { } filters || !this._paused)
+                if (Drivers() is not { } drivers || !this._paused)
                 {
                     return Refuse("The handlers are not paused.");
                 }
 
-                (bool resumed, List<string> lines) = await TryResumeAsync(filters);
+                (bool resumed, List<string> lines) = await TryResumeAsync(drivers);
                 if (!resumed)
                 {
                     await UnloadAsync();
@@ -175,7 +175,7 @@ namespace Beryllium.Handlers
         /// Resumes every filter, or none, and says what is wrong. A method of its own: its locals hold the new handlers,
         /// which could not be unloaded while the caller still had them.
         /// </summary>
-        private async Task<(bool Resumed, List<string> Lines)> TryResumeAsync(List<(FilterOptions Filter, PausableHandler Handler)> filters)
+        private async Task<(bool Resumed, List<string> Lines)> TryResumeAsync(List<(DriverOptions Driver, PausableHandler Handler)> drivers)
         {
             IConfigurationRoot now;
             BerylliumOptions next;
@@ -189,20 +189,20 @@ namespace Beryllium.Handlers
                 return (false, [ex.Message]);
             }
 
-            List<string> problems = Problems(filters, now, next);
-            List<(FilterOptions Filter, IFilterHandler Handler)> created = [];
+            List<string> problems = Problems(drivers, now, next);
+            List<(DriverOptions Driver, IFilterHandler Handler)> created = [];
             if (problems.Count == 0)
             {
                 long startedAt = this._time.GetTimestamp();
-                foreach ((FilterOptions filter, _) in filters)
+                foreach ((DriverOptions driver, _) in drivers)
                 {
                     // On another thread: a constructor that hangs must not hold up every later command with this one.
-                    FilterOptions replacement = Replacement(filter, next);
+                    DriverOptions replacement = Replacement(driver, next);
                     Task<IFilterHandler> creating = Task.Run(() => factory.Create(replacement, now));
                     TimeSpan left = this.CreateTimeout - this._time.GetElapsedTime(startedAt);
                     try
                     {
-                        created.Add((filter, await creating.WaitAsync(left > TimeSpan.Zero ? left : TimeSpan.Zero, this._time)));
+                        created.Add((driver, await creating.WaitAsync(left > TimeSpan.Zero ? left : TimeSpan.Zero, this._time)));
                     }
                     catch (InvalidOperationException ex)
                     {
@@ -210,16 +210,16 @@ namespace Beryllium.Handlers
                     }
                     catch (TimeoutException) // not the constructor's own, which the factory wraps
                     {
-                        problems.Add($"Filter \"{filter.Name}\": the constructor of {replacement.HandlerClass} did not finish within the " +
+                        problems.Add($"Driver \"{driver.Name}\": the constructor of {replacement.HandlerClass} did not finish within the " +
                             $"{this.CreateTimeout.TotalSeconds:0.#} s all handlers have together.");
-                        _ = DisposeWhenCreatedAsync(creating, filter.Name);
+                        _ = DisposeWhenCreatedAsync(creating, driver.Name);
                         break; // no time is left for the others
                     }
                 }
             }
             if (problems.Count > 0)
             {
-                Task[] disposing = [.. created.Select(c => Task.Run(() => PausableHandler.DisposeAsync(c.Handler, c.Filter.Name, logger)))];
+                Task[] disposing = [.. created.Select(c => Task.Run(() => PausableHandler.DisposeAsync(c.Handler, c.Driver.Name, logger)))];
                 try
                 {
                     await Task.WhenAll(disposing).WaitAsync(this.DisposeTimeout, this._time);
@@ -227,16 +227,16 @@ namespace Beryllium.Handlers
                 catch (TimeoutException)
                 {
                     problems.AddRange(created.Where((_, i) => !disposing[i].IsCompleted).Select(static c =>
-                        $"Filter \"{c.Filter.Name}\": the handler created for this attempt is still being disposed."));
+                        $"Driver \"{c.Driver.Name}\": the handler created for this attempt is still being disposed."));
                 }
                 return (false, problems);
             }
 
             List<string> lines = ["The handlers are resumed."];
-            for (int i = 0; i < filters.Count; i++)
+            for (int i = 0; i < drivers.Count; i++)
             {
-                await filters[i].Handler.ResumeAsync(created[i].Handler);
-                lines.Add($"Filter \"{filters[i].Filter.Name}\": handled by {created[i].Handler.Name}");
+                await drivers[i].Handler.ResumeAsync(created[i].Handler);
+                lines.Add($"Driver \"{drivers[i].Driver.Name}\": handled by {created[i].Handler.Name}");
             }
             if (SettingsDifference.NeedingRestart(started, now) is { Count: > 0 } waiting)
             {
@@ -245,12 +245,11 @@ namespace Beryllium.Handlers
             return (true, lines);
         }
 
-        private static FilterOptions? Now(FilterOptions filter, BerylliumOptions next) => next.Filters.Find(f => f.Name == filter.Name);
+        private static DriverOptions? Now(DriverOptions driver, BerylliumOptions next) => next.Drivers.Find(f => f.Name == driver.Name);
 
-        private static FilterOptions Replacement(FilterOptions filter, BerylliumOptions next)
+        private static DriverOptions Replacement(DriverOptions driver, BerylliumOptions next)
         {
-            FilterOptions now = Now(filter, next)!;
-            return filter.WithHandler(now.HandlerAssembly, now.HandlerClass);
+            return driver.WithHandlerOf(Now(driver, next)!);
         }
 
         /// <summary>
@@ -258,12 +257,12 @@ namespace Beryllium.Handlers
         /// filters and its WriterAccount until a restart.
         /// </summary>
         [MethodImpl(MethodImplOptions.NoInlining)] // the checks look at the handler classes
-        private List<string> Problems(List<(FilterOptions Filter, PausableHandler Handler)> filters, IConfigurationRoot now, BerylliumOptions next)
+        private List<string> Problems(List<(DriverOptions Driver, PausableHandler Handler)> drivers, IConfigurationRoot now, BerylliumOptions next)
         {
             List<string> problems =
             [
-                .. filters.Where(f => Now(f.Filter, next) is null).Select(static f =>
-                    $"Filter \"{f.Filter.Name}\" is not in the settings any more; removing or renaming a filter needs a restart of the service."),
+                .. drivers.Where(f => Now(f.Driver, next) is null).Select(static f =>
+                    $"Driver \"{f.Driver.Name}\" is not in the settings any more; removing or renaming a driver needs a restart of the service."),
             ];
             ValidateOptionsResult result = new SettingsValidator(loader, services, now).Validate(null, next);
             problems.AddRange(result.Failures ?? []);
@@ -272,10 +271,10 @@ namespace Beryllium.Handlers
                 return problems;
             }
 
-            foreach ((FilterOptions filter, _) in filters)
+            foreach ((DriverOptions driver, _) in drivers)
             {
-                problems.AddRange(Replacement(filter, next)
-                    .Problems(next.Filters.IndexOf(Now(filter, next)!), loader, services, options.CanWriteBack, options.CanIssueIds)
+                problems.AddRange(Replacement(driver, next)
+                    .Problems(next.Drivers.IndexOf(Now(driver, next)!), loader, services, options.CanWriteBack, options.CanIssueIds)
                     .Select(static p => $"{p} The settings have it, but only a restart of the service applies it."));
             }
             return problems;

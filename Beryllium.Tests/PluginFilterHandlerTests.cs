@@ -24,8 +24,8 @@ namespace Beryllium.Tests
             DeliveryId = Guid.Parse("6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b"),
         };
 
-        private static FilterOptions Filter(int workers = 1) =>
-            new() { Name = "users", BaseDn = "o=org", HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class, Workers = workers };
+        private static DriverOptions Filter(int workers = 1) =>
+            new() { Name = "users", Filter = { BaseDn = "o=org" }, HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class, Workers = workers };
 
         private static (PluginFilterHandler Handler, List<TimeSpan> Waits) Create(IDirectoryChangeHandler plugin,
             int maxRetryDelaySeconds = 300, BerylliumMetrics? metrics = null)
@@ -447,11 +447,11 @@ namespace Beryllium.Tests
             IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Beryllium:Host"] = "xiam.local",
-                ["Beryllium:Filters:0:Name"] = "users",
-                ["Beryllium:Filters:0:BaseDn"] = "o=org",
-                ["Beryllium:Filters:0:HandlerAssembly"] = TestPlugin.Assembly,
-                ["Beryllium:Filters:0:HandlerClass"] = TestPlugin.Class,
-                ["Beryllium:Filters:0:Reply"] = "# for {dn}",
+                ["Beryllium:Drivers:0:Name"] = "users",
+                ["Beryllium:Drivers:0:Filter:BaseDn"] = "o=org",
+                ["Beryllium:Drivers:0:HandlerAssembly"] = TestPlugin.Assembly,
+                ["Beryllium:Drivers:0:HandlerClass"] = TestPlugin.Class,
+                ["Beryllium:Drivers:0:Reply"] = "# for {dn}",
             }).Build();
             services.AddSingleton(configuration);
             new Startup(configuration, new Microsoft.Extensions.Hosting.Internal.HostingEnvironment(), AppContext.BaseDirectory)
@@ -460,7 +460,7 @@ namespace Beryllium.Tests
             using MetricCapture capture = new(provider.GetRequiredService<BerylliumMetrics>());
             BerylliumOptions options = provider.GetRequiredService<BerylliumOptions>();
 
-            IFilterHandler handler = provider.GetRequiredService<FilterHandlerFactory>().Create(options.Filters[0], configuration);
+            IFilterHandler handler = provider.GetRequiredService<FilterHandlerFactory>().Create(options.Drivers[0], configuration);
             await handler.HandleAsync(Change, TestContext.Current.CancellationToken);
 
             PluginFilterHandler plugin = Assert.IsType<PluginFilterHandler>(handler);

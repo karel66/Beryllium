@@ -20,13 +20,13 @@ namespace Beryllium.Monitoring
     /// <param name="spool">Keeps the filter's events on disk until handled (null: in memory only).</param>
     /// <param name="lane">This worker's lane (0-based) when the filter has <paramref name="lanes"/> workers (see <see cref="FilterPipeline"/>).</param>
     /// <param name="time">For the pause after a fault of the worker itself.</param>
-    internal sealed class FilterWorker(FilterOptions filter, IFilterHandler handler, ILogger logger, CancellationTokenSource stop,
+    internal sealed class FilterWorker(DriverOptions driver, IFilterHandler handler, ILogger logger, CancellationTokenSource stop,
         EventSpool? spool = null, int lane = 0, int lanes = 1, TimeProvider? time = null) : IDisposable
     {
         /// <summary>The longest pause after faults of the worker itself, one after another.</summary>
         internal static readonly TimeSpan MaxFaultPause = TimeSpan.FromMinutes(1);
 
-        private readonly FilterOptions _filter = filter;
+        private readonly DriverOptions _driver = driver;
         private readonly IFilterHandler _handler = handler;
         private readonly ILogger _logger = logger;
         private readonly CancellationTokenSource _stop = stop;
@@ -39,10 +39,10 @@ namespace Beryllium.Monitoring
         private volatile bool _spoolFailing; // set on the spool's writer thread
 
         /// <summary>The filter's name, with the lane number (users #2) when the filter has more than one worker.</summary>
-        public string Name { get; } = lanes > 1 ? $"{filter.Name} #{lane + 1}" : filter.Name;
+        public string Name { get; } = lanes > 1 ? $"{driver.Name} #{lane + 1}" : driver.Name;
 
         /// <summary>The filter's own name, which log lines carry as {Filter} so they reach its trace file.</summary>
-        public string FilterName => this._filter.Name;
+        public string FilterName => this._driver.Name;
 
         /// <summary>The last fault of the worker itself, if any; the worker goes on after one (handler errors are logged and are not faults).</summary>
         public Exception? Fault { get; private set; }
@@ -80,7 +80,7 @@ namespace Beryllium.Monitoring
             if (this._spoolFailing)
             {
                 this._spoolFailing = false;
-                this._logger.LogInformation("[{Filter}] Pending events are saved to {Path} again", this._filter.Name, this._spool!.Path);
+                this._logger.LogInformation("[{Filter}] Pending events are saved to {Path} again", this._driver.Name, this._spool!.Path);
             }
             Enqueue(e);
         }
@@ -91,7 +91,7 @@ namespace Beryllium.Monitoring
             if (!this._spoolFailing)
             {
                 this._logger.LogError(ex, "[{Filter}] Cannot save events to {Path}; they are kept in memory only until saving works again",
-                    this._filter.Name, this._spool!.Path);
+                    this._driver.Name, this._spool!.Path);
             }
 
             this._spoolFailing = true;
@@ -107,11 +107,11 @@ namespace Beryllium.Monitoring
             // The worker is stopping (the service stops).
             if (e.Sequence > 0)
             {
-                this._logger.LogDebug("[{Filter}] {Type} on {Dn} is kept on disk for the next run", this._filter.Name, e.TypeName, e.Change.Dn);
+                this._logger.LogDebug("[{Filter}] {Type} on {Dn} is kept on disk for the next run", this._driver.Name, e.TypeName, e.Change.Dn);
             }
             else
             {
-                this._logger.LogWarning("[{Filter}] {Type} on {Dn} is dropped: the worker is stopping and it could not be saved", this._filter.Name, e.TypeName, e.Change.Dn);
+                this._logger.LogWarning("[{Filter}] {Type} on {Dn} is dropped: the worker is stopping and it could not be saved", this._driver.Name, e.TypeName, e.Change.Dn);
             }
         }
 
@@ -171,7 +171,7 @@ namespace Beryllium.Monitoring
                         Volatile.Write(ref this._inFlight, 0);
                         this.Fault = ex;
                         this._logger.LogError(ex, "[{Filter}] {Worker} failed on {Type} {Dn}; going on with the next event in {PauseSeconds} s",
-                            this._filter.Name, this.Name, e.TypeName, e.Change.Dn, pause.TotalSeconds);
+                            this._driver.Name, this.Name, e.TypeName, e.Change.Dn, pause.TotalSeconds);
                         await Task.Delay(pause, this._time, ct);
                         pause = Backoff.Double(pause, MaxFaultPause);
                     }
@@ -182,7 +182,7 @@ namespace Beryllium.Monitoring
                 // Whatever the error is: the event was not finished, so it stays on disk for the next run.
                 if (ex is not OperationCanceledException)
                 {
-                    this._logger.LogInformation("[{Filter}] {Worker} was stopped during an event, which failed ({Failure})", this._filter.Name, this.Name, ex.Message);
+                    this._logger.LogInformation("[{Filter}] {Worker} was stopped during an event, which failed ({Failure})", this._driver.Name, this.Name, ex.Message);
                 }
             }
         }
@@ -192,7 +192,7 @@ namespace Beryllium.Monitoring
             ClassifiedEvent classified = e.Change;
             DateTimeOffset detectedAt = e.ReceivedAt;
             DirectoryChangeEvent change = new(
-                this._filter.Name, classified.ChangeType, classified.Dn, classified.PreviousDn, detectedAt,
+                this._driver.Name, classified.ChangeType, classified.Dn, classified.PreviousDn, detectedAt,
                 classified.Attribute is null ? [] : [classified.Attribute])
             {
                 EventType = e.TypeName,
@@ -216,7 +216,7 @@ namespace Beryllium.Monitoring
                 // Includes a handler's own timeouts (TaskCanceledException): only the service stopping stops the worker. An error
                 // during a stop may come from the stop, so it goes on to RunAsync, which keeps the event.
                 this._logger.LogError(ex, "[{Filter}] {Handler} failed for {ChangeType} {Dn}",
-                    this._filter.Name, this._handler.Name, change.ChangeType, change.Dn);
+                    this._driver.Name, this._handler.Name, change.ChangeType, change.Dn);
             }
         }
 

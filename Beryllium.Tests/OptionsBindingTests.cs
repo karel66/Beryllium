@@ -39,20 +39,20 @@ namespace Beryllium.Tests
         }
 
         [Fact]
-        public void Filters_bind_scope_and_change_type_flags()
+        public void Drivers_bind_scope_and_change_type_flags()
         {
             BerylliumOptions options = Bind(new()
             {
-                ["Beryllium:Filters:0:Name"] = "users",
-                ["Beryllium:Filters:0:BaseDn"] = "ou=users,o=xiam",
-                ["Beryllium:Filters:0:Scope"] = "OneLevel",
-                ["Beryllium:Filters:0:ChangeTypes"] = "Add, Modify, PasswordChange",
+                ["Beryllium:Drivers:0:Name"] = "users",
+                ["Beryllium:Drivers:0:Filter:BaseDn"] = "ou=users,o=xiam",
+                ["Beryllium:Drivers:0:Scope"] = "OneLevel",
+                ["Beryllium:Drivers:0:ChangeTypes"] = "Add, Modify, PasswordChange",
             });
 
-            FilterOptions filter = Assert.Single(options.Filters);
-            Assert.Equal(SearchScope.OneLevel, filter.Scope);
-            Assert.Equal(ChangeTypes.Add | ChangeTypes.Modify | ChangeTypes.PasswordChange, filter.ChangeTypes);
-            Assert.Empty(filter.ObjectClass);
+            DriverOptions driver = Assert.Single(options.Drivers);
+            Assert.Equal(SearchScope.OneLevel, driver.Scope);
+            Assert.Equal(ChangeTypes.Add | ChangeTypes.Modify | ChangeTypes.PasswordChange, driver.ChangeTypes);
+            Assert.Empty(driver.Filter.ObjectClass);
         }
 
         [Fact]
@@ -60,12 +60,12 @@ namespace Beryllium.Tests
         {
             BerylliumOptions options = Bind(new()
             {
-                ["Beryllium:Filters:0:Name"] = "users",
-                ["Beryllium:Filters:0:ObjectClass:0"] = "inetOrgPerson",
-                ["Beryllium:Filters:0:ObjectClass:1"] = "Person",
+                ["Beryllium:Drivers:0:Name"] = "users",
+                ["Beryllium:Drivers:0:Filter:ObjectClass:0"] = "inetOrgPerson",
+                ["Beryllium:Drivers:0:Filter:ObjectClass:1"] = "Person",
             });
 
-            Assert.Equal(["inetOrgPerson", "Person"], Assert.Single(options.Filters).ObjectClass);
+            Assert.Equal(["inetOrgPerson", "Person"], Assert.Single(options.Drivers).Filter.ObjectClass);
         }
 
         private static Dictionary<string, string?> Minimal(params (string Key, string Value)[] more)
@@ -73,10 +73,10 @@ namespace Beryllium.Tests
             Dictionary<string, string?> values = new()
             {
                 ["Beryllium:Host"] = "ldap.example.org",
-                ["Beryllium:Filters:0:Name"] = "users",
-                ["Beryllium:Filters:0:BaseDn"] = "ou=users,o=org",
-                ["Beryllium:Filters:0:HandlerAssembly"] = TestPlugin.Assembly,
-                ["Beryllium:Filters:0:HandlerClass"] = TestPlugin.Class,
+                ["Beryllium:Drivers:0:Name"] = "users",
+                ["Beryllium:Drivers:0:Filter:BaseDn"] = "ou=users,o=org",
+                ["Beryllium:Drivers:0:HandlerAssembly"] = TestPlugin.Assembly,
+                ["Beryllium:Drivers:0:HandlerClass"] = TestPlugin.Class,
             };
             foreach ((string key, string value) in more)
             {
@@ -127,7 +127,7 @@ namespace Beryllium.Tests
         public void A_filter_name_with_spaces_around_it_is_refused_at_startup(string name)
         {
             // The trace file is found by the name without the spaces, the log lines carry it with them.
-            BerylliumOptions options = Bind(Minimal(("Beryllium:Filters:0:Name", name)));
+            BerylliumOptions options = Bind(Minimal(("Beryllium:Drivers:0:Name", name)));
 
             Assert.Contains(new SettingsValidator().Validate(null, options).Failures ?? [], f => f.Contains("spaces", StringComparison.Ordinal));
         }
@@ -164,9 +164,9 @@ namespace Beryllium.Tests
         [Fact]
         public void A_base_dn_that_is_not_a_dn_is_refused_at_startup()
         {
-            BerylliumOptions options = Bind(Minimal(("Beryllium:Filters:0:BaseDn", "users")));
+            BerylliumOptions options = Bind(Minimal(("Beryllium:Drivers:0:Filter:BaseDn", "users")));
 
-            Assert.Equal("Beryllium:Filters:0:BaseDn (filter \"users\"): \"users\" is not an LDAP DN (ou=unit,o=org).",
+            Assert.Equal("Beryllium:Drivers:0:Filter:BaseDn (driver \"users\"): \"users\" is not an LDAP DN (ou=unit,o=org).",
                 Assert.Single(new SettingsValidator().Validate(null, options).Failures!));
         }
 
@@ -214,16 +214,16 @@ namespace Beryllium.Tests
             BerylliumOptions options = new();
             new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["Beryllium:Filters:0:Name"] = "users",
-                ["Beryllium:Filters:0:HandlerAssembly"] = @"C:\Handlers\Acme.Handlers.dll",
-                ["Beryllium:Filters:0:HandlerClass"] = "Acme.Handlers.UserHandler",
+                ["Beryllium:Drivers:0:Name"] = "users",
+                ["Beryllium:Drivers:0:HandlerAssembly"] = @"C:\Handlers\Acme.Handlers.dll",
+                ["Beryllium:Drivers:0:HandlerClass"] = "Acme.Handlers.UserHandler",
                 ["Beryllium:Handlers:MaxRetryDelaySeconds"] = "60",
             }).Build().GetSection(BerylliumOptions.SectionName).Bind(options);
 
-            FilterOptions filter = Assert.Single(options.Filters);
+            DriverOptions driver = Assert.Single(options.Drivers);
             Assert.Equal(60, options.Handlers.MaxRetryDelaySeconds);
-            Assert.Equal(@"C:\Handlers\Acme.Handlers.dll", filter.HandlerAssembly);
-            Assert.Equal("users → Acme.Handlers.UserHandler", filter.ToString());
+            Assert.Equal(@"C:\Handlers\Acme.Handlers.dll", driver.HandlerAssembly);
+            Assert.Equal("users → Acme.Handlers.UserHandler", driver.ToString());
         }
 
         [Fact]

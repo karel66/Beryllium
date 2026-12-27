@@ -112,10 +112,10 @@ namespace Beryllium.Tests.Integration
 
             BerylliumOptions options = LiveDirectory.ServiceOptions(config);
 
-            FilterOptions? filter = options.Filters.FirstOrDefault(f => DN.IsInScope(entryDn, f.BaseDn, f.Scope)
-                && (f.Attributes.Count == 0 || f.Attributes.Contains(attribute, StringComparer.OrdinalIgnoreCase)));
-            Assert.True(filter is not null, $"No entry in Beryllium:Filters covers {entryDn} and monitors {attribute}.");
-            options.Filters = [filter]; // a second one that covers the entry would report each change twice
+            DriverOptions? driver = options.Drivers.FirstOrDefault(f => DN.IsInScope(entryDn, f.Filter.BaseDn, f.Scope)
+                && (f.Filter.Attributes.Count == 0 || f.Filter.Attributes.Contains(attribute, StringComparer.OrdinalIgnoreCase)));
+            Assert.True(driver is not null, $"No entry in Beryllium:Drivers covers {entryDn} and monitors {attribute}.");
+            options.Drivers = [driver]; // a second one that covers the entry would report each change twice
 
             LdapConnectionFactory factory = new(options, NullLogger<LdapConnectionFactory>.Instance);
             CapturingHandler handler = new();

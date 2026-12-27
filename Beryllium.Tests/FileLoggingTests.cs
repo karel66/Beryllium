@@ -205,14 +205,14 @@ namespace Beryllium.Tests
             using (Logger logger = this.WithTraces(new FilterTraceFile(0, "users", "users.log")))
             using (SerilogLoggerFactory factory = new(logger))
             {
-                FilterOptions filter = new() { Name = "users", BaseDn = "ou=users,o=org" };
+                DriverOptions driver = new() { Name = "users", Filter = { BaseDn = "ou=users,o=org" } };
                 Microsoft.Extensions.Logging.ILogger own = factory.CreateLogger("Plugin");
                 ScriptedHandler plugin = new((_, _) =>
                 {
                     own.LogInformation("the handler's own line");
                     return Task.FromResult<HandlerResponse?>(null);
                 });
-                await using PluginFilterHandler handler = new(filter, plugin, new BerylliumOptions { Filters = [filter] },
+                await using PluginFilterHandler handler = new(driver, plugin, new BerylliumOptions { Drivers = [driver] },
                     factory.CreateLogger<PluginFilterHandler>());
                 DirectoryChangeEvent change = new("users", DirectoryChangeType.Modify, "cn=jane,ou=users,o=org", null, DateTimeOffset.UnixEpoch, [])
                 {
@@ -237,8 +237,8 @@ namespace Beryllium.Tests
             InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
                 this.WithTraces(new FilterTraceFile(0, "users", "trace.log"), new FilterTraceFile(1, "groups", Path.Combine(this._root, "TRACE.log"))));
 
-            Assert.Contains("Beryllium:Filters:1:TraceFile (filter \"groups\")", ex.Message);
-            Assert.Contains("filter \"users\"", ex.Message);
+            Assert.Contains("Beryllium:Drivers:1:TraceFile (driver \"groups\")", ex.Message);
+            Assert.Contains("driver \"users\"", ex.Message);
         }
 
         [Fact]
@@ -247,7 +247,7 @@ namespace Beryllium.Tests
             InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
                 this.WithTraces(new FilterTraceFile(2, "users", "beryllium.log")));
 
-            Assert.Contains("Beryllium:Filters:2:TraceFile (filter \"users\")", ex.Message);
+            Assert.Contains("Beryllium:Drivers:2:TraceFile (driver \"users\")", ex.Message);
             Assert.Contains("main log", ex.Message);
         }
 
@@ -268,7 +268,7 @@ namespace Beryllium.Tests
             InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
                 this.WithTraces(new FilterTraceFile(3, "users", value)));
 
-            Assert.Contains("Beryllium:Filters:3:TraceFile (filter \"users\")", ex.Message);
+            Assert.Contains("Beryllium:Drivers:3:TraceFile (driver \"users\")", ex.Message);
         }
 
         [Fact]
@@ -280,7 +280,7 @@ namespace Beryllium.Tests
             InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
                 this.WithTraces(new FilterTraceFile(0, "users", @"blocked\users.log")));
 
-            Assert.Contains("Beryllium:Filters:0:TraceFile (filter \"users\")", ex.Message);
+            Assert.Contains("Beryllium:Drivers:0:TraceFile (driver \"users\")", ex.Message);
             Assert.Contains("can't be written", ex.Message);
         }
 
@@ -293,20 +293,20 @@ namespace Beryllium.Tests
             {
                 [$"{FileLoggingOptions.SectionPath}:Directory"] = this._root,
                 [$"{FileLoggingOptions.SectionPath}:RollingInterval"] = "Infinite",
-                ["Beryllium:Filters:0:Name"] = "users",
-                ["Beryllium:Filters:0:TraceFile"] = "users?.log",
+                ["Beryllium:Drivers:0:Name"] = "users",
+                ["Beryllium:Drivers:0:TraceFile"] = "users?.log",
             }).Build();
             Startup startup = new(configuration, new Microsoft.Extensions.Hosting.Internal.HostingEnvironment(), this._root);
 
             InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => startup.ConfigureLogging(new ServiceCollection()));
 
-            Assert.Contains("Beryllium:Filters:0:TraceFile (filter \"users\")", ex.Message);
+            Assert.Contains("Beryllium:Drivers:0:TraceFile (driver \"users\")", ex.Message);
             using (Logger logger = Assert.IsType<Logger>(startup.Logger))
             {
                 logger.Fatal(ex, "Beryllium did not start because of an error.");
             }
 
-            Assert.Contains("Beryllium:Filters:0:TraceFile", Read(Path.Combine(this._root, "beryllium.log")));
+            Assert.Contains("Beryllium:Drivers:0:TraceFile", Read(Path.Combine(this._root, "beryllium.log")));
         }
 
         [Fact]
@@ -314,11 +314,11 @@ namespace Beryllium.Tests
         {
             IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["Beryllium:Filters:0:Name"] = "users",
-                ["Beryllium:Filters:0:TraceFile"] = "users.log",
-                ["Beryllium:Filters:1:Name"] = "groups",
-                ["Beryllium:Filters:2:Name"] = "roles",
-                ["Beryllium:Filters:2:TraceFile"] = " roles.log ",
+                ["Beryllium:Drivers:0:Name"] = "users",
+                ["Beryllium:Drivers:0:TraceFile"] = "users.log",
+                ["Beryllium:Drivers:1:Name"] = "groups",
+                ["Beryllium:Drivers:2:Name"] = "roles",
+                ["Beryllium:Drivers:2:TraceFile"] = " roles.log ",
             }).Build();
 
             Assert.Equal([new FilterTraceFile(0, "users", "users.log"), new FilterTraceFile(2, "roles", "roles.log")],

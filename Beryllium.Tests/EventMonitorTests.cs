@@ -44,7 +44,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PendingEventsDirectory = this._dir,
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x" }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" } }],
             };
             TaskCompletionSource enteredFirst = new(TaskCreationOptions.RunContinuationsAsynchronously);
             DelegateHandler handler = new(async (_, ct) =>
@@ -89,7 +89,7 @@ namespace Beryllium.Tests
                 Host = "localhost",
                 PersistPendingEvents = false,
                 ReconnectDelaySeconds = 60,
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x" }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" } }],
             };
             List<(string Dn, bool WasCancelled)> handled = [];
             TaskCompletionSource bothDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -136,7 +136,7 @@ namespace Beryllium.Tests
                 Host = "localhost",
                 PendingEventsDirectory = this._dir,
                 ReconnectDelaySeconds = 1,
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x" }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" } }],
             };
             TaskCompletionSource enteredFirst = new(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource reconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -203,7 +203,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PersistPendingEvents = false,
-                Filters = [new() { Name = "one", BaseDn = "ou=a,o=x" }, new() { Name = "two", BaseDn = "ou=b,o=x" }],
+                Drivers = [new() { Name = "one", Filter = { BaseDn = "ou=a,o=x" } }, new() { Name = "two", Filter = { BaseDn = "ou=b,o=x" } }],
             };
             using CancellationTokenSource stop = new();
             MeetingHandler handler = new(); // both filters': the first disposal ends only once the second has begun
@@ -244,7 +244,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PersistPendingEvents = false,
-                Filters = [new() { Name = "stuck", BaseDn = "ou=a,o=x" }],
+                Drivers = [new() { Name = "stuck", Filter = { BaseDn = "ou=a,o=x" } }],
             };
             TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -292,7 +292,7 @@ namespace Beryllium.Tests
                 Host = "localhost",
                 PersistPendingEvents = false,
                 ReconnectDelaySeconds = 1,
-                Filters = [new() { Name = "stuck", BaseDn = "ou=a,o=x" }, new() { Name = "other", BaseDn = "ou=b,o=x" }],
+                Drivers = [new() { Name = "stuck", Filter = { BaseDn = "ou=a,o=x" } }, new() { Name = "other", Filter = { BaseDn = "ou=b,o=x" } }],
             };
             TaskCompletionSource enteredStuck = new(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -356,7 +356,7 @@ namespace Beryllium.Tests
                 PersistPendingEvents = false,
                 ReconnectDelaySeconds = 60,
                 WriterAccount = new Credentials { User = "cn=writer,o=x" },
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x" }, new() { Name = "people", BaseDn = "o=x" }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" } }, new() { Name = "people", Filter = { BaseDn = "o=x" } }],
             };
             List<(string Filter, string Dn)> handled = [];
             TaskCompletionSource bothDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -407,7 +407,7 @@ namespace Beryllium.Tests
                 Host = "localhost",
                 PersistPendingEvents = false,
                 ReconnectDelaySeconds = 60,
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", Workers = workers }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" }, Workers = workers }],
             };
             TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -456,7 +456,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PendingEventsDirectory = this._dir,
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x" }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" } }],
             };
             TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
             DelegateHandler handler = new(async (_, ct) =>
@@ -513,7 +513,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PersistPendingEvents = false,
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", ChangeTypes = ChangeTypes.Delete | ChangeTypes.Modify, Attributes = ["mail"] }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x", Attributes = ["mail"] }, ChangeTypes = ChangeTypes.Delete | ChangeTypes.Modify }],
             };
             TaskCompletionSource bothDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
             List<DirectoryChangeType> handled = [];
@@ -563,7 +563,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PersistPendingEvents = false,
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x" }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" } }],
             };
             FakeTimeProvider time = new(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
             TaskCompletionSource<DateTimeOffset> detected = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -603,7 +603,7 @@ namespace Beryllium.Tests
                 Host = "localhost",
                 PersistPendingEvents = false,
                 PasswordAttributes = ["2.5.4.35", "privateKey;binary"],
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x" }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" } }],
             };
             TaskCompletionSource afterHandled = new(TaskCreationOptions.RunContinuationsAsynchronously);
             List<(string Dn, string? Attribute)> handled = [];
@@ -655,7 +655,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PersistPendingEvents = false,
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x" }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" } }],
             };
             FakeTimeProvider time = new();
             TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -751,7 +751,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PersistPendingEvents = false,
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] } }],
             };
 
             List<DirectoryChangeEvent> handled = await HandledAsync(options, after,
@@ -782,7 +782,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PersistPendingEvents = false,
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"], Attributes = ["mail", "sn"] }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"], Attributes = ["mail", "sn"] } }],
             };
 
             List<DirectoryChangeEvent> handled = await HandledAsync(options, after,
@@ -815,7 +815,7 @@ namespace Beryllium.Tests
                 PersistPendingEvents = false,
                 IgnoredAttributes = ["modifiersName"],
                 WriterAccount = new() { User = "cn=writer,o=x" },
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] } }],
             };
 
             List<DirectoryChangeEvent> handled = await HandledAsync(options, after,
@@ -833,7 +833,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PersistPendingEvents = false,
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"], ChangeTypes = ChangeTypes.Add | ChangeTypes.ModDn }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] }, ChangeTypes = ChangeTypes.Add | ChangeTypes.ModDn }],
             };
 
             List<DirectoryChangeEvent> handled = await HandledAsync(options, renamed,
@@ -856,10 +856,10 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PersistPendingEvents = false,
-                Filters =
+                Drivers =
                 [
-                    new() { Name = "users", BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] },
-                    new() { Name = "groups", BaseDn = "ou=groups,o=x", ObjectClass = filterForEveryClass ? [] : ["groupOfNames"] },
+                    new() { Name = "users", Filter = { BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] } },
+                    new() { Name = "groups", Filter = { BaseDn = "ou=groups,o=x", ObjectClass = filterForEveryClass ? [] : ["groupOfNames"] } },
                 ],
             };
             RecordingLogger<EventMonitor> logger = new();
@@ -879,7 +879,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PersistPendingEvents = false,
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] } }],
             };
             RecordingLogger<EventMonitor> logger = new();
 
@@ -898,7 +898,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PersistPendingEvents = false,
-                Filters = [new() { Name = "all", BaseDn = "ou=users,o=x" }],
+                Drivers = [new() { Name = "all", Filter = { BaseDn = "ou=users,o=x" } }],
             };
 
             List<DirectoryChangeEvent> handled = await HandledAsync(options, jane, Create(jane)); // the class is never named
@@ -915,7 +915,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PersistPendingEvents = false,
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] } }],
             };
             WatchedTimeProvider time = new();
             TaskCompletionSource<DirectoryChangeEvent> handled = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -973,7 +973,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PersistPendingEvents = false,
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] } }],
             };
 
             List<DirectoryChangeEvent> handled = await HandledAsync(options, after,
@@ -996,7 +996,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PersistPendingEvents = false,
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x" }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" } }],
             };
 
             List<DirectoryChangeEvent> handled = await HandledAsync(options, after,
@@ -1014,7 +1014,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PendingEventsDirectory = this._dir,
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x" }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" } }],
             };
             using (SpoolStore store = new(this._dir, NullLogger.Instance))
             {
@@ -1054,7 +1054,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PersistPendingEvents = false,
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] } }],
             };
             WatchedTimeProvider time = new();
             using CancellationTokenSource stop = new();
@@ -1092,7 +1092,7 @@ namespace Beryllium.Tests
                 Host = "localhost",
                 PersistPendingEvents = false,
                 WriterAccount = new Credentials { User = "cn=writer,o=x" },
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"], ChangeTypes = ChangeTypes.Add | ChangeTypes.Modify }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson"] }, ChangeTypes = ChangeTypes.Add | ChangeTypes.Modify }],
             };
 
             List<DirectoryChangeEvent> handled = await HandledAsync(options, after,
@@ -1113,7 +1113,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PersistPendingEvents = false,
-                Filters = [new() { Name = "users", BaseDn = "ou=users,o=x" }],
+                Drivers = [new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" } }],
             };
             TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
             RecordingLogger<EventMonitor> logger = new();

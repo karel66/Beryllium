@@ -109,7 +109,7 @@ namespace Beryllium.Handlers
                 problem = candidates.Length == 0
                     ? $"{type.FullName} has no public constructor."
                     : $"no constructor of {type.FullName} can be called: the service has no {string.Join(", ", missing)}. A handler's " +
-                        "constructor may take IConfigurationSection (the filter's settings), ILogger<T>, ILoggerFactory, TimeProvider, IConfiguration, IDirectoryReader and IIdGenerator.";
+                        "constructor may take IConfigurationSection (the driver's settings), ILogger<T>, ILoggerFactory, TimeProvider, IConfiguration, IDirectoryReader and IIdGenerator.";
                 return null;
             }
             if (usable.Length > 1 && usable[1].GetParameters().Length == usable[0].GetParameters().Length)

@@ -36,14 +36,13 @@ namespace Beryllium.Tests.Integration
             string moved = $"cn=item-renamed,{ouB}";
 
             BerylliumOptions options = live.Options;
-            options.Filters =
+            options.Drivers =
             [
-                new FilterOptions
+                new DriverOptions
                 {
                     Name = "rename-move-test",
-                    BaseDn = root,
+                    Filter = { BaseDn = root, ObjectClass = ["organizationalRole"] },
                     Scope = SearchScope.Subtree,
-                    ObjectClass = ["organizationalRole"],
                 },
             ];
 

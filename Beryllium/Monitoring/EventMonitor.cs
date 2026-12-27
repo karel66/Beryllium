@@ -80,8 +80,8 @@ namespace Beryllium.Monitoring
 
         protected override Task ExecuteAsync(CancellationToken stoppingToken)
         {
-            this._logger.LogInformation("eDirectory monitor starting: {Host}:{Port}, {Count} filter(s)",
-                this._options.Host, this._options.Port, this._options.Filters.Count);
+            this._logger.LogInformation("eDirectory monitor starting: {Host}:{Port}, {Count} driver(s)",
+                this._options.Host, this._options.Port, this._options.Drivers.Count);
             return RunAsync(stoppingToken);
         }
 
@@ -96,7 +96,7 @@ namespace Beryllium.Monitoring
                 if (store is not null)
                 {
                     string directory = store.Directory;
-                    this._metrics?.TrackSpool(() => SpoolStore.CountsOf(directory, BerylliumMetrics.SpoolBusyTimeout), this._options.Filters.Select(f => f.Name));
+                    this._metrics?.TrackSpool(() => SpoolStore.CountsOf(directory, BerylliumMetrics.SpoolBusyTimeout), this._options.Drivers.Select(f => f.Name));
                 }
 
                 CreatePipelines(store, pipelines, workerStop);
@@ -136,11 +136,11 @@ namespace Beryllium.Monitoring
         /// </summary>
         private void CreatePipelines(SpoolStore? store, List<FilterPipeline> pipelines, CancellationTokenSource workerStop)
         {
-            foreach (FilterOptions filter in this._options.Filters)
+            foreach (DriverOptions driver in this._options.Drivers)
             {
-                PausableHandler handler = this._handlerFactory.Create(filter);
-                pipelines.Add(new FilterPipeline(filter, handler, this._logger, workerStop, store?.For(filter.Name), this._time));
-                this._logger.LogInformation("[{Filter}] Handled by {Handler}", filter.Name, handler.Name);
+                PausableHandler handler = this._handlerFactory.Create(driver);
+                pipelines.Add(new FilterPipeline(driver, handler, this._logger, workerStop, store?.For(driver.Name), this._time));
+                this._logger.LogInformation("[{Filter}] Handled by {Handler}", driver.Name, handler.Name);
             }
         }
 
@@ -220,12 +220,12 @@ namespace Beryllium.Monitoring
             SpoolStore store = new(root, this._logger);
             this._logger.LogInformation("Events not handled yet are kept in {Path}", store.DatabasePath);
 
-            HashSet<string> configured = this._options.Filters.Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
+            HashSet<string> configured = this._options.Drivers.Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
             foreach ((string filterName, (int pending, int poison)) in store.Counts())
             {
                 if (!configured.Contains(filterName) && pending > 0)
                 {
-                    this._logger.LogWarning("{Count} events of filter \"{Filter}\", which is no longer configured, are kept in {Path} and not handled",
+                    this._logger.LogWarning("{Count} events of driver \"{Filter}\", which is no longer configured, are kept in {Path} and not handled",
                         pending, filterName, store.DatabasePath);
                 }
 

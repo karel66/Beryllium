@@ -37,16 +37,16 @@ namespace Beryllium.Tests.Integration
                 ? configured
                 : options.Credentials ?? throw new InvalidOperationException("Needs Beryllium:Credentials or IntegrationTest:WriteBackAccount.");
             output?.WriteLine($"Writing back as {account.Dn} under {root}");
-            FilterOptions filter = new()
+            DriverOptions driver = new()
             {
                 Name = "write-back-test",
-                BaseDn = root,
+                Filter = { BaseDn = root },
                 HandlerAssembly = TestPlugin.Assembly,
                 HandlerClass = TestPlugin.Class,
                 Workers = 2,
             };
             options.WriterAccount = account;
-            options.Filters = [filter];
+            options.Drivers = [driver];
 
             using BerylliumMetrics metrics = new();
             using MetricCapture capture = new(metrics);
@@ -55,7 +55,7 @@ namespace Beryllium.Tests.Integration
             Queue<HandlerResponse> responses = new();
             ScriptedHandler scripted = new((_, _) => Task.FromResult<HandlerResponse?>(responses.Dequeue()));
             RecordingLogger<PluginFilterHandler> log = new(new TestOutputLogger<PluginFilterHandler>(output));
-            PluginFilterHandler handler = new(filter, scripted, options, log, metrics, pool);
+            PluginFilterHandler handler = new(driver, scripted, options, log, metrics, pool);
 
             await live.CreateAsync(ct);
             LdapConnection admin = live.Admin;

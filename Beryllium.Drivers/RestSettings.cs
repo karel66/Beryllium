@@ -12,7 +12,7 @@ namespace Beryllium.Drivers
     /// </summary>
     public sealed class RestSettings
     {
-        /// <summary>The section of a filter's settings that <see cref="Read"/> takes.</summary>
+        /// <summary>The section of a driver's settings that <see cref="Read"/> takes.</summary>
         public const string SectionName = "Rest";
 
         /// <param name="target">The service's address, <c>https</c>, or <c>http</c> when there are no certificates, without login or query. The url of a call is added to its path.</param>
@@ -54,15 +54,15 @@ namespace Beryllium.Drivers
         internal bool HasCertificates => this.ClientCertificate is not null || this.TrustedCertificateThumbprint is not null;
 
         /// <summary>
-        /// Reads the <c>Rest</c> section of the filter's settings, which the handler's constructor gets: <c>Target</c>, and if needed
+        /// Reads the <c>Rest</c> section of the driver's settings, which the handler's constructor gets: <c>Target</c>, and if needed
         /// <c>ClientCertificateThumbprint</c>, of a certificate in LocalMachine\My or CurrentUser\My whose private key this
         /// account may use, and <c>TrustedCertificateThumbprint</c>.
         /// </summary>
         /// <exception cref="InvalidOperationException">A setting is missing, wrong or unknown; the message names it.</exception>
-        public static RestSettings Read(IConfigurationSection filterSettings)
+        public static RestSettings Read(IConfigurationSection driverSettings)
         {
-            ArgumentNullException.ThrowIfNull(filterSettings);
-            IConfigurationSection rest = filterSettings.GetSection(SectionName);
+            ArgumentNullException.ThrowIfNull(driverSettings);
+            IConfigurationSection rest = driverSettings.GetSection(SectionName);
             const string ClientThumbprint = "ClientCertificateThumbprint";
 
             // A misspelt thumbprint would otherwise leave the check, or the login, out without a word.

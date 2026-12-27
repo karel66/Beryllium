@@ -291,25 +291,25 @@ namespace Beryllium.Tests
             BerylliumOptions options = new()
             {
                 Host = "ldap.test",
-                Filters =
+                Drivers =
                 [
-                    new FilterOptions { Name = "users", BaseDn = "o=org", HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class },
-                    new FilterOptions { Name = "groups", BaseDn = "o=org", HandlerAssembly = "Acme.Handlers", HandlerClass = TestPlugin.Class },
-                    new FilterOptions { Name = "roles", BaseDn = "o=org", HandlerAssembly = TestPlugin.Assembly, HandlerClass = "Acme.Roles" },
-                    new FilterOptions { Name = "none", BaseDn = "o=org", HandlerClass = " " },
-                    new FilterOptions { Name = "both", BaseDn = "o=org", HandlerAssembly = "Acme.Handlers" },
-                    new FilterOptions { Name = "classless", BaseDn = "o=org", HandlerAssembly = TestPlugin.Assembly },
+                    new DriverOptions { Name = "users", Filter = { BaseDn = "o=org" }, HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class },
+                    new DriverOptions { Name = "groups", Filter = { BaseDn = "o=org" }, HandlerAssembly = "Acme.Handlers", HandlerClass = TestPlugin.Class },
+                    new DriverOptions { Name = "roles", Filter = { BaseDn = "o=org" }, HandlerAssembly = TestPlugin.Assembly, HandlerClass = "Acme.Roles" },
+                    new DriverOptions { Name = "none", Filter = { BaseDn = "o=org" }, HandlerClass = " " },
+                    new DriverOptions { Name = "both", Filter = { BaseDn = "o=org" }, HandlerAssembly = "Acme.Handlers" },
+                    new DriverOptions { Name = "classless", Filter = { BaseDn = "o=org" }, HandlerAssembly = TestPlugin.Assembly },
                 ],
             };
 
             Assert.Collection(new SettingsValidator().Validate(null, options).Failures!,
-                static p => Assert.StartsWith("Beryllium:Filters:1:HandlerAssembly (filter \"groups\"): \"Acme.Handlers\" is not a full path", p),
-                static p => Assert.StartsWith("Beryllium:Filters:2:HandlerClass (filter \"roles\"): ", p),
-                static p => Assert.StartsWith("Beryllium:Filters:3:HandlerAssembly (filter \"none\"): it is required", p),
-                static p => Assert.StartsWith("Beryllium:Filters:3:HandlerClass (filter \"none\"): it is required", p),
-                static p => Assert.StartsWith("Beryllium:Filters:4:HandlerClass (filter \"both\"): it is required", p),
-                static p => Assert.StartsWith("Beryllium:Filters:4:HandlerAssembly (filter \"both\"): \"Acme.Handlers\" is not a full path", p),
-                static p => Assert.StartsWith("Beryllium:Filters:5:HandlerClass (filter \"classless\"): it is required", p));
+                static p => Assert.StartsWith("Beryllium:Drivers:1:HandlerAssembly (driver \"groups\"): \"Acme.Handlers\" is not a full path", p),
+                static p => Assert.StartsWith("Beryllium:Drivers:2:HandlerClass (driver \"roles\"): ", p),
+                static p => Assert.StartsWith("Beryllium:Drivers:3:HandlerAssembly (driver \"none\"): it is required", p),
+                static p => Assert.StartsWith("Beryllium:Drivers:3:HandlerClass (driver \"none\"): it is required", p),
+                static p => Assert.StartsWith("Beryllium:Drivers:4:HandlerClass (driver \"both\"): it is required", p),
+                static p => Assert.StartsWith("Beryllium:Drivers:4:HandlerAssembly (driver \"both\"): \"Acme.Handlers\" is not a full path", p),
+                static p => Assert.StartsWith("Beryllium:Drivers:5:HandlerClass (driver \"classless\"): it is required", p));
         }
 
         [Fact]
@@ -319,7 +319,7 @@ namespace Beryllium.Tests
             {
                 Host = "ldap.test",
                 Handlers = { MaxRetryDelaySeconds = 0 },
-                Filters = [new FilterOptions { Name = "users", BaseDn = "o=org", HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class }],
+                Drivers = [new DriverOptions { Name = "users", Filter = { BaseDn = "o=org" }, HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class }],
             };
 
             Assert.Equal("Beryllium:Handlers: MaxRetryDelaySeconds 0 is not between 1 and 86400.",

@@ -6,7 +6,7 @@ namespace Beryllium.API
     /// across reconnects (a lost event stream does not create a new one) until the service stops or an administrator pauses
     /// the handlers to replace their files; a resume creates a new one. Its
     /// constructor may take <c>ILogger&lt;T&gt;</c>, <c>ILoggerFactory</c>, <c>TimeProvider</c>, <c>IConfiguration</c> (all settings),
-    /// <c>IConfigurationSection</c> (the filter's own section, <c>Beryllium:Filters:N</c>, where a handler can keep its
+    /// <c>IConfigurationSection</c> (the driver's own section, <c>Beryllium:Drivers:N</c>, where a handler can keep its
     /// own settings), <see cref="IDirectoryReader"/> (to read other attributes of the changed entry, or other entries) and
     /// <see cref="IIdGenerator"/> (to get unique IDs). If it implements <see cref="IDisposable"/> or <see cref="IAsyncDisposable"/>, it is disposed when
     /// the service stops or the handlers are paused; it must then end its timers and threads, or its file stays locked.

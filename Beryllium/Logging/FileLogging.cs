@@ -112,13 +112,13 @@ namespace Beryllium.Logging
 
                 if (string.Equals(path, mainLog, StringComparison.OrdinalIgnoreCase))
                 {
-                    throw new InvalidOperationException($"{trace.Setting}: {path} is the main log file; give the filter a file of its own.");
+                    throw new InvalidOperationException($"{trace.Setting}: {path} is the main log file; give the driver a file of its own.");
                 }
 
                 int sameFile = resolved.FindIndex(r => string.Equals(r.Path, path, StringComparison.OrdinalIgnoreCase));
                 if (sameFile >= 0)
                 {
-                    throw new InvalidOperationException($"{trace.Setting}: {path} is already the trace file of filter \"{resolved[sameFile].Trace.FilterName}\"; each filter needs a file of its own.");
+                    throw new InvalidOperationException($"{trace.Setting}: {path} is already the trace file of driver \"{resolved[sameFile].Trace.FilterName}\"; each driver needs a file of its own.");
                 }
 
                 try

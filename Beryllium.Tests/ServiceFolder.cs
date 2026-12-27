@@ -11,7 +11,7 @@ namespace Beryllium.Tests
         private readonly List<Startup> _started = [];
         private readonly string _root = Path.Combine(Path.GetTempPath(), "beryllium-service-" + Guid.NewGuid().ToString("N"));
 
-        public ServiceFolder(params JsonObject[] filters)
+        public ServiceFolder(params JsonObject[] drivers)
         {
             _ = Directory.CreateDirectory(Path.Combine(this._root, "Beryllium"));
             _ = Directory.CreateDirectory(Path.Combine(this._root, "config"));
@@ -21,7 +21,7 @@ namespace Beryllium.Tests
                 {
                     ["Host"] = "ldap.test",
                     ["PendingEventsDirectory"] = this.PendingEvents,
-                    ["Filters"] = new JsonArray([.. filters]),
+                    ["Drivers"] = new JsonArray([.. drivers]),
                 },
             };
             Save();
@@ -32,15 +32,15 @@ namespace Beryllium.Tests
 
         public JsonObject Beryllium => this.Settings["Beryllium"]!.AsObject();
 
-        public JsonArray Filters => this.Beryllium["Filters"]!.AsArray();
+        public JsonArray Drivers => this.Beryllium["Drivers"]!.AsArray();
 
         public string PendingEvents => Path.Combine(this._root, "pending");
 
         public string File(string name) => Path.Combine(this._root, name);
 
-        public static JsonObject Filter(string name, string assembly, string handlerClass, params (string Key, string Value)[] settings)
+        public static JsonObject Driver(string name, string assembly, string handlerClass, params (string Key, string Value)[] settings)
         {
-            JsonObject filter = new() { ["Name"] = name, ["BaseDn"] = $"ou={name},o=x", ["HandlerAssembly"] = assembly, ["HandlerClass"] = handlerClass };
+            JsonObject filter = new() { ["Name"] = name, ["Filter"] = new JsonObject { ["BaseDn"] = $"ou={name},o=x" }, ["HandlerAssembly"] = assembly, ["HandlerClass"] = handlerClass };
             foreach ((string key, string value) in settings)
             {
                 filter[key] = value;

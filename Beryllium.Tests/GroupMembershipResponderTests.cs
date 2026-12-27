@@ -43,17 +43,17 @@ namespace Beryllium.Tests
 
         private (PluginFilterHandler Handler, GroupMembershipResponder Responder) Create()
         {
-            FilterOptions filter = new()
+            DriverOptions driver = new()
             {
                 Name = "users",
-                BaseDn = "ou=users,o=org",
+                Filter = { BaseDn = "ou=users,o=org" },
                 HandlerAssembly = TestPlugin.Assembly,
                 HandlerClass = TestPlugin.Class,
             };
-            BerylliumOptions options = new() { WriterAccount = new Credentials { User = "cn=a1,o=sys", Password = "cms:pw" }, Filters = [filter] };
+            BerylliumOptions options = new() { WriterAccount = new Credentials { User = "cn=a1,o=sys", Password = "cms:pw" }, Drivers = [driver] };
             this._pool = new LdapConnectionPool(options, this._directory.ConnectAsync, new FakeTimeProvider(), NullLogger.Instance, this._metrics);
             GroupMembershipResponder responder = new();
-            PluginFilterHandler handler = new(filter, responder, options, NullLogger<PluginFilterHandler>.Instance, this._metrics, this._pool);
+            PluginFilterHandler handler = new(driver, responder, options, NullLogger<PluginFilterHandler>.Instance, this._metrics, this._pool);
             return (handler, responder);
         }
 

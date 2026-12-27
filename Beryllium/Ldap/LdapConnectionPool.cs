@@ -86,7 +86,7 @@ namespace Beryllium.Ldap
                 this._dn = options.WriterDn!;
                 this._credentials = options.WriterAccount!;
                 // Every worker of every filter may be writing back at the same time.
-                this._maxSize = Math.Clamp(options.Filters.Sum(static f => f.Workers), 1, options.Pool.MaxConnections);
+                this._maxSize = Math.Clamp(options.Drivers.Sum(static f => f.Workers), 1, options.Pool.MaxConnections);
             }
             this._slots = new SemaphoreSlim(Math.Max(1, this._maxSize), Math.Max(1, this._maxSize));
 

@@ -41,7 +41,7 @@ namespace Beryllium.Tests
         private IFilterHandler Create(string? handlerClass = null, params IEnumerable<KeyValuePair<string, string?>> settings) =>
             new FilterHandlerFactory(this._services, this._loader).Create(Filter(handlerClass), new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
 
-        private FilterOptions Filter(string? handlerClass = null) => new() { Name = "users", BaseDn = "o=x", HandlerAssembly = this._plugin.Assembly, HandlerClass = handlerClass ?? TestPlugin.Class };
+        private DriverOptions Filter(string? handlerClass = null) => new() { Name = "users", Filter = { BaseDn = "o=x" }, HandlerAssembly = this._plugin.Assembly, HandlerClass = handlerClass ?? TestPlugin.Class };
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private void CreateAndCall(string? handlerClass = null)
@@ -129,7 +129,7 @@ namespace Beryllium.Tests
             using X509Certificate2? certificate = https ? TestCertificates.CreateForTls("127.0.0.1") : null;
             using OneAnswerWebServer server = new("""{"id":"42"}""", certificate: certificate);
             HandlerResponse? response = ResponseOf("Beryllium.Tests.Plugin.RestHandler",
-                [new("Beryllium:Filters:0:Name", "users"), new("Beryllium:Filters:0:Rest:Target", server.Address), new("Beryllium:Filters:0:Rest:TrustedCertificateThumbprint", certificate?.Thumbprint)]);
+                [new("Beryllium:Drivers:0:Name", "users"), new("Beryllium:Drivers:0:Rest:Target", server.Address), new("Beryllium:Drivers:0:Rest:TrustedCertificateThumbprint", certificate?.Thumbprint)]);
             Assert.Equal("employeeNumber", Assert.Single(Assert.IsType<ModifyEntry>(Assert.Single(response!.Records)).Modifications).Attribute);
 
             UnloadingAssembly unloading = Assert.Single(this._loader.Unload());
@@ -245,16 +245,16 @@ namespace Beryllium.Tests
         {
             IConfiguration given = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["Beryllium:Filters:0:Name"] = "groups",
-                ["Beryllium:Filters:0:Reply"] = "wrong",
-                ["Beryllium:Filters:1:Name"] = "users",
-                ["Beryllium:Filters:1:Reply"] = "right",
+                ["Beryllium:Drivers:0:Name"] = "groups",
+                ["Beryllium:Drivers:0:Reply"] = "wrong",
+                ["Beryllium:Drivers:1:Name"] = "users",
+                ["Beryllium:Drivers:1:Reply"] = "right",
             }).Build();
-            FilterOptions filter = new() { Name = "users", BaseDn = "o=x", HandlerAssembly = typeof(TakesSettings).Assembly.Location, HandlerClass = typeof(TakesSettings).FullName };
+            DriverOptions driver = new() { Name = "users", Filter = { BaseDn = "o=x" }, HandlerAssembly = typeof(TakesSettings).Assembly.Location, HandlerClass = typeof(TakesSettings).FullName };
             using ServiceProvider services = new ServiceCollection().AddLogging().AddSingleton(new BerylliumOptions())
                 .AddSingleton<IConfiguration>(new ConfigurationBuilder().Build()).BuildServiceProvider();
 
-            PluginFilterHandler handler = Assert.IsType<PluginFilterHandler>(new FilterHandlerFactory(services, this._loader).Create(filter, given));
+            PluginFilterHandler handler = Assert.IsType<PluginFilterHandler>(new FilterHandlerFactory(services, this._loader).Create(driver, given));
 
             // The class is this one, loaded a second time in its own context, so its properties are read by name.
             Assert.Same(given, handler.Handler.GetType().GetProperty(nameof(TakesSettings.All))!.GetValue(handler.Handler));

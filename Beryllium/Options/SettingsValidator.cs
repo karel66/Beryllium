@@ -3,21 +3,23 @@ using Beryllium.Handlers;
 namespace Beryllium.Options
 {
     /// <summary>
-    /// Checks every Beryllium setting at startup. It fails when Host is missing, when there is no filter or a filter has
-    /// no name or base DN, when filter names repeat or hold characters a file name cannot, when the monitor's credentials are half configured, its user is not an LDAP DN or its password does
+    /// Checks every Beryllium setting at startup. It fails when Host is missing, when there is no driver or a driver has
+    /// no name or base DN, when driver names repeat or hold characters a file name cannot, when the monitor's credentials are half configured, its user is not an LDAP DN or its password does
     /// not decrypt on this computer, when the WriterAccount is not an LDAP DN or has a password that does not decrypt, when
-    /// a filter's handler assembly is missing or does not load, its handler class is missing, is no handler or (with <paramref name="services"/>)
-    /// has no constructor the service can call, when a filter's base DN is not a DN its scope or change types are unknown, or its object classes or attributes can match nothing, when a PasswordAttributes or IgnoredAttributes name is blank or has spaces around it, when PendingEventsDirectory holds a character no path can, when the container of the ID policies is not a DN, or when the connection, Handlers, Pool or
+    /// a driver's handler assembly is missing or does not load, its handler class is missing, is no handler or (with <paramref name="services"/>)
+    /// has no constructor the service can call, when a driver's base DN is not a DN its scope or change types are unknown, or its object classes or attributes can match nothing, when a PasswordAttributes or IgnoredAttributes name is blank or has spaces around it, when PendingEventsDirectory holds a character no path can, when the container of the ID policies is not a DN, or when the connection, Handlers, Pool or
     /// Metrics settings are out of range. With <paramref name="configuration"/>, it also refuses keys in the Credentials and
     /// WriterAccount sections other than User and Password: a misspelt key binds nothing, so the account would quietly be
     /// anonymous, or the writer account would lose its password (no write-back) or its DN (no loopback prevention). The
-    /// same goes for the Handlers section, where the default would quietly be used. It also refuses a list given as one value, which binds nothing either, and filters not numbered from 0 without gaps.
-    /// <paramref name="loader"/> is the service's own, so the assemblies checked here are the ones the filters then use.
+    /// same goes for the Handlers section, where the default would quietly be used. It also refuses a list given as one value, which binds nothing either, and drivers not numbered from 0 without gaps.
+    /// <paramref name="loader"/> is the service's own, so the assemblies checked here are the ones the drivers then use.
     /// </summary>
     public sealed class SettingsValidator(HandlerAssemblyLoader? loader = null, IServiceProviderIsService? services = null,
         Microsoft.Extensions.Configuration.IConfiguration? configuration = null) : Microsoft.Extensions.Options.IValidateOptions<BerylliumOptions>
     {
         private static readonly string[] AccountKeys = [nameof(Credentials.User), nameof(Credentials.Password)];
+        private static readonly string[] FilterKeys = [nameof(FilterOptions.BaseDn), nameof(FilterOptions.ObjectClass), nameof(FilterOptions.Attributes)];
+        private static readonly string[] RestKeys = [nameof(RestOptions.Target), nameof(RestOptions.ClientCertificateThumbprint), nameof(RestOptions.TrustedCertificateThumbprint)];
         private static readonly string[] HandlersKeys = [nameof(HandlersOptions.MaxRetryDelaySeconds)];
 
         private readonly HandlerAssemblyLoader _loader = loader ?? new HandlerAssemblyLoader();
@@ -26,10 +28,11 @@ namespace Beryllium.Options
         {
             List<string> problems =
             [
-                .. FilterListProblems(options),
+                .. DriverListProblems(options),
                 .. options.ConnectionProblems(),
                 .. ListValues(),
-                .. FilterKeys(),
+                .. DriverKeys(),
+                .. DriverSections(),
                 .. UnknownKeys(nameof(BerylliumOptions.Credentials), AccountKeys, "an account"),
                 .. UnknownKeys(nameof(BerylliumOptions.WriterAccount), AccountKeys, "an account"),
                 .. UnknownKeys(nameof(BerylliumOptions.Handlers), HandlersKeys, "the section"),
@@ -37,7 +40,7 @@ namespace Beryllium.Options
                 .. options.WriterAccount?.Problems($"{BerylliumOptions.SectionName}:WriterAccount", "writer account", passwordRequired: false) ?? [],
             ];
             problems.AddRange(options.Handlers.Problems().Select(static p => $"{BerylliumOptions.SectionName}:Handlers: {p}"));
-            problems.AddRange(options.Filters.SelectMany((f, i) => f.Problems(i, this._loader, services, options.CanWriteBack, options.CanIssueIds)));
+            problems.AddRange(options.Drivers.SelectMany((f, i) => f.Problems(i, this._loader, services, options.CanWriteBack, options.CanIssueIds)));
             problems.AddRange(options.IdPolicies.Problems().Select(static p => $"{BerylliumOptions.SectionName}:IdPolicies: {p}"));
             problems.AddRange(options.Metrics.Problems().Select(static p => $"{BerylliumOptions.SectionName}:Metrics: {p}"));
             problems.AddRange(options.Pool.Problems().Select(static p => $"{BerylliumOptions.SectionName}:Pool: {p}"));
@@ -59,37 +62,37 @@ namespace Beryllium.Options
                 : Microsoft.Extensions.Options.ValidateOptionsResult.Fail(problems);
         }
 
-        /// <summary>The host and the filter list as a whole: at least one filter, each named and with a base DN, names unique and usable in file names.</summary>
-        private static IEnumerable<string> FilterListProblems(BerylliumOptions options)
+        /// <summary>The host and the driver list as a whole: at least one driver, each named and with a base DN, names unique and usable in file names.</summary>
+        private static IEnumerable<string> DriverListProblems(BerylliumOptions options)
         {
             if (string.IsNullOrWhiteSpace(options.Host))
             {
                 yield return $"{BerylliumOptions.SectionName}:Host is required.";
             }
-            if (options.Filters.Count == 0)
+            if (options.Drivers.Count == 0)
             {
-                yield return $"At least one entry in {BerylliumOptions.SectionName}:Filters is required.";
+                yield return $"At least one entry in {BerylliumOptions.SectionName}:Drivers is required.";
             }
-            if (!options.Filters.All(static f => !string.IsNullOrWhiteSpace(f.Name) && !string.IsNullOrWhiteSpace(f.BaseDn)))
+            if (!options.Drivers.All(static f => !string.IsNullOrWhiteSpace(f.Name) && !string.IsNullOrWhiteSpace(f.Filter.BaseDn)))
             {
-                yield return $"Every entry in {BerylliumOptions.SectionName}:Filters needs a Name and BaseDn.";
+                yield return $"Every entry in {BerylliumOptions.SectionName}:Drivers needs a Name and a Filter with a BaseDn.";
             }
-            if (options.Filters.Any(static f => !string.IsNullOrWhiteSpace(f.Name) && f.Name.Trim() != f.Name))
+            if (options.Drivers.Any(static f => !string.IsNullOrWhiteSpace(f.Name) && f.Name.Trim() != f.Name))
             {
-                yield return $"Names in {BerylliumOptions.SectionName}:Filters must not begin or end with spaces; they tag the log lines that go to the filter's trace file.";
+                yield return $"Names in {BerylliumOptions.SectionName}:Drivers must not begin or end with spaces; they tag the log lines that go to the driver's trace file.";
             }
-            if (options.Filters.Select(static f => f.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != options.Filters.Count)
+            if (options.Drivers.Select(static f => f.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != options.Drivers.Count)
             {
-                yield return $"Names in {BerylliumOptions.SectionName}:Filters must be unique.";
+                yield return $"Names in {BerylliumOptions.SectionName}:Drivers must be unique.";
             }
-            if (!options.Filters.All(static f => f.Name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0))
+            if (!options.Drivers.All(static f => f.Name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0))
             {
-                yield return $"Names in {BerylliumOptions.SectionName}:Filters must not contain characters a file name cannot hold (\\ / : * ? \" < > |); they appear in logs, metrics and the --pending listing.";
+                yield return $"Names in {BerylliumOptions.SectionName}:Drivers must not contain characters a file name cannot hold (\\ / : * ? \" < > |); they appear in logs, metrics and the --pending listing.";
             }
         }
 
         /// <summary>
-        /// Lists given as one value (<c>"ObjectClass": "inetOrgPerson"</c>): it binds to nothing, so the filter would quietly
+        /// Lists given as one value (<c>"ObjectClass": "inetOrgPerson"</c>): it binds to nothing, so the driver would quietly
         /// report every class or attribute, or the service fall back to its default list.
         /// </summary>
         private IEnumerable<string> ListValues()
@@ -98,11 +101,11 @@ namespace Beryllium.Options
             {
                 return [];
             }
-            IEnumerable<IConfigurationSection> filters = section.GetSection(nameof(BerylliumOptions.Filters)).GetChildren();
+            IEnumerable<IConfigurationSection> drivers = section.GetSection(nameof(BerylliumOptions.Drivers)).GetChildren();
             IEnumerable<(IConfigurationSection List, string Of)> lists =
             [
-                .. filters.Select(static f => (f.GetSection(nameof(FilterOptions.ObjectClass)), "class names")),
-                .. filters.Select(static f => (f.GetSection(nameof(FilterOptions.Attributes)), "attribute names")),
+                .. drivers.Select(static f => (f.GetSection($"{nameof(DriverOptions.Filter)}:{nameof(FilterOptions.ObjectClass)}"), "class names")),
+                .. drivers.Select(static f => (f.GetSection($"{nameof(DriverOptions.Filter)}:{nameof(FilterOptions.Attributes)}"), "attribute names")),
                 (section.GetSection(nameof(BerylliumOptions.IgnoredAttributes)), "attribute names"),
                 (section.GetSection(nameof(BerylliumOptions.PasswordAttributes)), "attribute names"),
                 (section.GetSection(nameof(BerylliumOptions.EventTypes)), "event types"),
@@ -112,17 +115,39 @@ namespace Beryllium.Options
         }
 
         /// <summary>
-        /// Filters not numbered 0, 1, 2 and so on, as an environment variable can name them (<c>Beryllium__Filters__5__Name</c>).
+        /// Drivers not numbered 0, 1, 2 and so on, as an environment variable can name them (<c>Beryllium__Drivers__5__Name</c>).
         /// They bind by position, so the trace file and the handler's own settings would be looked for under another number.
         /// </summary>
-        private IEnumerable<string> FilterKeys()
+        private IEnumerable<string> DriverKeys()
         {
-            string[] keys = [.. configuration?.GetSection($"{BerylliumOptions.SectionName}:{nameof(BerylliumOptions.Filters)}").GetChildren().Select(static f => f.Key) ?? []];
+            string[] keys = [.. configuration?.GetSection($"{BerylliumOptions.SectionName}:{nameof(BerylliumOptions.Drivers)}").GetChildren().Select(static f => f.Key) ?? []];
             if (keys.Select(static (key, i) => key == i.ToString(System.Globalization.CultureInfo.InvariantCulture)).All(static inPlace => inPlace))
             {
                 return [];
             }
-            return [$"{BerylliumOptions.SectionName}:{nameof(BerylliumOptions.Filters)} has the keys {string.Join(", ", keys)}; filters are numbered 0, 1, 2 and so on, without gaps."];
+            return [$"{BerylliumOptions.SectionName}:{nameof(BerylliumOptions.Drivers)} has the keys {string.Join(", ", keys)}; drivers are numbered 0, 1, 2 and so on, without gaps."];
+        }
+
+        /// <summary>
+        /// Keys of a driver's Filter and Rest sections that are none of their settings, and those of Filter given beside the
+        /// section instead of in it. None binds, so the driver would quietly report every class or attribute, or call its web
+        /// service without its certificate.
+        /// </summary>
+        private IEnumerable<string> DriverSections()
+        {
+            string list = nameof(BerylliumOptions.Drivers), filter = nameof(DriverOptions.Filter);
+            foreach (IConfigurationSection driver in configuration?.GetSection($"{BerylliumOptions.SectionName}:{list}").GetChildren() ?? [])
+            {
+                foreach (string problem in UnknownKeys($"{list}:{driver.Key}:{filter}", FilterKeys, "the section")
+                    .Concat(UnknownKeys($"{list}:{driver.Key}:{nameof(DriverOptions.Rest)}", RestKeys, "the section")))
+                {
+                    yield return problem;
+                }
+                foreach (string key in FilterKeys.Where(key => driver.GetSection(key).Exists()))
+                {
+                    yield return $"{driver.Path}:{key} belongs in the driver's {filter} section: {driver.Path}:{filter}:{key}.";
+                }
+            }
         }
 
         /// <summary>

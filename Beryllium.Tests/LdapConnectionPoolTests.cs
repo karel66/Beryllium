@@ -20,21 +20,21 @@ namespace Beryllium.Tests
         private readonly WatchedTimeProvider _time = new();
 
         private LdapConnectionPool Create(int workers = 2, int maxConnections = 8, BerylliumMetrics? metrics = null, string? password = "cms:pw",
-            Func<Credentials, CancellationToken, Task<IPooledLdapConnection>>? connect = null, ILogger? logger = null, params FilterOptions[] more)
+            Func<Credentials, CancellationToken, Task<IPooledLdapConnection>>? connect = null, ILogger? logger = null, params DriverOptions[] more)
         {
             BerylliumOptions options = new()
             {
                 WriterAccount = new Credentials { User = A1, Password = password },
                 Pool = { MaxConnections = maxConnections, ValidateAfterSeconds = 60, IdleTimeoutSeconds = 300 },
-                Filters = [Filter("users", workers), .. more],
+                Drivers = [Filter("users", workers), .. more],
             };
             return new LdapConnectionPool(options, connect ?? this._directory.ConnectAsync, this._time, logger ?? NullLogger.Instance, metrics);
         }
 
-        private static FilterOptions Filter(string name, int workers = 1) => new()
+        private static DriverOptions Filter(string name, int workers = 1) => new()
         {
             Name = name,
-            BaseDn = "o=org",
+            Filter = { BaseDn = "o=org" },
             HandlerAssembly = TestPlugin.Assembly,
             HandlerClass = TestPlugin.Class,
             Workers = workers,

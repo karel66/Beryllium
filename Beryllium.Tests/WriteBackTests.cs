@@ -63,21 +63,21 @@ namespace Beryllium.Tests
 
         private PluginFilterHandler Create(Func<Task<HandlerResponse?>> step, string? password = "cms:pw", ILogger<PluginFilterHandler>? logger = null)
         {
-            FilterOptions filter = new()
+            DriverOptions driver = new()
             {
                 Name = "users",
-                BaseDn = "ou=users,o=org",
+                Filter = { BaseDn = "ou=users,o=org" },
                 HandlerAssembly = TestPlugin.Assembly,
                 HandlerClass = TestPlugin.Class,
             };
-            BerylliumOptions options = new() { WriterAccount = new Credentials { User = A1, Password = password }, Filters = [filter] };
+            BerylliumOptions options = new() { WriterAccount = new Credentials { User = A1, Password = password }, Drivers = [driver] };
             this._pool = new LdapConnectionPool(options, this._directory.ConnectAsync, new FakeTimeProvider(), NullLogger.Instance, this._metrics);
             ScriptedHandler plugin = new((_, _) =>
             {
                 this._calls++;
                 return step();
             });
-            PluginFilterHandler handler = new(filter, plugin, options, logger ?? NullLogger<PluginFilterHandler>.Instance, this._metrics, this._pool)
+            PluginFilterHandler handler = new(driver, plugin, options, logger ?? NullLogger<PluginFilterHandler>.Instance, this._metrics, this._pool)
             {
                 Delay = (wait, _) => { this._waits.Add(wait); return Task.CompletedTask; },
             };
@@ -114,7 +114,7 @@ namespace Beryllium.Tests
             WriteBack writeBack = this.Create(Response).WriteBack!;
             this._directory.ConnectError = FakeLdap.Error(LdapException.ServerDown);
 
-            await writeBack.ApplyAsync(new FilterOptions { Name = "users" }, Change, Response.Records, static (_, _) => throw new InvalidOperationException("waits"),
+            await writeBack.ApplyAsync(new DriverOptions { Name = "users" }, Change, Response.Records, static (_, _) => throw new InvalidOperationException("waits"),
                 TestContext.Current.CancellationToken, start: Response.Records.Count);
 
             Assert.Equal(0, this._directory.Connects);

@@ -7,8 +7,8 @@ using Beryllium.Options;
 namespace Beryllium.Handlers
 {
     /// <summary>
-    /// Finds a filter's handler class (<see cref="FilterOptions.HandlerClass"/>) in its assembly
-    /// (<see cref="FilterOptions.HandlerAssembly"/>). Each assembly file is loaded once, into a load context of its own
+    /// Finds a filter's handler class (<see cref="DriverOptions.HandlerClass"/>) in its assembly
+    /// (<see cref="DriverOptions.HandlerAssembly"/>). Each assembly file is loaded once, into a load context of its own
     /// (<see cref="HandlerLoadContext"/>), so handlers can bring their own dependencies without clashing with each other or
     /// with the service. The settings validation and the filters use the same instance, so the class checked at startup is
     /// the class the filters create. A pause of the handlers unloads them all (<see cref="Unload"/>); what is asked for after
@@ -39,8 +39,8 @@ namespace Beryllium.Handlers
         }
 
         /// <summary>
-        /// Why there is no usable handler class, and the setting to correct. <see cref="FilterOptions.HandlerAssembly"/>: not a
-        /// full path, no such file, or it does not load. <see cref="FilterOptions.HandlerClass"/>: no such class, it does
+        /// Why there is no usable handler class, and the setting to correct. <see cref="DriverOptions.HandlerAssembly"/>: not a
+        /// full path, no such file, or it does not load. <see cref="DriverOptions.HandlerClass"/>: no such class, it does
         /// not load, or it is not a public, non-abstract class implementing <see cref="IDirectoryChangeHandler"/>. Null when
         /// the class can be used.
         /// </summary>
@@ -84,7 +84,7 @@ namespace Beryllium.Handlers
             string expanded = Environment.ExpandEnvironmentVariables(assembly?.Trim() ?? "");
             if (!Path.IsPathFullyQualified(expanded))
             {
-                return new Result(null, nameof(FilterOptions.HandlerAssembly),
+                return new Result(null, nameof(DriverOptions.HandlerAssembly),
                     $"\"{assembly}\" is not a full path; give the whole path of the .dll file, such as C:\\Services\\Handlers\\Acme.Handlers.dll.");
             }
 
@@ -95,11 +95,11 @@ namespace Beryllium.Handlers
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
             {
-                return new Result(null, nameof(FilterOptions.HandlerAssembly), $"it is not a path that can be used: {ex.Message}");
+                return new Result(null, nameof(DriverOptions.HandlerAssembly), $"it is not a path that can be used: {ex.Message}");
             }
             if (!File.Exists(path))
             {
-                return new Result(null, nameof(FilterOptions.HandlerAssembly), $"there is no file {path}.");
+                return new Result(null, nameof(DriverOptions.HandlerAssembly), $"there is no file {path}.");
             }
 
             Loaded loaded;
@@ -112,7 +112,7 @@ namespace Beryllium.Handlers
                 }
             }
             return loaded.Assembly is null
-                ? new Result(null, nameof(FilterOptions.HandlerAssembly), loaded.Problem!)
+                ? new Result(null, nameof(DriverOptions.HandlerAssembly), loaded.Problem!)
                 : FindClass(loaded.Assembly, path, handlerClass?.Trim() ?? "");
         }
 
@@ -143,14 +143,14 @@ namespace Beryllium.Handlers
             // Not a class name (empty, or with an assembly name after it), no such class, or one that breaks a type rule.
             catch (Exception ex) when (ex is ArgumentException or TypeLoadException)
             {
-                return new Result(null, nameof(FilterOptions.HandlerClass),
+                return new Result(null, nameof(DriverOptions.HandlerClass),
                     $"{path} has no class \"{handlerClass}\" that loads; give the full name with its namespace, such as Acme.Handlers.UserHandler " +
                     $"(upper and lower case matter). {ex.Message}");
             }
             // The class's base or interfaces are in an assembly that is missing, or newer than the service's.
             catch (Exception ex) when (ex is BadImageFormatException or IOException)
             {
-                return new Result(null, nameof(FilterOptions.HandlerClass), $"{handlerClass} in {path} does not load: {ex.Message}");
+                return new Result(null, nameof(DriverOptions.HandlerClass), $"{handlerClass} in {path} does not load: {ex.Message}");
             }
 
             // Beryllium.API is always the service's (HandlerLoadContext refuses a newer one), so there is no other
@@ -158,7 +158,7 @@ namespace Beryllium.Handlers
             return type is { IsClass: true, IsVisible: true, IsAbstract: false, ContainsGenericParameters: false }
                 && typeof(IDirectoryChangeHandler).IsAssignableFrom(type)
                 ? new Result(type)
-                : new Result(null, nameof(FilterOptions.HandlerClass),
+                : new Result(null, nameof(DriverOptions.HandlerClass),
                     $"{handlerClass} in {path} is not a public, non-abstract class implementing {typeof(IDirectoryChangeHandler).FullName}.");
         }
     }

@@ -32,7 +32,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PersistPendingEvents = false,
-                Filters = [new() { Name = "first", BaseDn = "o=x" }, new() { Name = "second", BaseDn = "o=x" }],
+                Drivers = [new() { Name = "first", Filter = { BaseDn = "o=x" } }, new() { Name = "second", Filter = { BaseDn = "o=x" } }],
             };
             DelegateHandlerFactory factory = new(f => f.Name == "first" ? first : throw new InvalidOperationException("second cannot be built"));
 
@@ -49,7 +49,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PendingEventsDirectory = this._dir,
-                Filters = [new() { Name = "first", BaseDn = "o=x" }],
+                Drivers = [new() { Name = "first", Filter = { BaseDn = "o=x" } }],
             };
             DelegateHandlerFactory factory = new(_ => throw new InvalidOperationException("cannot be built"));
 
@@ -66,7 +66,7 @@ namespace Beryllium.Tests
             {
                 Host = "localhost",
                 PendingEventsDirectory = this._dir,
-                Filters = [new() { Name = "first", BaseDn = "o=x" }, new() { Name = "second", BaseDn = "o=x" }],
+                Drivers = [new() { Name = "first", Filter = { BaseDn = "o=x" } }, new() { Name = "second", Filter = { BaseDn = "o=x" } }],
             };
             RecordingLogger<EventMonitor> logger = new();
             EventMonitor monitor = new(options, new LdapConnectionFactory(options, NullLogger<LdapConnectionFactory>.Instance),

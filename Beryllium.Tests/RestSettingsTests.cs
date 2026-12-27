@@ -13,8 +13,8 @@ namespace Beryllium.Tests
         private static RestSettings Read(params (string Name, string? Value)[] settings)
         {
             return RestSettings.Read(new ConfigurationBuilder()
-                .AddInMemoryCollection(settings.Select(static s => KeyValuePair.Create($"Filters:0:Rest:{s.Name}", s.Value)))
-                .Build().GetSection("Filters:0"));
+                .AddInMemoryCollection(settings.Select(static s => KeyValuePair.Create($"Drivers:0:Rest:{s.Name}", s.Value)))
+                .Build().GetSection("Drivers:0"));
         }
 
         [Theory]
@@ -56,7 +56,7 @@ namespace Beryllium.Tests
             InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
                 name == "Target" ? Read((name, value)) : Read(("Target", "https://idm.example"), (name, value)));
 
-            Assert.Contains($"Filters:0:Rest:{name}", ex.Message);
+            Assert.Contains($"Drivers:0:Rest:{name}", ex.Message);
             Assert.DoesNotContain("Secret", ex.ToString());
         }
 

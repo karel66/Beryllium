@@ -41,16 +41,15 @@ namespace Beryllium.Tests.Integration
                 "Needs Beryllium:WriterAccount with a User other than Beryllium:Credentials and a Password.");
             output?.WriteLine($"Changes made as {options.Credentials?.Dn}, read as {account!.Dn}, under {root}");
 
-            FilterOptions filter = new()
+            DriverOptions driver = new()
             {
                 Name = "users",
-                BaseDn = root,
+                Filter = { BaseDn = root, ObjectClass = ["inetOrgPerson"] },
                 Scope = SearchScope.Subtree,
-                ObjectClass = ["inetOrgPerson"],
                 HandlerAssembly = TestPlugin.Assembly,
                 HandlerClass = TestPlugin.Class,
             };
-            options.Filters = [filter];
+            options.Drivers = [driver];
 
             using BerylliumMetrics metrics = new();
             using LdapConnectionPool pool = new(options, live.Factory, TimeProvider.System,
@@ -77,7 +76,7 @@ namespace Beryllium.Tests.Integration
                 }
                 return null;
             });
-            PluginFilterHandler handler = new(filter, scripted, options, new TestOutputLogger<PluginFilterHandler>(output), metrics, pool);
+            PluginFilterHandler handler = new(driver, scripted, options, new TestOutputLogger<PluginFilterHandler>(output), metrics, pool);
             EventMonitor monitor = new(options, live.Factory, new DelegateHandlerFactory(handler), new TestOutputLogger<EventMonitor>(output));
 
             await live.CreateAsync(ct);

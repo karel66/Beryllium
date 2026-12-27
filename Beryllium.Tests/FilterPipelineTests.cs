@@ -14,7 +14,7 @@ namespace Beryllium.Tests
     /// <summary>A filter with several workers: events go to a lane by entry DN, so each entry keeps its order.</summary>
     public sealed class FilterPipelineTests : IDisposable
     {
-        private static readonly FilterOptions Users = new() { Name = "users", BaseDn = "ou=users,o=x", Workers = 4 };
+        private static readonly DriverOptions Users = new() { Name = "users", Filter = { BaseDn = "ou=users,o=x" }, Workers = 4 };
 
         private readonly string _dir = Path.Combine(Path.GetTempPath(), "beryllium-lanes-" + Guid.NewGuid().ToString("N"));
 
@@ -286,10 +286,10 @@ namespace Beryllium.Tests
         public void Only_events_naming_one_of_the_filters_object_classes_are_taken(string? objectClass, bool taken)
         {
             const string dn = "cn=a,ou=users,o=x";
-            FilterOptions filter = new() { Name = "users", BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson", "Person"] };
+            DriverOptions driver = new() { Name = "users", Filter = { BaseDn = "ou=users,o=x", ObjectClass = ["inetOrgPerson", "Person"] } };
             using CancellationTokenSource session = new();
 
-            Assert.Equal(taken, new FilterPipeline(filter, Pausable(new DelegateHandler()), NullLogger.Instance, session).Accepts(Mail(dn, "1"), objectClass));
+            Assert.Equal(taken, new FilterPipeline(driver, Pausable(new DelegateHandler()), NullLogger.Instance, session).Accepts(Mail(dn, "1"), objectClass));
             Assert.True(Pipeline(new DelegateHandler(), session).Accepts(Mail(dn, "1"), objectClass)); // no classes: every entry
         }
 
@@ -298,16 +298,16 @@ namespace Beryllium.Tests
         [InlineData(33)]
         public void Workers_outside_1_to_32_are_refused(int workers)
         {
-            FilterOptions filter = new() { Name = "users", BaseDn = "o=x", HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class, Workers = workers };
-            string problem = Assert.Single(filter.Problems(0, new HandlerAssemblyLoader()));
-            Assert.Equal($"Beryllium:Filters:0:Workers (filter \"users\"): {workers} is not between 1 and 32.", problem);
+            DriverOptions driver = new() { Name = "users", Filter = { BaseDn = "o=x" }, HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class, Workers = workers };
+            string problem = Assert.Single(driver.Problems(0, new HandlerAssemblyLoader()));
+            Assert.Equal($"Beryllium:Drivers:0:Workers (driver \"users\"): {workers} is not between 1 and 32.", problem);
         }
 
         [Theory]
         [InlineData(1)]
         [InlineData(32)]
         public void Workers_from_1_to_32_are_accepted(int workers) =>
-            Assert.Empty(new FilterOptions { Name = "users", BaseDn = "o=x", HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class, Workers = workers }.Problems(0, new HandlerAssemblyLoader()));
+            Assert.Empty(new DriverOptions { Name = "users", Filter = { BaseDn = "o=x" }, HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class, Workers = workers }.Problems(0, new HandlerAssemblyLoader()));
 
         private static void InterlockedMax(ref int target, int value)
         {

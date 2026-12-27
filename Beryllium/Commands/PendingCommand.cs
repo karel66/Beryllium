@@ -30,7 +30,7 @@ namespace Beryllium.Commands
                 // Only the settings the listing needs: another one that is wrong must not keep the events from being listed.
                 configuration ??= Program.LoadServiceConfiguration();
                 directory = BerylliumOptions.PendingEventsDirectoryOf(configuration);
-                configured = [.. configuration.GetSection($"{BerylliumOptions.SectionName}:{nameof(BerylliumOptions.Filters)}").GetChildren().Select(static f => f[nameof(FilterOptions.Name)]).OfType<string>()];
+                configured = [.. configuration.GetSection($"{BerylliumOptions.SectionName}:{nameof(BerylliumOptions.Drivers)}").GetChildren().Select(static f => f[nameof(DriverOptions.Name)]).OfType<string>()];
             }
             catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException) // or a folder that cannot be a path
             {
@@ -47,7 +47,7 @@ namespace Beryllium.Commands
                     return 1;
                 }
                 output.WriteLine($"{Path.Combine(directory, SpoolStore.DatabaseName)}");
-                output.WriteLine($"{"Filter",-24} {"Pending",8} {"Poison",8}");
+                output.WriteLine($"{"Driver",-24} {"Pending",8} {"Poison",8}");
                 foreach (string name in configured.Union(counts.Keys))
                 {
                     (int pending, int poison) = counts.GetValueOrDefault(name);

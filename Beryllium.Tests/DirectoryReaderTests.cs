@@ -21,7 +21,7 @@ namespace Beryllium.Tests
         private readonly BerylliumOptions _options = new()
         {
             WriterAccount = new Credentials { User = "cn=a1,ou=accounts,o=sys", Password = "cms:pw" },
-            Filters = [new FilterOptions { Name = "users", BaseDn = "o=org", HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class }],
+            Drivers = [new DriverOptions { Name = "users", Filter = { BaseDn = "o=org" }, HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class }],
         };
 
         private readonly LdapConnectionPool _pool;
@@ -113,7 +113,7 @@ namespace Beryllium.Tests
             ServiceCollection fake = new();
             fake.AddSingleton<IDirectoryReader>(this._reader);
             using ServiceProvider provider = fake.BuildServiceProvider();
-            IConfigurationSection section = new ConfigurationBuilder().Build().GetSection("Beryllium:Filters:0");
+            IConfigurationSection section = new ConfigurationBuilder().Build().GetSection("Beryllium:Drivers:0");
 
             WithReader handler = Assert.IsType<WithReader>(HandlerConstructor.Create(typeof(WithReader), provider, new ConfigurationBuilder().Build(), section));
 

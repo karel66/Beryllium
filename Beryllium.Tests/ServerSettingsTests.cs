@@ -116,7 +116,7 @@ namespace Beryllium.Tests
             Directory.CreateDirectory(Path.Combine(this._root, "config"));
             File.WriteAllText(Path.Combine(this._root, "config", "appsettings.json"), $$"""
             { "Beryllium": { "Host": "server", "EventTypes": [ "AddValue" ], "PasswordAttributes": [ "userPassword" ], "IgnoredAttributes": [ "loginTime" ],
-              "Filters": [ { "Name": "passwords", "BaseDn": "o=org", "ChangeTypes": "PasswordChange", "HandlerAssembly": "{{TestPlugin.Assembly.Replace('\\', '/')}}", "HandlerClass": "{{TestPlugin.Class}}" } ] } }
+              "Drivers": [ { "Name": "passwords", "Filter": { "BaseDn": "o=org" }, "ChangeTypes": "PasswordChange", "HandlerAssembly": "{{TestPlugin.Assembly.Replace('\\', '/')}}", "HandlerClass": "{{TestPlugin.Class}}" } ] } }
             """);
 
             using IHost host = Build();
@@ -124,10 +124,10 @@ namespace Beryllium.Tests
             BerylliumOptions options = new();
             config.GetSection(BerylliumOptions.SectionName).Bind(options);
 
-            FilterOptions filter = Assert.Single(options.Filters);
-            Assert.Equal("passwords", filter.Name);
-            Assert.Empty(filter.ObjectClass);
-            Assert.Empty(filter.Attributes);
+            DriverOptions driver = Assert.Single(options.Drivers);
+            Assert.Equal("passwords", driver.Name);
+            Assert.Empty(driver.Filter.ObjectClass);
+            Assert.Empty(driver.Filter.Attributes);
             Assert.Equal([Ldap.EdirEventType.AddValue], options.EffectiveEventTypes);
             Assert.Equal(["userPassword"], options.EffectivePasswordAttributes);
             Assert.Equal(["loginTime"], options.EffectiveIgnoredAttributes);
@@ -141,7 +141,7 @@ namespace Beryllium.Tests
             new ConfigurationBuilder().AddJsonFile(Path.Combine(AppContext.BaseDirectory, "appsettings.json")).Build()
                 .GetSection(BerylliumOptions.SectionName).Bind(options);
 
-            Assert.Empty(options.Filters);
+            Assert.Empty(options.Drivers);
             Assert.Equal(BerylliumOptions.DefaultEventTypes, options.EffectiveEventTypes);
             Assert.Equal(BerylliumOptions.DefaultPasswordAttributes, options.EffectivePasswordAttributes);
             Assert.Equal(["modifyTimestamp", "modifiersName", "loginTime", "lastLoginTime"], options.EffectiveIgnoredAttributes);

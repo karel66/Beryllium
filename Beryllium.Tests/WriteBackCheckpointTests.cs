@@ -24,7 +24,7 @@ namespace Beryllium.Tests
         private const string Jane = "cn=jane,ou=users,o=org";
         private const string Password = "S3cret-pw!";
 
-        private static readonly FilterOptions Filter = new() { Name = "users", BaseDn = "ou=users,o=org", HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class };
+        private static readonly DriverOptions Filter = new() { Name = "users", Filter = { BaseDn = "ou=users,o=org" }, HandlerAssembly = TestPlugin.Assembly, HandlerClass = TestPlugin.Class };
 
         private static readonly HandlerResponse Response = new(
             new ModifyEntry(Jane, [AttributeModification.Replace("title", "Engineer")]),
@@ -41,7 +41,7 @@ namespace Beryllium.Tests
         public WriteBackCheckpointTests()
         {
             this._directory.Add(Jane);
-            this._options = new() { WriterAccount = new Credentials { User = "cn=a1,ou=accounts,o=sys", Password = "cms:pw" }, Filters = [Filter] };
+            this._options = new() { WriterAccount = new Credentials { User = "cn=a1,ou=accounts,o=sys", Password = "cms:pw" }, Drivers = [Filter] };
             this._pool = new LdapConnectionPool(this._options, this._directory.ConnectAsync, new FakeTimeProvider(), NullLogger.Instance, this._metrics);
         }
 
