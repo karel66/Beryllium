@@ -114,7 +114,7 @@ namespace Beryllium.Tests
             WriteBack writeBack = this.Create(Response).WriteBack!;
             this._directory.ConnectError = FakeLdap.Error(LdapException.ServerDown);
 
-            await writeBack.ApplyAsync(new DriverOptions { Name = "users" }, Change, Response.Records, static (_, _) => throw new InvalidOperationException("waits"),
+            await writeBack.ApplyAsync(Change, Response.Records, static (_, _) => throw new InvalidOperationException("waits"),
                 TestContext.Current.CancellationToken, start: Response.Records.Count);
 
             Assert.Equal(0, this._directory.Connects);

@@ -1,3 +1,5 @@
+using System.Reflection;
+
 using Beryllium.Handlers;
 
 namespace Beryllium.Options
@@ -8,20 +10,14 @@ namespace Beryllium.Options
     /// not decrypt on this computer, when the WriterAccount is not an LDAP DN or has a password that does not decrypt, when
     /// a driver's handler assembly is missing or does not load, its handler class is missing, is no handler or (with <paramref name="services"/>)
     /// has no constructor the service can call, when a driver's base DN is not a DN its scope or change types are unknown, or its object classes or attributes can match nothing, when a PasswordAttributes or IgnoredAttributes name is blank or has spaces around it, when PendingEventsDirectory holds a character no path can, when the container of the ID policies is not a DN, or when the connection, Handlers, Pool or
-    /// Metrics settings are out of range. With <paramref name="configuration"/>, it also refuses keys in the Credentials and
-    /// WriterAccount sections other than User and Password: a misspelt key binds nothing, so the account would quietly be
-    /// anonymous, or the writer account would lose its password (no write-back) or its DN (no loopback prevention). The
-    /// same goes for the Handlers section, where the default would quietly be used. It also refuses a list given as one value, which binds nothing either, and drivers not numbered from 0 without gaps.
+    /// Metrics settings are out of range. With <paramref name="configuration"/>, it also refuses what is set there but binds to
+    /// nothing, such as a misspelt key or a list given as one value (<see cref="UnboundSettings"/>), and drivers not numbered
+    /// from 0 without gaps.
     /// <paramref name="loader"/> is the service's own, so the assemblies checked here are the ones the drivers then use.
     /// </summary>
     public sealed class SettingsValidator(HandlerAssemblyLoader? loader = null, IServiceProviderIsService? services = null,
         Microsoft.Extensions.Configuration.IConfiguration? configuration = null) : Microsoft.Extensions.Options.IValidateOptions<BerylliumOptions>
     {
-        private static readonly string[] AccountKeys = [nameof(Credentials.User), nameof(Credentials.Password)];
-        private static readonly string[] FilterKeys = [nameof(FilterOptions.BaseDn), nameof(FilterOptions.ObjectClass), nameof(FilterOptions.Attributes)];
-        private static readonly string[] RestKeys = [nameof(RestOptions.Target), nameof(RestOptions.ClientCertificateThumbprint), nameof(RestOptions.TrustedCertificateThumbprint)];
-        private static readonly string[] HandlersKeys = [nameof(HandlersOptions.MaxRetryDelaySeconds)];
-
         private readonly HandlerAssemblyLoader _loader = loader ?? new HandlerAssemblyLoader();
 
         public Microsoft.Extensions.Options.ValidateOptionsResult Validate(string? name, BerylliumOptions options)
@@ -30,12 +26,8 @@ namespace Beryllium.Options
             [
                 .. DriverListProblems(options),
                 .. options.ConnectionProblems(),
-                .. ListValues(),
+                .. configuration is null ? [] : UnboundSettings(configuration.GetSection(BerylliumOptions.SectionName), typeof(BerylliumOptions)),
                 .. DriverKeys(),
-                .. DriverSections(),
-                .. UnknownKeys(nameof(BerylliumOptions.Credentials), AccountKeys, "an account"),
-                .. UnknownKeys(nameof(BerylliumOptions.WriterAccount), AccountKeys, "an account"),
-                .. UnknownKeys(nameof(BerylliumOptions.Handlers), HandlersKeys, "the section"),
                 .. options.Credentials?.Problems($"{BerylliumOptions.SectionName}:Credentials", "monitor account") ?? [],
                 .. options.WriterAccount?.Problems($"{BerylliumOptions.SectionName}:WriterAccount", "writer account", passwordRequired: false) ?? [],
             ];
@@ -92,29 +84,6 @@ namespace Beryllium.Options
         }
 
         /// <summary>
-        /// Lists given as one value (<c>"ObjectClass": "inetOrgPerson"</c>): it binds to nothing, so the driver would quietly
-        /// report every class or attribute, or the service fall back to its default list.
-        /// </summary>
-        private IEnumerable<string> ListValues()
-        {
-            if (configuration?.GetSection(BerylliumOptions.SectionName) is not { } section)
-            {
-                return [];
-            }
-            IEnumerable<IConfigurationSection> drivers = section.GetSection(nameof(BerylliumOptions.Drivers)).GetChildren();
-            IEnumerable<(IConfigurationSection List, string Of)> lists =
-            [
-                .. drivers.Select(static f => (f.GetSection($"{nameof(DriverOptions.Filter)}:{nameof(FilterOptions.ObjectClass)}"), "class names")),
-                .. drivers.Select(static f => (f.GetSection($"{nameof(DriverOptions.Filter)}:{nameof(FilterOptions.Attributes)}"), "attribute names")),
-                (section.GetSection(nameof(BerylliumOptions.IgnoredAttributes)), "attribute names"),
-                (section.GetSection(nameof(BerylliumOptions.PasswordAttributes)), "attribute names"),
-                (section.GetSection(nameof(BerylliumOptions.EventTypes)), "event types"),
-            ];
-            return lists.Where(static l => !string.IsNullOrEmpty(l.List.Value))
-                .Select(static l => $"{l.List.Path} is a value; it is a list of {l.Of}, e.g. [ \"{l.List.Value}\" ].");
-        }
-
-        /// <summary>
         /// Drivers not numbered 0, 1, 2 and so on, as an environment variable can name them (<c>Beryllium__Drivers__5__Name</c>).
         /// They bind by position, so the trace file and the handler's own settings would be looked for under another number.
         /// </summary>
@@ -129,45 +98,61 @@ namespace Beryllium.Options
         }
 
         /// <summary>
-        /// Keys of a driver's Filter and Rest sections that are none of their settings, and those of Filter given beside the
-        /// section instead of in it. None binds, so the driver would quietly report every class or attribute, or call its web
-        /// service without its certificate.
+        /// What is set in <paramref name="section"/> but binds to nothing in <paramref name="type"/>, and in the sections below
+        /// it: a key that is no property of it, and a section or list given as one value (<c>"WriterAccount": "cn=a1,o=sys"</c>,
+        /// <c>"ObjectClass": "inetOrgPerson"</c>). Without a word, an account would be unset, a driver would report every class,
+        /// or a default be used. A driver's other keys are its handler's, unless they belong in its Filter section.
         /// </summary>
-        private IEnumerable<string> DriverSections()
+        private static IEnumerable<string> UnboundSettings(IConfigurationSection section, Type type)
         {
-            string list = nameof(BerylliumOptions.Drivers), filter = nameof(DriverOptions.Filter);
-            foreach (IConfigurationSection driver in configuration?.GetSection($"{BerylliumOptions.SectionName}:{list}").GetChildren() ?? [])
+            PropertyInfo[] settings = SettingsOf(type);
+            string names = string.Join(", ", settings.Select(static s => s.Name));
+            if (!string.IsNullOrEmpty(section.Value))
             {
-                foreach (string problem in UnknownKeys($"{list}:{driver.Key}:{filter}", FilterKeys, "the section")
-                    .Concat(UnknownKeys($"{list}:{driver.Key}:{nameof(DriverOptions.Rest)}", RestKeys, "the section")))
+                yield return $"{section.Path} is a value; it is a section with {names}.";
+                yield break;
+            }
+            foreach (IConfigurationSection child in section.GetChildren())
+            {
+                if (Array.Find(settings, s => IsNamed(s, child.Key)) is { } setting)
                 {
-                    yield return problem;
+                    foreach (string problem in UnboundIn(child, setting.PropertyType))
+                    {
+                        yield return problem;
+                    }
                 }
-                foreach (string key in FilterKeys.Where(key => driver.GetSection(key).Exists()))
+                else if (type != typeof(DriverOptions))
                 {
-                    yield return $"{driver.Path}:{key} belongs in the driver's {filter} section: {driver.Path}:{filter}:{key}.";
+                    yield return $"{child.Path} is not a setting; the section has only {names}.";
+                }
+                else if (Array.Exists(SettingsOf(typeof(FilterOptions)), s => IsNamed(s, child.Key)))
+                {
+                    yield return $"{child.Path} belongs in the driver's {nameof(DriverOptions.Filter)} section: {section.Path}:{nameof(DriverOptions.Filter)}:{child.Key}.";
                 }
             }
         }
 
-        /// <summary>
-        /// Keys of a section other than <paramref name="known"/>, and a section given as one value
-        /// (<c>"WriterAccount": "cn=a1,o=sys"</c>): both bind to nothing, so an account would quietly be unset, or a
-        /// setting keep its default. <paramref name="what"/> names the section in the message.
-        /// </summary>
-        private IEnumerable<string> UnknownKeys(string name, string[] known, string what)
+        /// <summary>The same for one setting: a list, a section or (which has nothing to check) a single value.</summary>
+        private static IEnumerable<string> UnboundIn(IConfigurationSection setting, Type type)
         {
-            if (configuration?.GetSection($"{BerylliumOptions.SectionName}:{name}") is not { } section)
+            Type? element = type.IsArray ? type.GetElementType() : type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>) ? type.GetGenericArguments()[0] : null;
+            if (element is not null && !string.IsNullOrEmpty(setting.Value))
             {
-                return [];
+                return [IsSection(element) ? $"{setting.Path} is a value; it is a list of sections." : $"{setting.Path} is a value; it is a list, e.g. [ \"{setting.Value}\" ]."];
             }
-            if (!string.IsNullOrEmpty(section.Value))
+            if (element is not null)
             {
-                return [$"{section.Path} is a value; {(what == "the section" ? "it" : what)} is a section with {string.Join(" and ", known)}."];
+                return IsSection(element) ? setting.GetChildren().SelectMany(item => UnboundSettings(item, element)) : [];
             }
-            return section.GetChildren()
-                .Where(c => !known.Contains(c.Key, StringComparer.OrdinalIgnoreCase))
-                .Select(c => $"{c.Path} is not a setting; {what} has only {string.Join(" and ", known)}.");
+            return IsSection(type) ? UnboundSettings(setting, type) : [];
         }
+
+        /// <summary>The class is one of the options classes, whose properties are the settings of a section.</summary>
+        private static bool IsSection(Type type) => type.IsClass && type.Namespace == typeof(BerylliumOptions).Namespace;
+
+        /// <summary>The properties the configuration sets; the others are worked out from them.</summary>
+        private static PropertyInfo[] SettingsOf(Type type) => [.. type.GetProperties().Where(static p => p.SetMethod is { IsPublic: true })];
+
+        private static bool IsNamed(PropertyInfo setting, string key) => string.Equals(setting.Name, key, StringComparison.OrdinalIgnoreCase);
     }
 }

@@ -181,7 +181,35 @@ namespace Beryllium.Tests
 
             string failure = Assert.Single(new SettingsValidator(configuration: configuration).Validate(null, Bind(values)).Failures!);
 
-            Assert.Equal($"Beryllium:{account}:{key} is not a setting; an account has only User and Password.", failure);
+            Assert.Equal($"Beryllium:{account}:{key} is not a setting; the section has only User, Password.", failure);
+        }
+
+        /// <summary>It binds to nothing, so the default would quietly be used.</summary>
+        [Theory]
+        [InlineData("Beryllium:Prot")]
+        [InlineData("Beryllium:Filters:0:Name")]
+        [InlineData("Beryllium:WriterDn")] // read by the service, but not a setting
+        [InlineData("Beryllium:Pool:MaxConection")]
+        [InlineData("Beryllium:Metrics:OtlpEndPiont")]
+        [InlineData("Beryllium:IdPolicies:Container")]
+        [InlineData("Beryllium:Encryption:Certificate")]
+        public void A_misspelt_setting_is_refused_in_every_section(string key)
+        {
+            Dictionary<string, string?> values = Minimal((key, "5"));
+            IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+
+            string failure = Assert.Single(new SettingsValidator(configuration: configuration).Validate(null, Bind(values)).Failures!);
+
+            Assert.StartsWith(string.Join(':', key.Split(':').Take(key.Contains("Filters") ? 2 : 3)) + " is not a setting; the section has only ", failure);
+        }
+
+        [Fact]
+        public void The_shipped_settings_file_has_only_settings_there_are()
+        {
+            IConfiguration configuration = new ConfigurationBuilder().AddJsonFile(Path.Combine(AppContext.BaseDirectory, "appsettings.json")).AddInMemoryCollection(Minimal()).Build();
+            BerylliumOptions options = configuration.GetSection(BerylliumOptions.SectionName).Get<BerylliumOptions>()!;
+
+            Assert.Null(new SettingsValidator(configuration: configuration).Validate(null, options).Failures);
         }
 
         [Theory]
@@ -205,7 +233,7 @@ namespace Beryllium.Tests
 
             string failure = Assert.Single(new SettingsValidator(configuration: configuration).Validate(null, Bind(values)).Failures!);
 
-            Assert.Equal($"Beryllium:{account} is a value; an account is a section with User and Password.", failure);
+            Assert.Equal($"Beryllium:{account} is a value; it is a section with User, Password.", failure);
         }
 
         [Fact]

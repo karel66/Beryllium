@@ -23,28 +23,28 @@ namespace Beryllium.Options
         /// What cannot be used, by setting; the same as <c>RestSettings.Read</c> refuses, except that whether the client
         /// certificate is installed is left to that. The address is not quoted, since it may hold a login.
         /// </summary>
-        public IEnumerable<string> Problems()
+        internal IEnumerable<(string Setting, string Text)> Problems()
         {
             bool client = !string.IsNullOrWhiteSpace(this.ClientCertificateThumbprint), trusted = !string.IsNullOrWhiteSpace(this.TrustedCertificateThumbprint);
             if (!Uri.TryCreate(this.Target, UriKind.Absolute, out Uri? address) || (address.Scheme != Uri.UriSchemeHttps && address.Scheme != Uri.UriSchemeHttp))
             {
-                yield return $"{nameof(this.Target)} must be a whole https:// or http:// address.";
+                yield return (nameof(this.Target), "it must be a whole https:// or http:// address.");
             }
             else if (address.UserInfo.Length > 0 || address.Query.Length > 0 || address.Fragment.Length > 0)
             {
-                yield return $"{nameof(this.Target)} must have no user name, password, query or fragment: .NET would leave them out of the calls.";
+                yield return (nameof(this.Target), "it must have no user name, password, query or fragment: .NET would leave them out of the calls.");
             }
             else if ((client || trusted) && address.Scheme != Uri.UriSchemeHttps)
             {
-                yield return $"{nameof(this.Target)} must be an https:// address: over http:// no certificate is shown or checked.";
+                yield return (nameof(this.Target), "it must be an https:// address: over http:// no certificate is shown or checked.");
             }
             if (client && ProtectedPassword.NormalizeThumbprint(this.ClientCertificateThumbprint!) is null)
             {
-                yield return $"{nameof(this.ClientCertificateThumbprint)} is not a certificate thumbprint (40 hex digits).";
+                yield return (nameof(this.ClientCertificateThumbprint), "it is not a certificate thumbprint (40 hex digits).");
             }
             if (trusted && ProtectedPassword.NormalizeThumbprint(this.TrustedCertificateThumbprint!) is null)
             {
-                yield return $"{nameof(this.TrustedCertificateThumbprint)} is not a certificate thumbprint (40 hex digits).";
+                yield return (nameof(this.TrustedCertificateThumbprint), "it is not a certificate thumbprint (40 hex digits).");
             }
         }
     }

@@ -21,7 +21,7 @@ namespace Beryllium.Handlers
         TimeProvider? time = null) : IFilterHandlerFactory
     {
         private readonly TimeProvider _time = time ?? TimeProvider.System;
-        private readonly List<(DriverOptions Driver, PausableHandler Handler)> _drivers = [];
+        private readonly List<(string Driver, PausableHandler Handler)> _drivers = [];
         private readonly SemaphoreSlim _oneAtATime = new(1, 1);
         private List<UnloadingAssembly> _unloading = []; // of this pause, and any older one that is still loaded
         private bool _paused;
@@ -43,13 +43,13 @@ namespace Beryllium.Handlers
             PausableHandler handler = new(driver.Name, factory.Create(driver, started), logger, this._time);
             lock (this._drivers)
             {
-                this._drivers.Add((driver, handler));
+                this._drivers.Add((driver.Name, handler));
             }
             return handler;
         }
 
         /// <summary>Every filter's, or null while the monitor is still creating them.</summary>
-        private List<(DriverOptions Driver, PausableHandler Handler)>? Drivers()
+        private List<(string Driver, PausableHandler Handler)>? Drivers()
         {
             lock (this._drivers)
             {
@@ -82,7 +82,7 @@ namespace Beryllium.Handlers
 
                 List<string> lines = ["The handlers are paused. Changes are queued until Beryllium.exe --resume."];
                 lines.AddRange(drivers.Where((_, i) => !ended[i]).Select(f =>
-                    $"Driver \"{f.Driver.Name}\": a call of {f.Handler.Name}, or its disposal, goes on, although it was cancelled."));
+                    $"Driver \"{f.Driver}\": a call of {f.Handler.Name}, or its disposal, goes on, although it was cancelled."));
                 List<(string Line, bool IsLoaded)> files = Files();
                 lines.AddRange(files.Select(static f => f.Line));
                 bool done = !files.Exists(static f => f.IsLoaded) && ended.All(static e => e);
@@ -175,7 +175,7 @@ namespace Beryllium.Handlers
         /// Resumes every filter, or none, and says what is wrong. A method of its own: its locals hold the new handlers,
         /// which could not be unloaded while the caller still had them.
         /// </summary>
-        private async Task<(bool Resumed, List<string> Lines)> TryResumeAsync(List<(DriverOptions Driver, PausableHandler Handler)> drivers)
+        private async Task<(bool Resumed, List<string> Lines)> TryResumeAsync(List<(string Driver, PausableHandler Handler)> drivers)
         {
             IConfigurationRoot now;
             BerylliumOptions next;
@@ -190,14 +190,14 @@ namespace Beryllium.Handlers
             }
 
             List<string> problems = Problems(drivers, now, next);
-            List<(DriverOptions Driver, IFilterHandler Handler)> created = [];
+            List<(string Driver, IFilterHandler Handler)> created = [];
             if (problems.Count == 0)
             {
                 long startedAt = this._time.GetTimestamp();
-                foreach ((DriverOptions driver, _) in drivers)
+                foreach ((string driver, _) in drivers)
                 {
                     // On another thread: a constructor that hangs must not hold up every later command with this one.
-                    DriverOptions replacement = Replacement(driver, next);
+                    DriverOptions replacement = Now(driver, next)!;
                     Task<IFilterHandler> creating = Task.Run(() => factory.Create(replacement, now));
                     TimeSpan left = this.CreateTimeout - this._time.GetElapsedTime(startedAt);
                     try
@@ -210,16 +210,16 @@ namespace Beryllium.Handlers
                     }
                     catch (TimeoutException) // not the constructor's own, which the factory wraps
                     {
-                        problems.Add($"Driver \"{driver.Name}\": the constructor of {replacement.HandlerClass} did not finish within the " +
+                        problems.Add($"Driver \"{driver}\": the constructor of {replacement.HandlerClass} did not finish within the " +
                             $"{this.CreateTimeout.TotalSeconds:0.#} s all handlers have together.");
-                        _ = DisposeWhenCreatedAsync(creating, driver.Name);
+                        _ = DisposeWhenCreatedAsync(creating, driver);
                         break; // no time is left for the others
                     }
                 }
             }
             if (problems.Count > 0)
             {
-                Task[] disposing = [.. created.Select(c => Task.Run(() => PausableHandler.DisposeAsync(c.Handler, c.Driver.Name, logger)))];
+                Task[] disposing = [.. created.Select(c => Task.Run(() => PausableHandler.DisposeAsync(c.Handler, c.Driver, logger)))];
                 try
                 {
                     await Task.WhenAll(disposing).WaitAsync(this.DisposeTimeout, this._time);
@@ -227,7 +227,7 @@ namespace Beryllium.Handlers
                 catch (TimeoutException)
                 {
                     problems.AddRange(created.Where((_, i) => !disposing[i].IsCompleted).Select(static c =>
-                        $"Driver \"{c.Driver.Name}\": the handler created for this attempt is still being disposed."));
+                        $"Driver \"{c.Driver}\": the handler created for this attempt is still being disposed."));
                 }
                 return (false, problems);
             }
@@ -236,7 +236,7 @@ namespace Beryllium.Handlers
             for (int i = 0; i < drivers.Count; i++)
             {
                 await drivers[i].Handler.ResumeAsync(created[i].Handler);
-                lines.Add($"Driver \"{drivers[i].Driver.Name}\": handled by {created[i].Handler.Name}");
+                lines.Add($"Driver \"{drivers[i].Driver}\": handled by {created[i].Handler.Name}");
             }
             if (SettingsDifference.NeedingRestart(started, now) is { Count: > 0 } waiting)
             {
@@ -245,24 +245,19 @@ namespace Beryllium.Handlers
             return (true, lines);
         }
 
-        private static DriverOptions? Now(DriverOptions driver, BerylliumOptions next) => next.Drivers.Find(f => f.Name == driver.Name);
-
-        private static DriverOptions Replacement(DriverOptions driver, BerylliumOptions next)
-        {
-            return driver.WithHandlerOf(Now(driver, next)!);
-        }
+        private static DriverOptions? Now(string driver, BerylliumOptions next) => next.Drivers.Find(f => f.Name == driver);
 
         /// <summary>
         /// Everything wrong with the settings, as at startup, and what the running service cannot do with them: it keeps its
         /// filters and its WriterAccount until a restart.
         /// </summary>
         [MethodImpl(MethodImplOptions.NoInlining)] // the checks look at the handler classes
-        private List<string> Problems(List<(DriverOptions Driver, PausableHandler Handler)> drivers, IConfigurationRoot now, BerylliumOptions next)
+        private List<string> Problems(List<(string Driver, PausableHandler Handler)> drivers, IConfigurationRoot now, BerylliumOptions next)
         {
             List<string> problems =
             [
                 .. drivers.Where(f => Now(f.Driver, next) is null).Select(static f =>
-                    $"Driver \"{f.Driver.Name}\" is not in the settings any more; removing or renaming a driver needs a restart of the service."),
+                    $"Driver \"{f.Driver}\" is not in the settings any more; removing or renaming a driver needs a restart of the service."),
             ];
             ValidateOptionsResult result = new SettingsValidator(loader, services, now).Validate(null, next);
             problems.AddRange(result.Failures ?? []);
@@ -271,10 +266,10 @@ namespace Beryllium.Handlers
                 return problems;
             }
 
-            foreach ((DriverOptions driver, _) in drivers)
+            foreach ((string driver, _) in drivers)
             {
-                problems.AddRange(Replacement(driver, next)
-                    .Problems(next.Drivers.IndexOf(Now(driver, next)!), loader, services, options.CanWriteBack, options.CanIssueIds)
+                DriverOptions replacement = Now(driver, next)!;
+                problems.AddRange(replacement.Problems(next.Drivers.IndexOf(replacement), loader, services, options.CanWriteBack, options.CanIssueIds)
                     .Select(static p => $"{p} The settings have it, but only a restart of the service applies it."));
             }
             return problems;

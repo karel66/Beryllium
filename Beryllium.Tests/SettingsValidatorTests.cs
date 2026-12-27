@@ -145,7 +145,7 @@ namespace Beryllium.Tests
             }).Build();
             BerylliumOptions options = configuration.GetSection(BerylliumOptions.SectionName).Get<BerylliumOptions>()!;
 
-            Assert.Equal("Beryllium:Drivers:0:Filter:ObjectClass is a value; it is a list of class names, e.g. [ \"inetOrgPerson\" ].",
+            Assert.Equal("Beryllium:Drivers:0:Filter:ObjectClass is a value; it is a list, e.g. [ \"inetOrgPerson\" ].",
                 Assert.Single(new SettingsValidator(configuration: configuration).Validate(null, options).Failures!));
         }
 
@@ -155,11 +155,11 @@ namespace Beryllium.Tests
         private static BerylliumOptions Valid(DriverOptions? driver = null) => new() { Host = "ldap.test", Drivers = [driver ?? Users()] };
 
         [Theory]
-        [InlineData("Drivers:0:Filter:Attributes", "mail", "attribute names")]
-        [InlineData("IgnoredAttributes", "loginTime", "attribute names")]
-        [InlineData("PasswordAttributes", "userPassword", "attribute names")]
-        [InlineData("EventTypes", "AddValue", "event types")]
-        public void Any_list_given_as_one_value_is_refused(string key, string value, string of)
+        [InlineData("Drivers:0:Filter:Attributes", "mail")]
+        [InlineData("IgnoredAttributes", "loginTime")]
+        [InlineData("PasswordAttributes", "userPassword")]
+        [InlineData("EventTypes", "AddValue")]
+        public void Any_list_given_as_one_value_is_refused(string key, string value)
         {
             IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -167,7 +167,7 @@ namespace Beryllium.Tests
                 [$"Beryllium:{key}"] = value,
             }).Build();
 
-            Assert.Equal($"Beryllium:{key} is a value; it is a list of {of}, e.g. [ \"{value}\" ].", Assert.Single(Failures(Valid(), configuration)));
+            Assert.Equal($"Beryllium:{key} is a value; it is a list, e.g. [ \"{value}\" ].", Assert.Single(Failures(Valid(), configuration)));
         }
 
         [Theory]
@@ -184,9 +184,9 @@ namespace Beryllium.Tests
         }
 
         [Theory]
-        [InlineData("Filter:Scope", "Beryllium:Drivers:0:Filter:Scope is not a setting; the section has only BaseDn and ObjectClass and Attributes.")]
-        [InlineData("Filter:ObjectClasses:0", "Beryllium:Drivers:0:Filter:ObjectClasses is not a setting; the section has only BaseDn and ObjectClass and Attributes.")]
-        [InlineData("Filter", "Beryllium:Drivers:0:Filter is a value; it is a section with BaseDn and ObjectClass and Attributes.")]
+        [InlineData("Filter:Scope", "Beryllium:Drivers:0:Filter:Scope is not a setting; the section has only BaseDn, ObjectClass, Attributes.")]
+        [InlineData("Filter:ObjectClasses:0", "Beryllium:Drivers:0:Filter:ObjectClasses is not a setting; the section has only BaseDn, ObjectClass, Attributes.")]
+        [InlineData("Filter", "Beryllium:Drivers:0:Filter is a value; it is a section with BaseDn, ObjectClass, Attributes.")]
         [InlineData("BaseDn", "Beryllium:Drivers:0:BaseDn belongs in the driver's Filter section: Beryllium:Drivers:0:Filter:BaseDn.")]
         [InlineData("ObjectClass:0", "Beryllium:Drivers:0:ObjectClass belongs in the driver's Filter section: Beryllium:Drivers:0:Filter:ObjectClass.")]
         [InlineData("Attributes:0", "Beryllium:Drivers:0:Attributes belongs in the driver's Filter section: Beryllium:Drivers:0:Filter:Attributes.")]

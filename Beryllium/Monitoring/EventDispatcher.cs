@@ -15,7 +15,6 @@ namespace Beryllium.Monitoring
         BerylliumMetrics? metrics = null)
     {
         private readonly HashSet<string> _ignored = new(options.EffectiveIgnoredAttributes, StringComparer.OrdinalIgnoreCase);
-        private readonly HashSet<string> _passwordAttributes = options.PasswordAttributeSet();
 
         /// <summary>The classes the filters list; null: a filter takes every class.</summary>
         private readonly HashSet<string>? _classes = options.Drivers.Any(static f => f.Filter.ObjectClass.Count == 0)
@@ -79,7 +78,7 @@ namespace Beryllium.Monitoring
                 logger.LogWarning("eDirectory reported a name that is not an LDAP DN ({Entry}); base DN matching will not work for such events", e.Entry);
             }
 
-            ClassifiedEvent? change = EventClassifier.Classify(e, this._passwordAttributes);
+            ClassifiedEvent? change = EventClassifier.Classify(e, options.IsPasswordAttribute);
             if (change is null)
             {
                 return;

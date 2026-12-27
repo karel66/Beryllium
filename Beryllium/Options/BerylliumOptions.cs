@@ -172,10 +172,6 @@ namespace Beryllium.Options
             return name == UserPasswordOid ? "userPassword" : name;
         }
 
-        /// <summary>The password attributes by their canonical names (<see cref="CanonicalAttribute"/>).</summary>
-        internal HashSet<string> PasswordAttributeSet() =>
-            this.EffectivePasswordAttributes.Select(CanonicalAttribute).ToHashSet(StringComparer.OrdinalIgnoreCase);
-
         /// <summary>
         /// Whether <paramref name="attribute"/>, as an event, record or read names it, is one of
         /// <see cref="EffectivePasswordAttributes"/>: case-insensitive, without its options (<c>userPassword;binary</c>)

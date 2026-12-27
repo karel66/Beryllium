@@ -98,6 +98,8 @@ The drivers go in the server settings file, for example:
 }
 ```
 
+A key that is no setting stops the service at startup, anywhere under `Beryllium`: it would bind nothing, and a default would quietly be used in place of a misspelt one. So does a section or a list given as one value. Only a driver may have keys of its own, beside the ones here, for its handler to read.
+
 `Name`, `Filter:BaseDn`, `HandlerAssembly` and `HandlerClass` are required. `Filter` takes only `BaseDn`, `ObjectClass` and `Attributes`: any other key in it, or one of these three beside it, stops the service, since it would bind nothing and the driver would report more than meant. `Scope` is `Base`, `OneLevel` or `Subtree` (default), `ChangeTypes` one or more of `Add`, `Delete`, `Modify`, `ModDn`, `PasswordChange`, `Other` and `All` (default), and an empty or missing `ObjectClass` or `Attributes` takes every class or attribute. `Rest` names the web service the driver's handler calls, if it calls one, and its certificates (see *Calling a REST service*).
 
 If another service installed in `C:\Services` (Rubidium, for example) also reads `C:\Services\config\appsettings.json`, both read the same file; their sections don't overlap, but each service account can read the other's settings.

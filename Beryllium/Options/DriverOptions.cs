@@ -62,16 +62,6 @@ namespace Beryllium.Options
         /// </summary>
         public int Workers { get; set; } = 1;
 
-        /// <summary>This driver with the handler, and the web service it calls, of <paramref name="now"/>, for a resume, which changes nothing else of a driver.</summary>
-        internal DriverOptions WithHandlerOf(DriverOptions now)
-        {
-            DriverOptions copy = (DriverOptions)MemberwiseClone();
-            copy.HandlerAssembly = now.HandlerAssembly;
-            copy.HandlerClass = now.HandlerClass;
-            copy.Rest = now.Rest;
-            return copy;
-        }
-
         /// <summary>
         /// Configuration errors in the handler's assembly and class (checked with <paramref name="loader"/>, and the
         /// class's constructor against <paramref name="services"/> when given), the base DN, object classes, workers and web service of
@@ -80,15 +70,23 @@ namespace Beryllium.Options
         public IEnumerable<string> Problems(int index, HandlerAssemblyLoader loader, IServiceProviderIsService? services = null, bool canRead = true,
             bool canIssueIds = true)
         {
-            string at = $"{BerylliumOptions.SectionName}:Drivers:{index}";
+            return SettingProblems(loader, services, canRead, canIssueIds)
+                .Concat(this.Filter.Problems().Select(static p => ($"{nameof(this.Filter)}:{p.Setting}", p.Text)))
+                .Concat((this.Rest?.Problems() ?? []).Select(static p => ($"{nameof(this.Rest)}:{p.Setting}", p.Text)))
+                .Select(p => $"{BerylliumOptions.SectionName}:{nameof(BerylliumOptions.Drivers)}:{index}:{p.Item1} (driver \"{this.Name}\"): {p.Item2}");
+        }
+
+        /// <summary>What is wrong with the driver's own settings, those of its sections aside.</summary>
+        private IEnumerable<(string Setting, string Text)> SettingProblems(HandlerAssemblyLoader loader, IServiceProviderIsService? services, bool canRead, bool canIssueIds)
+        {
             bool hasAssembly = !string.IsNullOrWhiteSpace(this.HandlerAssembly), hasClass = !string.IsNullOrWhiteSpace(this.HandlerClass);
             if (!hasAssembly)
             {
-                yield return $"{at}:HandlerAssembly (driver \"{this.Name}\"): it is required (the full path of the .dll file with the driver's handler).";
+                yield return (nameof(this.HandlerAssembly), "it is required (the full path of the .dll file with the driver's handler).");
             }
             if (!hasClass)
             {
-                yield return $"{at}:HandlerClass (driver \"{this.Name}\"): it is required (the full name of the class that gets the driver's changes).";
+                yield return (nameof(this.HandlerClass), "it is required (the full name of the class that gets the driver's changes).");
             }
             if (hasAssembly)
             {
@@ -97,49 +95,32 @@ namespace Beryllium.Options
                     // Without a class, only the assembly can have a problem that is not reported yet.
                     if (hasClass || setting == nameof(this.HandlerAssembly))
                     {
-                        yield return $"{at}:{setting} (driver \"{this.Name}\"): {text}";
+                        yield return (setting, text);
                     }
                 }
                 else if (services is not null && HandlerConstructor.Problem(loader.Resolve(this.HandlerAssembly, this.HandlerClass), services, canRead, canIssueIds) is { } constructorProblem)
                 {
-                    yield return $"{at}:HandlerClass (driver \"{this.Name}\"): {constructorProblem}";
+                    yield return (nameof(this.HandlerClass), constructorProblem);
                 }
-            }
-
-            if (!string.IsNullOrWhiteSpace(this.Filter.BaseDn) && !DN.LooksLikeLdapDn(this.Filter.BaseDn))
-            {
-                yield return $"{at}:Filter:BaseDn (driver \"{this.Name}\"): \"{this.Filter.BaseDn}\" is not an LDAP DN (ou=unit,o=org).";
             }
 
             if (!Enum.IsDefined(this.Scope))
             {
-                yield return $"{at}:Scope (driver \"{this.Name}\"): {this.Scope} is not one of {string.Join(", ", Enum.GetNames<SearchScope>())}.";
+                yield return (nameof(this.Scope), $"{this.Scope} is not one of {string.Join(", ", Enum.GetNames<SearchScope>())}.");
             }
             if (this.ChangeTypes == 0 || (this.ChangeTypes & ~ChangeTypes.All) != 0)
             {
-                yield return $"{at}:ChangeTypes (driver \"{this.Name}\"): {this.ChangeTypes} is not one or more of {string.Join(", ", Enum.GetNames<ChangeTypes>())}.";
-            }
-            if (this.Filter.Attributes.Any(static a => string.IsNullOrWhiteSpace(a) || a.Trim() != a))
-            {
-                yield return $"{at}:Filter:Attributes (driver \"{this.Name}\"): names must not be blank or begin or end with spaces; such a name matches no attribute.";
-            }
-            if (this.Filter.ObjectClass.Any(static c => string.IsNullOrWhiteSpace(c) || c.Trim() != c))
-            {
-                yield return $"{at}:Filter:ObjectClass (driver \"{this.Name}\"): names must not be blank or begin or end with spaces; such a name matches no entry.";
+                yield return (nameof(this.ChangeTypes), $"{this.ChangeTypes} is not one or more of {string.Join(", ", Enum.GetNames<ChangeTypes>())}.");
             }
             if (this.Filter.ObjectClass.Count > 0 && this.ChangeTypes == ChangeTypes.PasswordChange)
             {
-                yield return $"{at}:Filter:ObjectClass (driver \"{this.Name}\"): a driver for password changes only cannot have one. " +
-                    "eDirectory does not name the class of the entry in a password change, so nothing would be reported.";
+                yield return ($"{nameof(this.Filter)}:{nameof(FilterOptions.ObjectClass)}", "a driver for password changes only cannot have one. " +
+                    "eDirectory does not name the class of the entry in a password change, so nothing would be reported.");
             }
 
             if (this.Workers is < 1 or > MaxWorkers)
             {
-                yield return $"{at}:Workers (driver \"{this.Name}\"): {this.Workers} is not between 1 and {MaxWorkers}.";
-            }
-            foreach (string problem in this.Rest?.Problems() ?? [])
-            {
-                yield return $"{at}:Rest:{problem} (driver \"{this.Name}\")";
+                yield return (nameof(this.Workers), $"{this.Workers} is not between 1 and {MaxWorkers}.");
             }
         }
 

@@ -14,8 +14,9 @@ namespace Beryllium.Monitoring
     /// </summary>
     public static class EventClassifier
     {
+        /// <param name="isPasswordAttribute"><see cref="BerylliumOptions.IsPasswordAttribute"/>.</param>
         /// <returns>Null when the event is not reported (no entry, the other half of a move, or a password value).</returns>
-        public static ClassifiedEvent? Classify(EdirEvent e, ISet<string> passwordAttributes)
+        public static ClassifiedEvent? Classify(EdirEvent e, Func<string, bool> isPasswordAttribute)
         {
             if (string.IsNullOrEmpty(e.Entry))
             {
@@ -44,7 +45,7 @@ namespace Beryllium.Monitoring
                 case EdirEventType.DeleteValue:
                 case EdirEventType.DeleteAttribute:
                     {
-                        if (string.IsNullOrEmpty(e.Attribute) || IsPasswordAttribute(e.Attribute, passwordAttributes))
+                        if (string.IsNullOrEmpty(e.Attribute) || isPasswordAttribute(e.Attribute))
                         {
                             return null;
                         }
@@ -92,9 +93,6 @@ namespace Beryllium.Monitoring
             string? parent = DN.Parent(oldDn);
             return parent is null ? newName : $"{newName},{parent}";
         }
-
-        private static bool IsPasswordAttribute(string attribute, ISet<string> passwordAttributes) =>
-            passwordAttributes.Contains(BerylliumOptions.CanonicalAttribute(attribute));
 
         private static bool IsOtherDn(string? name, string dn) =>
             !string.IsNullOrEmpty(name) && name.Contains('=') && DN.Parent(name) is not null && !DN.Comparer.Equals(name, dn);

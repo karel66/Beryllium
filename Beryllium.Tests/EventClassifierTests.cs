@@ -9,7 +9,7 @@ namespace Beryllium.Tests
 {
     public sealed class EventClassifierTests
     {
-        private static readonly HashSet<string> Passwords = new(["userPassword", "privateKey", "publicKey"], StringComparer.OrdinalIgnoreCase);
+        private static readonly Func<string, bool> Passwords = new BerylliumOptions { PasswordAttributes = ["userPassword", "privateKey", "publicKey"] }.IsPasswordAttribute;
 
         private static EdirEvent Entry(EdirEventType type, string entry, string? newDn = null) =>
             new((int)type, 1, EdirEventDataType.EntryEventData, Entry: entry, NewDn: newDn);

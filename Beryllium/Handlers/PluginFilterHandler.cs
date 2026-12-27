@@ -29,7 +29,7 @@ namespace Beryllium.Handlers
     /// </summary>
     public sealed class PluginFilterHandler : IFilterHandler
     {
-        private readonly DriverOptions _driver;
+        private readonly string _driverName;
         private readonly IDirectoryChangeHandler _handler;
         private readonly ILogger _logger;
         private readonly BerylliumMetrics? _metrics;
@@ -45,7 +45,7 @@ namespace Beryllium.Handlers
             ILogger<PluginFilterHandler> logger, BerylliumMetrics? metrics = null, LdapConnectionPool? pool = null,
             TimeProvider? time = null)
         {
-            this._driver = driver;
+            this._driverName = driver.Name;
             this._handler = handler;
             this._logger = logger;
             this._metrics = metrics;
@@ -79,11 +79,11 @@ namespace Beryllium.Handlers
         {
             // Everything logged while the change is handled, the handler's own lines included, names the filter, so the
             // filter's trace file (DriverOptions.TraceFile) gets it. The handler's lines carry no filter name otherwise.
-            using IDisposable? scope = this._logger.BeginScope(new Dictionary<string, object> { [FileLogging.FilterProperty] = this._driver.Name });
+            using IDisposable? scope = this._logger.BeginScope(new Dictionary<string, object> { [FileLogging.FilterProperty] = this._driverName });
             if (checkpoint?.Records is { } saved)
             {
                 this._logger.LogInformation("[{Filter}] Writing back the {Count} record(s) saved for {ChangeType} {Dn} ({DeliveryId}) before the interruption, " +
-                    "from record {Next}; the handler is not called again", this._driver.Name, saved.Count, change.ChangeType, change.Dn,
+                    "from record {Next}; the handler is not called again", this._driverName, saved.Count, change.ChangeType, change.Dn,
                     change.DeliveryId, checkpoint.CompletedCount + 1);
                 await ApplyAsync(change, saved, checkpoint.CompletedCount, checkpoint, cancellationToken);
                 return;
@@ -106,11 +106,11 @@ namespace Beryllium.Handlers
                 RetryGate.Pass pass = await this._gate.EnterAsync(this.Delay, cancellationToken);
                 if (attempt > 1)
                 {
-                    this._metrics?.Retrying(this._driver.Name); // after the wait: a stop during it means no retry
+                    this._metrics?.Retrying(this._driverName); // after the wait: a stop during it means no retry
                 }
                 if (pass.IsProbe)
                 {
-                    this._logger.LogDebug("[{Filter}] Probing the handler with {ChangeType} {Dn}", this._driver.Name, change.ChangeType, change.Dn);
+                    this._logger.LogDebug("[{Filter}] Probing the handler with {ChangeType} {Dn}", this._driverName, change.ChangeType, change.Dn);
                 }
 
                 HandlerResponse? response;
@@ -121,21 +121,21 @@ namespace Beryllium.Handlers
                 }
                 catch (TransientHandlerException ex)
                 {
-                    this._metrics?.HandlerEnded(this._driver.Name, "retry", this._time.GetElapsedTime(startedAt));
+                    this._metrics?.HandlerEnded(this._driverName, "retry", this._time.GetElapsedTime(startedAt));
                     TimeSpan wait = this._gate.Failed(pass, ex.RetryAfter);
                     this._logger.Log(attempt == 1 ? LogLevel.Warning : LogLevel.Error,
                         "[{Filter}] The handler could not take {ChangeType} {Dn} for now (attempt {Attempt}): {Failure}. Trying again in {Wait}.",
-                        this._driver.Name, change.ChangeType, change.Dn, attempt, ex.Message, wait);
+                        this._driverName, change.ChangeType, change.Dn, attempt, ex.Message, wait);
                     continue;
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
                     // The handler works, it just cannot take this event: like a success, it closes the gate.
-                    this._metrics?.HandlerEnded(this._driver.Name, "failed", this._time.GetElapsedTime(startedAt));
-                    this._metrics?.Dropped(this._driver.Name);
+                    this._metrics?.HandlerEnded(this._driverName, "failed", this._time.GetElapsedTime(startedAt));
+                    this._metrics?.Dropped(this._driverName);
                     CloseGate();
                     this._logger.LogError(ex, "[{Filter}] The handler failed for {ChangeType} {Dn} ({EventId}). The event is dropped.",
-                        this._driver.Name, change.ChangeType, change.Dn, change.EventId);
+                        this._driverName, change.ChangeType, change.Dn, change.EventId);
                     return;
                 }
                 catch (Exception ex)
@@ -148,18 +148,18 @@ namespace Beryllium.Handlers
                     if (ex is not OperationCanceledException)
                     {
                         this._logger.LogInformation("[{Filter}] The handler was stopped during {ChangeType} {Dn} and failed ({Failure}). It gets the event again.",
-                            this._driver.Name, change.ChangeType, change.Dn, ex.Message);
+                            this._driverName, change.ChangeType, change.Dn, ex.Message);
                     }
                     throw new OperationCanceledException(cancellationToken);
                 }
 
-                this._metrics?.HandlerEnded(this._driver.Name, "success", this._time.GetElapsedTime(startedAt));
-                this._metrics?.Delivered(this._driver.Name, change.DetectedAt);
+                this._metrics?.HandlerEnded(this._driverName, "success", this._time.GetElapsedTime(startedAt));
+                this._metrics?.Delivered(this._driverName, change.DetectedAt);
                 CloseGate();
                 if (attempt > 1)
                 {
                     this._logger.LogInformation("[{Filter}] Handled {ChangeType} {Dn} on attempt {Attempt}",
-                        this._driver.Name, change.ChangeType, change.Dn, attempt);
+                        this._driverName, change.ChangeType, change.Dn, attempt);
                 }
 
                 // Outside the call: nothing that happens while writing back (waiting for eDirectory, a stop) can be taken
@@ -174,7 +174,7 @@ namespace Beryllium.Handlers
         {
             if (this._gate.Succeeded())
             {
-                this._logger.LogInformation("[{Filter}] The handler works again; the driver's workers go on", this._driver.Name);
+                this._logger.LogInformation("[{Filter}] The handler works again; the driver's workers go on", this._driverName);
             }
         }
 
@@ -196,7 +196,7 @@ namespace Beryllium.Handlers
                 if (SetsPassword(response.Records))
                 {
                     this._logger.LogDebug("[{Filter}] The records for {ChangeType} {Dn} set a password attribute, so they are not saved; " +
-                        "after a restart during their write-back the handler gets the event again", this._driver.Name, change.ChangeType, change.Dn);
+                        "after a restart during their write-back the handler gets the event again", this._driverName, change.ChangeType, change.Dn);
                 }
                 else
                 {
@@ -239,7 +239,7 @@ namespace Beryllium.Handlers
 
             try
             {
-                await this._writeBack.ApplyAsync(this._driver, change, records, this.Delay, cancellationToken, start,
+                await this._writeBack.ApplyAsync(change, records, this.Delay, cancellationToken, start,
                     checkpoint is null ? null : checkpoint.RecordProgress);
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
@@ -247,23 +247,23 @@ namespace Beryllium.Handlers
                 // Not an LDAP answer (those are handled per record): a bug or the library. The event was delivered, so it
                 // is not handed over again; the records not applied by now are lost, and the log says so.
                 this._logger.LogError(ex, "[{Filter}] Write-back for {ChangeType} {Dn} ({DeliveryId}) failed unexpectedly; records not applied by now are not tried again.",
-                    this._driver.Name, change.ChangeType, change.Dn, change.DeliveryId);
+                    this._driverName, change.ChangeType, change.Dn, change.DeliveryId);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // Stopped (the service, or a pause of the handlers), and the connection failed because of it: the write-back is
                 // not finished, whatever the error, so the event must not count as handled.
                 this._logger.LogInformation("[{Filter}] Write-back for {ChangeType} {Dn} ({DeliveryId}) was stopped and failed ({Failure}). It goes on later.",
-                    this._driver.Name, change.ChangeType, change.Dn, change.DeliveryId, LdapErrors.Describe(ex));
+                    this._driverName, change.ChangeType, change.Dn, change.DeliveryId, LdapErrors.Describe(ex));
                 throw new OperationCanceledException(cancellationToken);
             }
         }
 
         private void Refuse(DirectoryChangeEvent change, string reason, string why)
         {
-            this._metrics?.WriteBackRefused(this._driver.Name, reason);
+            this._metrics?.WriteBackRefused(this._driverName, reason);
             this._logger.LogError("[{Filter}] The handler returned records for {ChangeType} {Dn} ({DeliveryId}) that are not applied: {Why}. Nothing was written.",
-                this._driver.Name, change.ChangeType, change.Dn, change.DeliveryId, why);
+                this._driverName, change.ChangeType, change.Dn, change.DeliveryId, why);
         }
 
         /// <summary>Disposes the filter's handler, if it is disposable.</summary>

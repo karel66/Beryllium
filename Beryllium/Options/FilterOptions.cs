@@ -1,8 +1,9 @@
+using Beryllium.Ldap;
+
 namespace Beryllium.Options
 {
     /// <summary>
     /// Which entries and attributes a driver reports on (section <c>Filter</c> of an entry in Beryllium:Drivers).
-    /// <see cref="DriverOptions.Problems"/> checks it.
     /// </summary>
     public sealed class FilterOptions
     {
@@ -20,5 +21,22 @@ namespace Beryllium.Options
 
         /// <summary>Attributes to monitor. Empty = all user attributes.</summary>
         public List<string> Attributes { get; set; } = [];
+
+        /// <summary>What cannot be used, by setting. That there is a base DN is checked for all drivers together.</summary>
+        internal IEnumerable<(string Setting, string Text)> Problems()
+        {
+            if (!string.IsNullOrWhiteSpace(this.BaseDn) && !DN.LooksLikeLdapDn(this.BaseDn))
+            {
+                yield return (nameof(this.BaseDn), $"\"{this.BaseDn}\" is not an LDAP DN (ou=unit,o=org).");
+            }
+            if (this.Attributes.Any(static a => string.IsNullOrWhiteSpace(a) || a.Trim() != a))
+            {
+                yield return (nameof(this.Attributes), "names must not be blank or begin or end with spaces; such a name matches no attribute.");
+            }
+            if (this.ObjectClass.Any(static c => string.IsNullOrWhiteSpace(c) || c.Trim() != c))
+            {
+                yield return (nameof(this.ObjectClass), "names must not be blank or begin or end with spaces; such a name matches no entry.");
+            }
+        }
     }
 }
