@@ -11,6 +11,15 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Beryllium.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The service's copy is used at run time, as for every Microsoft.Extensions library. -->
+    <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Beryllium.API\Beryllium.API.csproj" />
   </ItemGroup>
 

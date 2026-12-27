@@ -101,7 +101,7 @@ namespace Beryllium.Tests
         {
             using OneAnswerWebServer server = new("""{"id":"42"}""");
             Type type = this._loader.Resolve(this.Bring("System.Text.Json", "Beryllium.Drivers"), "Beryllium.Tests.Plugin.RestHandler");
-            IConfiguration settings = new ConfigurationBuilder().AddInMemoryCollection([new("Filter:Target", server.Address)]).Build();
+            IConfiguration settings = new ConfigurationBuilder().AddInMemoryCollection([new("Filter:Rest:Target", server.Address)]).Build();
             IDirectoryChangeHandler handler = (IDirectoryChangeHandler)Activator.CreateInstance(type, settings.GetSection("Filter"))!;
             await using IAsyncDisposable disposing = (IAsyncDisposable)handler;
 

@@ -1,3 +1,7 @@
+using System.Net.Security;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
+
 using Beryllium.API;
 
 namespace Beryllium.Drivers
@@ -15,12 +19,24 @@ namespace Beryllium.Drivers
     public abstract class NullDriverBase : IDirectoryChangeHandler, IAsyncDisposable
     {
         private readonly RestClient _rest;
+        private readonly RestSettings? _settings;
         private int _disposed;
 
         /// <summary>Creates the handler. Nothing is called or connected yet.</summary>
         protected NullDriverBase()
         {
             this._rest = new RestClient(CreateHttpClient);
+        }
+
+        /// <summary>
+        /// Creates a handler whose REST calls go to the service of <paramref name="rest"/>, with its certificates. Nothing is
+        /// called or connected yet. The client certificate is disposed with the handler.
+        /// </summary>
+        protected NullDriverBase(RestSettings rest)
+            : this()
+        {
+            ArgumentNullException.ThrowIfNull(rest);
+            this._settings = rest;
         }
 
         /// <summary>
@@ -75,7 +91,7 @@ namespace Beryllium.Drivers
         /// <see cref="DirectoryChangeEvent.DeliveryId"/> if it must recognise repeats.
         /// </summary>
         /// <param name="method">The HTTP method.</param>
-        /// <param name="url">The address, whole or relative to the <c>BaseAddress</c> of <see cref="CreateHttpClient"/>.</param>
+        /// <param name="url">The address, whole or relative to the <see cref="RestSettings.Target"/> (the <c>BaseAddress</c> of <see cref="CreateHttpClient"/>).</param>
         /// <param name="body">What to send, as JSON; null sends no body.</param>
         /// <param name="cancellationToken">The event method's.</param>
         /// <exception cref="TransientHandlerException">The service cannot take the call for now.</exception>
@@ -100,8 +116,9 @@ namespace Beryllium.Drivers
 
         /// <summary>
         /// Makes the client of <c>CallRestAsync</c>, at the first call; all workers share it, and it is disposed with the
-        /// handler. Override it to set the service's address, a login or the timeout (100 seconds otherwise), on the client this
-        /// returns or on one of your own. Read and check the settings for it in the handler's constructor: there a wrong one
+        /// handler. It has the address and the certificates of the <see cref="RestSettings"/> given to the constructor. Override it
+        /// to set another login or the timeout (100 seconds otherwise), on the client this returns or on one of your own, which
+        /// has no certificates unless you set them. Read and check the settings for it in the handler's constructor: there a wrong one
         /// stops the service at startup, but here it fails, and drops, every event.
         /// <para>
         /// This client does not follow redirects: they would turn a POST into a GET without its body, whose success would pass
@@ -111,7 +128,29 @@ namespace Beryllium.Drivers
         protected virtual HttpClient CreateHttpClient()
         {
             // A connection kept open for good would never notice that the service's name points to another address.
-            return new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) });
+            SocketsHttpHandler http = new() { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) };
+            if (this._settings?.ClientCertificate is { } certificate)
+            {
+                // Not ClientCertificates: from those, .NET leaves one out without a word when it does not match the issuers the
+                // service names. This one is always shown, with its intermediate certificates as far as Windows has them.
+                http.SslOptions.ClientCertificateContext = SslStreamCertificateContext.Create(certificate, additionalCertificates: null, offline: true);
+            }
+            if (this._settings?.TrustedCertificateThumbprint is { } trusted)
+            {
+                http.SslOptions.RemoteCertificateValidationCallback = (_, shown, _, _) => IsTrusted(shown, trusted);
+            }
+            return new HttpClient(http) { BaseAddress = this._settings?.Target };
+        }
+
+        /// <summary>Throws rather than returning false, which would leave the thumbprints out of the error.</summary>
+        private static bool IsTrusted(X509Certificate? shown, string trusted)
+        {
+            string? thumbprint = shown?.GetCertHashString();
+            if (!string.Equals(thumbprint, trusted, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new AuthenticationException($"The service's certificate has the thumbprint {thumbprint ?? "(none)"}, not {trusted} as set.");
+            }
+            return true;
         }
 
         /// <summary>
@@ -145,6 +184,7 @@ namespace Beryllium.Drivers
                 finally
                 {
                     this._rest.Dispose();
+                    this._settings?.ClientCertificate?.Dispose();
                 }
             }
             GC.SuppressFinalize(this);

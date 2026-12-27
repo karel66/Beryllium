@@ -18,6 +18,16 @@ namespace Beryllium.Tests
             return request.CreateSelfSigned(DateTimeOffset.Now.AddYears(-2), notAfter ?? DateTimeOffset.Now.AddYears(1));
         }
 
+        /// <summary>
+        /// A certificate a TLS connection can use: Windows takes no in-memory key for one, so this has a key file, which is
+        /// deleted when the certificate is disposed. Still in no certificate store.
+        /// </summary>
+        public static X509Certificate2 CreateForTls(string name)
+        {
+            using X509Certificate2 certificate = Create(name);
+            return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pkcs12), null);
+        }
+
         /// <summary>The same certificate without its private key, like an exported .cer.</summary>
         public static X509Certificate2 PublicOnly(X509Certificate2 certificate) =>
             X509CertificateLoader.LoadCertificate(certificate.Export(X509ContentType.Cert));

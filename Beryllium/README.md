@@ -330,12 +330,8 @@ A handler built on `NullDriverBase` calls a web service with `CallRestAsync(meth
 `CallRestAsync<T>(...)` to read the answer:
 
 ```csharp
-public sealed class HrHandler(IConfigurationSection settings) : NullDriverBase
+public sealed class HrHandler(IConfigurationSection settings) : NullDriverBase(RestSettings.Read(settings))
 {
-    // Checked when the handler is created, so that a wrong setting stops the start instead of failing every event.
-    // Ends with "/", or its last part is replaced by the url of the call.
-    private readonly Uri _target = new(settings["Target"] ?? throw new InvalidOperationException("Target is not set."));
-
     protected override async Task OnAdd(DirectoryChangeEvent change, SourceChanges source, CancellationToken cancellationToken)
     {
         // The service recognises a repeated call by the id.
@@ -346,16 +342,33 @@ public sealed class HrHandler(IConfigurationSection settings) : NullDriverBase
         }
     }
 
-    protected override HttpClient CreateHttpClient()
-    {
-        HttpClient client = base.CreateHttpClient();
-        client.BaseAddress = this._target;
-        return client;
-    }
-
     private sealed record Person(string Number);
 }
 ```
+
+`RestSettings.Read` takes the service's address and the certificates from the section `Rest` of the filter:
+
+```json
+"Rest": {
+  "Target": "https://hr.example/api/",
+  "ClientCertificateThumbprint": "<thumbprint>",
+  "TrustedCertificateThumbprint": ""
+}
+```
+
+| Setting | Meaning |
+|---|---|
+| `Target` | required; the address the url of each call is added to. `http://` is allowed only without certificates |
+| `ClientCertificateThumbprint` | the certificate Beryllium logs in to the service with (mutual TLS); empty shows none |
+| `TrustedCertificateThumbprint` | the only certificate the service may have; empty accepts one that Windows trusts for the address |
+
+- **Client certificate**: install it with its private key in `LocalMachine\My` and give the service account read access to the key, as for
+  the certificate of the passwords (see above; in certlm.msc: *All Tasks → Manage Private Keys*). `CurrentUser\My` is searched next. It must be meant for client
+  authentication, and the service must trust its issuer. A renewed certificate has another thumbprint: change the setting, and pause and resume the handlers.
+- **Checked at startup**: a missing or wrong address, a thumbprint that is not one, a client certificate that is not installed or whose private key the account cannot
+  use, and an unknown name in `Rest` stop the service with a message naming the setting.
+- **A refused certificate**, the service's or Beryllium's, also an expired one, counts as a service that cannot be reached: the event is tried again until it
+  works, and the log has the reason. But some services accept the connection and then answer 400 or 403, which drops the event like any such status.
 
 - **Body and answer** are JSON, with property names in camel case. A null body sends none; an answer without a body gives null, and one that is
   not the JSON expected throws `JsonException`, which drops the event.
@@ -367,7 +380,7 @@ public sealed class HrHandler(IConfigurationSection settings) : NullDriverBase
   as a GET without its body and seem to succeed: give the address the service really has. It also includes 500: many services give it for a request that they
   fail on every time, which would hold up the filter for good. For one that answers 500 during outages, catch it and throw `TransientHandlerException`.
 - **Logged** are the method, the address without its user name, password and query, and the status, never the bodies.
-- **Settings** for the calls are read in the constructor, not in `CreateHttpClient`, which runs only at the first call: a wrong one would then
+- **More settings**, such as the `Timeout` or another login, go on the client in an override of `CreateHttpClient`. Read them in the constructor: `CreateHttpClient` runs only at the first call, where a wrong one would
   drop every event, while one refused by the constructor stops the start of the service.
 - **One client** per handler is shared by its workers and disposed with it. A handler ends what it started itself in
   `DisposeHandlerAsync` (or `Dispose`).

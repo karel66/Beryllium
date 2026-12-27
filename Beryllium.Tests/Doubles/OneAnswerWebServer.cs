@@ -1,5 +1,8 @@
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 
 namespace Beryllium.Tests.Doubles
@@ -11,16 +14,22 @@ namespace Beryllium.Tests.Doubles
         private readonly CancellationTokenSource _stopped = new();
         private readonly string _json;
         private readonly string _head;
+        private readonly X509Certificate2? _certificate;
+        private readonly bool _clientCertificateRequired;
         private int _requests;
 
         /// <param name="json">The body.</param>
         /// <param name="head">The status and any more header lines, separated by line ends.</param>
-        public OneAnswerWebServer(string json, string head = "200 OK")
+        /// <param name="certificate">The server's certificate, for https; without one it is an http server.</param>
+        /// <param name="clientCertificateRequired">Whether it refuses clients that show no certificate. It accepts any.</param>
+        public OneAnswerWebServer(string json, string head = "200 OK", X509Certificate2? certificate = null, bool clientCertificateRequired = false)
         {
             this._json = json;
             this._head = head;
+            this._certificate = certificate;
+            this._clientCertificateRequired = clientCertificateRequired;
             this._listener.Start();
-            this.Address = $"http://127.0.0.1:{((IPEndPoint)this._listener.LocalEndpoint).Port}/";
+            this.Address = $"{(certificate is null ? "http" : "https")}://127.0.0.1:{((IPEndPoint)this._listener.LocalEndpoint).Port}/";
             _ = AcceptAsync();
         }
 
@@ -28,6 +37,12 @@ namespace Beryllium.Tests.Doubles
 
         /// <summary>How many requests it has answered.</summary>
         public int Requests => Volatile.Read(ref this._requests);
+
+        /// <summary>The thumbprint of the certificate the last client showed; null when it showed none.</summary>
+        public string? ClientThumbprint { get; private set; }
+
+        /// <summary>The first line of the last request.</summary>
+        public string? LastRequest { get; private set; }
 
         public void Dispose()
         {
@@ -55,10 +70,17 @@ namespace Beryllium.Tests.Doubles
             using TcpClient connection = client;
             try
             {
-                using StreamReader reader = new(connection.GetStream(), Encoding.ASCII);
+                await using Stream stream = await OpenAsync(connection);
+                using StreamReader reader = new(stream, Encoding.ASCII);
                 while (true)
                 {
                     int length = 0;
+                    string? request = await reader.ReadLineAsync(this._stopped.Token);
+                    if (request is null)
+                    {
+                        return;
+                    }
+                    this.LastRequest = request;
                     while (await reader.ReadLineAsync(this._stopped.Token) is { Length: > 0 } line)
                     {
                         if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
@@ -73,13 +95,34 @@ namespace Beryllium.Tests.Doubles
                     }
                     _ = Interlocked.Increment(ref this._requests);
                     byte[] answer = Encoding.ASCII.GetBytes($"HTTP/1.1 {this._head}\r\nContent-Type: application/json\r\nContent-Length: {this._json.Length}\r\n\r\n{this._json}");
-                    await connection.GetStream().WriteAsync(answer, this._stopped.Token);
+                    await stream.WriteAsync(answer, this._stopped.Token);
                 }
             }
-            catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException or AuthenticationException)
             {
-                // the client closed the connection, or the test is over
+                // the client closed the connection or did not accept the certificate, or the test is over
             }
+        }
+
+        private async Task<Stream> OpenAsync(TcpClient connection)
+        {
+            if (this._certificate is null)
+            {
+                return connection.GetStream();
+            }
+
+            SslStream tls = new(connection.GetStream());
+            await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+            {
+                ServerCertificate = this._certificate,
+                ClientCertificateRequired = this._clientCertificateRequired,
+                RemoteCertificateValidationCallback = (_, client, _, _) =>
+                {
+                    this.ClientThumbprint = client?.GetCertHashString();
+                    return client is not null || !this._clientCertificateRequired;
+                },
+            }, this._stopped.Token);
+            return tls;
         }
     }
 }

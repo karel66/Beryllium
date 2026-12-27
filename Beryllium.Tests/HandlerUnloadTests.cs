@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
+using System.Security.Cryptography.X509Certificates;
 
 using Beryllium.API;
 using Beryllium.Handlers;
@@ -119,12 +120,16 @@ namespace Beryllium.Tests
             GC.KeepAlive(response);
         }
 
-        [Fact]
-        public async Task A_handler_that_called_a_web_service_with_its_own_classes_unloads()
+        /// <summary>With a certificate, the handler's assembly also has the method .NET calls to check it.</summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task A_handler_that_called_a_web_service_with_its_own_classes_unloads(bool https)
         {
-            using OneAnswerWebServer server = new("""{"id":"42"}""");
+            using X509Certificate2? certificate = https ? TestCertificates.CreateForTls("127.0.0.1") : null;
+            using OneAnswerWebServer server = new("""{"id":"42"}""", certificate: certificate);
             HandlerResponse? response = ResponseOf("Beryllium.Tests.Plugin.RestHandler",
-                [new("Beryllium:Filters:0:Name", "users"), new("Beryllium:Filters:0:Target", server.Address)]);
+                [new("Beryllium:Filters:0:Name", "users"), new("Beryllium:Filters:0:Rest:Target", server.Address), new("Beryllium:Filters:0:Rest:TrustedCertificateThumbprint", certificate?.Thumbprint)]);
             Assert.Equal("employeeNumber", Assert.Single(Assert.IsType<ModifyEntry>(Assert.Single(response!.Records)).Modifications).Attribute);
 
             UnloadingAssembly unloading = Assert.Single(this._loader.Unload());

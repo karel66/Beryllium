@@ -103,12 +103,19 @@ namespace Beryllium.Drivers
             }
             catch (HttpRequestException ex) when (ex.HttpRequestError is not (HttpRequestError.ConfigurationLimitExceeded or HttpRequestError.InvalidResponse))
             {
-                throw new TransientHandlerException($"{Describe(request)} failed: {ex.Message}", null, ex);
+                throw new TransientHandlerException($"{Describe(request)} failed: {Reason(ex)}", null, ex);
             }
             catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
             {
                 throw new TransientHandlerException($"{Describe(request)} got no answer within {client.Timeout.TotalSeconds:0.#} s", null, ex);
             }
+        }
+
+        /// <summary>The message, and the innermost one when it has more: for TLS, .NET's own says only that there is an inner exception.</summary>
+        private static string Reason(HttpRequestException ex)
+        {
+            string cause = ex.GetBaseException().Message;
+            return ex.Message.Contains(cause, StringComparison.Ordinal) ? ex.Message : $"{ex.Message} {cause}";
         }
 
         /// <summary>

@@ -1,0 +1,81 @@
+using System.Security.Cryptography.X509Certificates;
+
+using Beryllium.API;
+using Beryllium.Drivers;
+using Beryllium.Tests.Doubles;
+
+namespace Beryllium.Tests
+{
+    /// <summary>REST calls over TLS to a server on this computer, whose certificate Windows does not trust.</summary>
+    public sealed class NullDriverBaseTlsTests : IDisposable
+    {
+        private readonly X509Certificate2 _serverCertificate = TestCertificates.CreateForTls("127.0.0.1");
+        private readonly X509Certificate2 _clientCertificate = TestCertificates.CreateForTls("Beryllium handler");
+
+        private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
+
+        public void Dispose()
+        {
+            this._serverCertificate.Dispose();
+            this._clientCertificate.Dispose();
+        }
+
+        [Fact]
+        public async Task The_client_certificate_is_shown_to_the_service()
+        {
+            using OneAnswerWebServer server = new("{}", certificate: this._serverCertificate, clientCertificateRequired: true);
+            await using TlsRestDriver driver = new(new RestSettings(new Uri(server.Address + "api"), this._clientCertificate, this._serverCertificate.Thumbprint));
+
+            await driver.Call("people", Cancellation);
+
+            Assert.Equal(this._clientCertificate.Thumbprint, server.ClientThumbprint);
+            Assert.Equal("POST /api/people HTTP/1.1", server.LastRequest);
+        }
+
+        [Fact]
+        public async Task Without_a_client_certificate_a_service_that_wants_one_gets_the_event_again()
+        {
+            using OneAnswerWebServer server = new("{}", certificate: this._serverCertificate, clientCertificateRequired: true);
+            await using TlsRestDriver driver = new(new RestSettings(new Uri(server.Address), null, this._serverCertificate.Thumbprint));
+
+            _ = await Assert.ThrowsAsync<TransientHandlerException>(() => driver.Call("people", Cancellation));
+
+            Assert.Equal(0, server.Requests);
+        }
+
+        [Fact]
+        public async Task A_service_whose_certificate_Windows_does_not_trust_is_sent_nothing()
+        {
+            using OneAnswerWebServer server = new("{}", certificate: this._serverCertificate);
+            await using TlsRestDriver driver = new(new RestSettings(new Uri(server.Address), this._clientCertificate));
+
+            TransientHandlerException ex = await Assert.ThrowsAsync<TransientHandlerException>(() => driver.Call("people", Cancellation));
+
+            Assert.Contains("certificate", ex.Message); // the reason, not only that the connection failed
+            Assert.Equal((0, null), (server.Requests, server.ClientThumbprint));
+        }
+
+        [Fact]
+        public async Task A_service_with_another_certificate_than_the_pinned_one_is_sent_nothing()
+        {
+            using OneAnswerWebServer server = new("{}", certificate: this._serverCertificate);
+            await using TlsRestDriver driver = new(new RestSettings(new Uri(server.Address), this._clientCertificate, this._clientCertificate.Thumbprint));
+
+            TransientHandlerException ex = await Assert.ThrowsAsync<TransientHandlerException>(() => driver.Call("people", Cancellation));
+
+            Assert.Contains(this._serverCertificate.Thumbprint, ex.Message);
+            Assert.Contains(this._clientCertificate.Thumbprint, ex.Message);
+            Assert.Equal((0, null), (server.Requests, server.ClientThumbprint));
+        }
+
+        [Fact]
+        public async Task The_client_certificate_is_disposed_with_the_handler()
+        {
+            TlsRestDriver driver = new(new RestSettings(new Uri("https://idm.example"), this._clientCertificate));
+
+            await driver.DisposeAsync();
+
+            Assert.Equal(IntPtr.Zero, this._clientCertificate.Handle);
+        }
+    }
+}
