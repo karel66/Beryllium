@@ -51,12 +51,16 @@ namespace Beryllium.Tests
         public void Save() => System.IO.File.WriteAllText(Path.Combine(this._root, "config", "appsettings.json"),
             this.Settings.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
 
+        /// <summary>The service's folder, where Beryllium.exe would be; the server settings file is in <c>..\config</c>.</summary>
+        public string ServiceDirectory => Path.Combine(this._root, "Beryllium");
+
+        /// <summary>The command line that makes the host read this folder's settings and log to <c>logs</c> in it.</summary>
+        public string[] Arguments => ["--contentRoot=" + this.ServiceDirectory, "--environment=Production", "--FileLogging:Directory=" + File("logs")];
+
         /// <summary>The host as the service builds it, not started. Dispose it before this folder.</summary>
         public IHost Build()
         {
-            string folder = Path.Combine(this._root, "Beryllium");
-            return Program.CreateHostBuilder(
-                ["--contentRoot=" + folder, "--environment=Production", "--FileLogging:Directory=" + File("logs")], folder, this._started.Add).Build();
+            return Program.CreateHostBuilder(this.Arguments, this.ServiceDirectory, this._started.Add).Build();
         }
 
         public void Dispose()

@@ -1,3 +1,5 @@
+using System.ServiceProcess;
+
 using Beryllium.Commands;
 using Beryllium.Options;
 
@@ -24,22 +26,47 @@ namespace Beryllium
                 return;
             }
 
+            System.Environment.ExitCode = RunService(args);
+        }
+
+        /// <summary>
+        /// Runs the service until it stops and returns the process exit code: 0, or a Windows error code when it could not
+        /// start (see <see cref="ServiceStartFailure"/>). No exception leaves it, so a service that cannot start stops with an
+        /// error and is not counted as a crash.
+        /// </summary>
+        /// <param name="args">Command-line arguments, as for <see cref="CreateHostBuilder"/>.</param>
+        /// <param name="baseDirectory">Folder a relative log directory is resolved against (tests); defaults to the exe's folder.</param>
+        internal static int RunService(string[] args, string? baseDirectory = null)
+        {
             Startup? startup = null;
-            IHost host;
+            IHost? host = null;
             try
             {
                 // Reads the settings, starts the log file and registers the services (Startup.ConfigureServices).
-                host = CreateHostBuilder(args, startupCreated: s => startup = s).Build();
+                host = CreateHostBuilder(args, baseDirectory, s => startup = s).Build();
+                // Checks the settings now, before the host connects to the SCM: ValidateOnStart would check them only after
+                // the service had been reported running.
+                _ = host.Services.GetRequiredService<IOptions<BerylliumOptions>>().Value;
             }
-            catch (Exception ex) when (startup?.Logger is not null)
+            catch (Exception ex)
             {
-                // Without a logger (bad log settings, log folder not writable) the exception itself is the report.
-                using (Logger startedLogger = startup!.Logger!)
+                string message = StartFailureMessage(ex);
+                host?.Dispose();
+                if (startup?.Logger is { } startedLogger)
                 {
-                    startedLogger.Fatal(ex, "Beryllium did not start because of an error.");
+                    using (startedLogger) // disposing flushes the lines to the file
+                    {
+                        LogStartFailure(startedLogger, ex, message);
+                    }
+                }
+                else
+                {
+                    // Without a logger (bad log settings, log folder not writable) the console and the event log are left.
+                    Console.Error.WriteLine(message);
+                    Console.Error.WriteLine(ex);
                 }
 
-                throw;
+                return ServiceStartFailure.Report(ServiceStartFailure.InvalidConfiguration, message);
             }
 
             // A successful Build ran Startup.ConfigureServices, which created the logger.
@@ -50,21 +77,77 @@ namespace Beryllium
 
                 try
                 {
-                    host.Run();
+                    host.Start();
                 }
-                catch (OptionsValidationException ex)
+                catch (Exception ex)
                 {
-                    // The host has already logged this exception with its stack trace; here just list what to fix.
-                    logger.Fatal("Beryllium did not start because the configuration is invalid:{Errors}",
-                        string.Concat(ex.Failures.Select(f => System.Environment.NewLine + "  - " + f)));
-                    throw;
+                    LogStartFailure(logger, ex, StartFailureMessage(ex));
+                    return StopAfterFailedStart(host, ex is OptionsValidationException
+                        ? ServiceStartFailure.InvalidConfiguration
+                        : ServiceStartFailure.StartError);
+                }
+
+                try
+                {
+                    host.WaitForShutdown();
                 }
                 catch (Exception ex)
                 {
                     logger.Fatal(ex, "Beryllium stopped because of an error.");
-                    throw;
+                    return ServiceStartFailure.StartError;
                 }
+
+                return 0;
             }
+        }
+
+        /// <summary>What a start that failed with <paramref name="ex"/> is reported as: the settings to fix, or the error.</summary>
+        private static string StartFailureMessage(Exception ex)
+        {
+            if (ex is OptionsValidationException invalid)
+            {
+                return "Beryllium did not start because the configuration is invalid:"
+                    + string.Concat(invalid.Failures.Select(f => System.Environment.NewLine + "  - " + f));
+            }
+
+            return "Beryllium did not start because of an error: " + ex.Message;
+        }
+
+        private static void LogStartFailure(Serilog.ILogger logger, Exception ex, string message)
+        {
+            if (ex is OptionsValidationException)
+            {
+                // The list of settings to fix says it all; a stack trace would only bury it.
+                logger.Fatal("{Message:l}", message);
+            }
+            else
+            {
+                logger.Fatal(ex, "{Message:l}", message);
+            }
+        }
+
+        /// <summary>
+        /// After a start that failed once the host had connected to the SCM (which it does first), stops what did start and
+        /// has the service report itself stopped with <paramref name="exitCode"/>. Waits at most 30 seconds, a little longer
+        /// than the host's shutdown timeout, so that a stop that hangs cannot keep the process alive.
+        /// </summary>
+        private static int StopAfterFailedStart(IHost host, int exitCode)
+        {
+            if (host.Services.GetService<IHostLifetime>() is ServiceBase service)
+            {
+                service.ExitCode = exitCode; // reported to the SCM with the stop
+            }
+
+            try
+            {
+                _ = host.StopAsync().Wait(TimeSpan.FromSeconds(30));
+            }
+            catch (Exception)
+            {
+                // The start's error is logged; whatever the stop adds to it changes nothing for the exit.
+            }
+
+            return exitCode;
         }
 
         /// <summary>Runs the command <paramref name="args"/> begin with and returns its exit code; null when they name none, so the service is to start.</summary>

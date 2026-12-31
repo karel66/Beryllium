@@ -25,6 +25,32 @@ namespace Beryllium.Tests
         }
 
         [Fact]
+        public void Invalid_settings_stop_the_start_with_an_exit_code_and_a_log_line_instead_of_an_exception()
+        {
+            using ServiceFolder service = new();
+            service.Beryllium["Host"] = "";
+            service.Save();
+
+            int exitCode = Program.RunService(service.Arguments, service.ServiceDirectory);
+
+            Assert.Equal(ServiceStartFailure.InvalidConfiguration, exitCode);
+            string log = File.ReadAllText(Assert.Single(Directory.GetFiles(service.File("logs"))));
+            Assert.Contains("[FTL] Beryllium did not start because the configuration is invalid:", log);
+            Assert.Contains("Host", log);
+        }
+
+        [Fact]
+        public void Log_settings_that_prevent_a_log_file_stop_the_start_with_an_exit_code_instead_of_an_exception()
+        {
+            using ServiceFolder service = new();
+
+            int exitCode = Program.RunService([.. service.Arguments, "--FileLogging:MinimumLevel=Info"], service.ServiceDirectory);
+
+            Assert.Equal(ServiceStartFailure.InvalidConfiguration, exitCode);
+            Assert.False(Directory.Exists(service.File("logs")) && Directory.GetFiles(service.File("logs")).Length > 0);
+        }
+
+        [Fact]
         public void The_commands_know_the_Development_environment_in_any_case_as_the_host_does()
         {
             Assert.Equal(Directory.GetCurrentDirectory(), Program.CommandContentRoot("Development"));

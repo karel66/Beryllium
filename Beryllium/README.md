@@ -616,7 +616,7 @@ server that is down.
 
 ### Logging
 
-Beryllium writes its log, including every reported change, to rolling text files, not the Windows Event Log. Settings are in `FileLogging`:
+Beryllium writes its log, including every reported change, to rolling text files, not the Windows Event Log (only a start that fails before the log file is open goes there, see *When the service does not start*). Settings are in `FileLogging`:
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -725,8 +725,34 @@ icacls.exe C:\ProgramData\Beryllium\PendingEvents /grant "NT SERVICE\Beryllium:(
 
 Restrict `PendingEvents` to SYSTEM, Administrators and the service account (it holds attribute values), e.g. `icacls.exe C:\ProgramData\Beryllium\PendingEvents /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "NT SERVICE\Beryllium:(OI)(CI)M"`. A folder left by a console run under your own account is fixed the same way.
 
+Register the service's event log source once, so that a start that fails before there is a log file can say why in the Application event log (the service account may not create it itself):
+
+```powershell
+if (-not [System.Diagnostics.EventLog]::SourceExists("Beryllium")) {
+    [System.Diagnostics.EventLog]::CreateEventSource("Beryllium", "Application")
+}
+```
+
 With the settings, handlers and permissions in place, start the service:
 
 ```powershell
 Start-Service Beryllium
 ```
+
+### When the service does not start
+
+Invalid settings, or a file they name that cannot be used, stop the start; the service never runs with settings it has
+not checked. It then reports itself **stopped with an error** to Windows, not crashed: it exits without an unhandled
+exception, so Windows Error Reporting collects nothing, and the service's recovery actions (*Restart the service* on the
+Recovery tab, `sc.exe failure`) do not start it again, which would only fail the same way in a loop. Recovery actions
+do run for such a stop if "Enable actions for stops with errors" is set (`sc.exe failureflag Beryllium 1`); leave it off.
+
+- `Start-Service` fails, and the System event log has event 7024 from the Service Control Manager with the service's
+  error code: **1610** ("The configuration data for this product is corrupt") when the settings are invalid or the log
+  cannot be started, **1064** ("An exception occurred in the service when handling the control request") for any other
+  error at startup, such as a pending events database another Beryllium process holds.
+- The log file names what to fix: every invalid setting, as a list, or the error. The settings are checked before the
+  service reports that it is running, so an invalid one never shows the service as started.
+- Without a log file (invalid `FileLogging` settings, a log folder the service cannot write), the message is in the
+  Application event log, from source `Beryllium` (registered above), and in a console run on the console.
+- `Beryllium.exe` run from a console exits with the same code (`$LASTEXITCODE`) after writing the message.
